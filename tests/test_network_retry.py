@@ -14,9 +14,9 @@ def http(status, headers=None):
 
 class NetworkRetryTests(unittest.TestCase):
     def test_only_explicit_operations_can_be_replayed(self):
-        for method, path in [('GET', '/api/v1/leaderboards?mode=Arena'), ('POST', '/api/v1/events'), ('POST', '/api/v1/baselines')]:
+        for method, path in [('GET', 'remote:ranking?mode=Arena'), ('POST', 'remote:legacy_events'), ('POST', 'remote:legacy_baseline')]:
             self.assertTrue(network_retry.replay_safe(method, path))
-        for method, path in [('POST', '/api/v1/installations'), ('POST', '/api/v1/steam/login'), ('DELETE', '/api/v1/profile'), ('PUT', '/api/v1/profile')]:
+        for method, path in [('POST', 'remote:register'), ('POST', 'remote:steam_login'), ('DELETE', 'remote:profile'), ('PUT', 'remote:profile')]:
             self.assertFalse(network_retry.replay_safe(method, path))
 
     @patch('application.network_retry.time.sleep')

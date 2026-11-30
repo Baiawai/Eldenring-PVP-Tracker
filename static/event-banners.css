@@ -1,0 +1,116 @@
+/* The session feed uses the selected Elden Ring notification banners. */
+.cadreStats p:is(.simple_victory, .simple_defeat, .simple_unexpected, .monitor-status, .tracking-stopped-event, .monitor-game-closed) {
+    position: relative;
+    box-sizing: border-box;
+    width: calc(70% + 20px);
+    max-width: 100%;
+    margin: 10px 0 0;
+    padding: 22px 32px;
+    border: 0;
+    box-shadow: none;
+    opacity: 1;
+    font-size: 18px;
+    font-weight: normal;
+    line-height: 1.5;
+    letter-spacing: 1px;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+.cadreStats p:is(.simple_victory, .simple_defeat, .simple_unexpected, .monitor-status, .tracking-stopped-event, .monitor-game-closed)::before,
+.cadreStats p:is(.simple_victory, .simple_defeat, .simple_unexpected, .monitor-status, .tracking-stopped-event, .monitor-game-closed)::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 2px;
+    pointer-events: none;
+}
+.cadreStats p:is(.simple_victory, .simple_defeat, .simple_unexpected, .monitor-status, .tracking-stopped-event, .monitor-game-closed)::before { top: 0; }
+.cadreStats p:is(.simple_victory, .simple_defeat, .simple_unexpected, .monitor-status, .tracking-stopped-event, .monitor-game-closed)::after { bottom: 0; }
+
+/* Victories use the green banner. */
+.cadreStats p.simple_victory {
+    color: #c5d3a2 !important;
+    background: linear-gradient(90deg, transparent, #57633d44, transparent);
+    text-shadow: none;
+}
+.cadreStats p.simple_victory::before, .cadreStats p.simple_victory::after {
+    background: linear-gradient(90deg, transparent, #9ead73, transparent);
+    filter: drop-shadow(0 0 4px #879b4b);
+}
+
+/* STYLE 35 — You Died */
+.cadreStats p.simple_defeat {
+    color: #c46b59 !important;
+    background: linear-gradient(90deg, transparent, #571e2055, transparent);
+    text-shadow: 0 0 8px #942b2b88;
+}
+.cadreStats p.simple_defeat::before, .cadreStats p.simple_defeat::after {
+    background: linear-gradient(90deg, transparent, #a65540, #d89a83, #a65540, transparent);
+    filter: drop-shadow(0 0 4px #a65540);
+}
+
+/* Unexpected combat endings use the same banner as defeat, in orange. */
+.cadreStats p.simple_unexpected {
+    color: #df9b59 !important;
+    background: linear-gradient(90deg, transparent, #6f3e1a55, transparent);
+    text-shadow: 0 0 8px #a85a2088;
+}
+.cadreStats p.simple_unexpected::before, .cadreStats p.simple_unexpected::after {
+    background: linear-gradient(90deg, transparent, #b66d2e, #f1bb7b, #b66d2e, transparent);
+    filter: drop-shadow(0 0 4px #b66d2e);
+}
+
+/* Normal system notifications use the gold banner. */
+.cadreStats p.monitor-status,
+.cadreStats p.monitor-game-closed.monitor-game-resumed,
+.cadreStats p.tracking-stopped-event {
+    color: #e9cb82 !important;
+    background: linear-gradient(90deg, transparent, #51452b55, transparent);
+    text-shadow: 0 0 10px #e5bb6177;
+}
+.cadreStats p.monitor-status::before, .cadreStats p.monitor-status::after,
+.cadreStats p.monitor-game-closed.monitor-game-resumed::before,
+.cadreStats p.monitor-game-closed.monitor-game-resumed::after,
+.cadreStats p.tracking-stopped-event::before, .cadreStats p.tracking-stopped-event::after {
+    background: linear-gradient(90deg, transparent, #9f7631 15%, #e5bb61 35%, #fff3c1 50%, #e5bb61 65%, #9f7631 85%, transparent);
+    filter: drop-shadow(0 0 4px #deb254);
+}
+.cadreStats p.monitor-status:is(.monitor-starting, .monitor-game-checking) {
+    color: #e3d5b8 !important;
+    background: linear-gradient(90deg, transparent, #75654a33, transparent);
+}
+.cadreStats p.monitor-status:is(.monitor-starting, .monitor-game-checking)::before,
+.cadreStats p.monitor-status:is(.monitor-starting, .monitor-game-checking)::after {
+    background: linear-gradient(90deg, transparent, #b9a277, transparent);
+    filter: drop-shadow(0 0 4px #9b825c);
+}
+.cadreStats p.monitor-status.monitor-game-waiting, .cadreStats p.monitor-game-closed {
+    color: #d99583 !important;
+    background: linear-gradient(90deg, transparent, #571e2055, transparent);
+}
+.cadreStats p.monitor-status.monitor-game-waiting::before,
+.cadreStats p.monitor-status.monitor-game-waiting::after,
+.cadreStats p.monitor-game-closed::before, .cadreStats p.monitor-game-closed::after {
+    background: linear-gradient(90deg, transparent, #a65540, #d89a83, #a65540, transparent);
+    filter: drop-shadow(0 0 4px #a65540);
+}
+.monitor-game-waiting :is(.monitor-waiting-title, .monitor-waiting-hint), .monitor-game-closed-hint { display:block; }
+.monitor-game-waiting .monitor-waiting-hint { margin-top:8px; color:#ead6cb; letter-spacing:normal; }
+:is(.monitor-game-waiting, .monitor-game-closed) .monitor-launch-game {
+    display:inline-block;
+    margin-top:8px;
+    color:#ffe3bc;
+    text-decoration:underline;
+    text-underline-offset:4px;
+    cursor:pointer !important;
+}
+:is(.monitor-game-waiting, .monitor-game-closed) .monitor-launch-game:hover { color:#fff4df; }
+:is(.monitor-game-waiting, .monitor-game-closed) .monitor-launch-game:focus-visible { outline:2px solid #e9cb82; outline-offset:4px; }
+:is(.monitor-game-waiting, .monitor-game-closed) .monitor-launch-game[hidden] { display:none; }
+@media (max-width: 760px) {
+    .cadreStats p:is(.simple_victory, .simple_defeat, .simple_unexpected, .monitor-status, .tracking-stopped-event, .monitor-game-closed) {
+        padding: 16px 18px;
+        letter-spacing: normal;
+    }
+}

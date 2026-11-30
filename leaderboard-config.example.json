@@ -1,7 +1,6 @@
 {
   "environment": "development",
   "urls": {
-    "development": "http://127.0.0.1:8000",
-    "production": "https://eldenringpvp.com"
+    "development": "http://127.0.0.1:8000"
   }
 }

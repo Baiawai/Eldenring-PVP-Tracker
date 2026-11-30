@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import shutil
 import sqlite3
 from contextlib import closing
@@ -37,8 +38,17 @@ FIELDS = {
     'player_sightings': ('name',),
     'player_categories': ('name',),
     'player_preferences': ('identity',),
+    'tracker_characters': ('payload',),
+    'tracker_character_avatars': ('avatar',),
+    'tracker_character_stats': ('payload',),
+    'tracker_character_legacy_renames': ('proof',),
     'notification_example': ('image',),
     'leaderboard_event_outbox': ('mode', 'kind', 'occurred_at'),
+    'leaderboard_baseline_state': ('payload',),
+    'leaderboard_character_protocol': ('payload',),
+    'leaderboard_character_baselines': ('payload',),
+    'character_rich_consent': ('token',),
+    'character_rich_upload_state': ('pending_payload',),
 }
 
 
@@ -52,7 +62,7 @@ def _unprotect(path, mtime, size):
 
 def active_data_key():
     if existing_data_file(INCOMPLETE_FILE, data_dir()).exists():
-        raise RuntimeError('La migration des données est incomplète. Conserve le dossier original.')
+        raise RuntimeError('La migration des données est incomplète. Conservez le dossier original.')
     path = existing_data_file(KEY_FILE, data_dir())
     if not path.exists():
         return None
@@ -106,7 +116,7 @@ def restore_key(folder, password):
     if (folder / INCOMPLETE_FILE).exists():
         raise ValueError('Cette copie est incomplète et ne peut pas être restaurée.')
     if _is_active_data_folder(folder) and _tracker_running():
-        raise RuntimeError('Arrête le tracker avant de restaurer la clé.')
+        raise RuntimeError('Arrêtez le tracker avant de restaurer la clé.')
     key = recover_key((folder / RECOVERY_FILE).read_bytes(), password)
     protected = win32crypt.CryptProtectData(key, 'Elden Ring PvP Tracker data key', None, None, None, 0)
     target = folder / KEY_FILE
@@ -164,7 +174,16 @@ def _migrate_db(path, new_key):
     with closing(sqlite3.connect(path, timeout=10)) as db:
         db.execute('PRAGMA secure_delete=ON')
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        for table, fields in FIELDS.items():
+        # Development ranking partitions share the game database but use
+        # distinct, validated table names per local origin. Re-encrypt their
+        # known fields exactly as for the legacy production tables.
+        from application.leaderboard_namespaces import NETWORK_TABLES
+        migration_fields = dict(FIELDS)
+        for table in tables:
+            match = re.fullmatch(r'dev_[0-9a-f]{64}_(.+)', table)
+            if match and match.group(1) in NETWORK_TABLES and match.group(1) in FIELDS:
+                migration_fields[table] = FIELDS[match.group(1)]
+        for table, fields in migration_fields.items():
             if table not in tables:
                 continue
             columns = [row[1] for row in db.execute('PRAGMA table_info(' + _quote(table) + ')')]
@@ -202,11 +221,11 @@ def prepare_copy(source, destination, password):
     """Create a migrated copy; never modify or overwrite the original folder."""
     source, destination = Path(source).resolve(strict=True), Path(destination).resolve()
     if not source.is_dir() or destination.exists() or destination == source or source in destination.parents or destination in source.parents:
-        raise ValueError('Choisis un nouveau dossier distinct de la source.')
+        raise ValueError('Choisissez un nouveau dossier distinct de la source.')
     if _is_active_data_folder(source) and _tracker_running():
-        raise RuntimeError('Arrête le tracker avant de copier les données.')
+        raise RuntimeError('Arrêtez le tracker avant de copier les données.')
     if not (source / 'database_user.db').is_file():
-        raise ValueError('La base du profil est absente : vérifie le dossier source.')
+        raise ValueError('La base du profil est absente : vérifiez le dossier source.')
     if (source / INCOMPLETE_FILE).exists():
         raise ValueError('Le dossier source contient une migration incomplète.')
     if (source / KEY_FILE).exists():
@@ -251,10 +270,10 @@ def main():
         parser.error('prepare nécessite un nouveau dossier de destination')
     password = getpass.getpass('Mot de passe de récupération (12 caractères minimum) : ')
     if args.operation == 'prepare':
-        if password != getpass.getpass('Confirme le mot de passe : '):
+        if password != getpass.getpass('Confirmez le mot de passe : '):
             raise ValueError('Les mots de passe ne correspondent pas.')
         print('Copie préparée :', prepare_copy(args.source, args.destination, password))
-        print('Elle nécessite une version compatible v2 du tracker. Conserve le mot de passe séparément.')
+        print('Elle nécessite une version compatible v2 du tracker. Conservez le mot de passe séparément.')
     else:
         restore_key(args.source, password)
         print('Clé restaurée pour cet utilisateur Windows.')

@@ -1,39 +1,31 @@
 (function () {
     let language = 'fra';
-    // Keep the FAQ current when Flask serves a template cached before this update.
-    const faqFrench = {"faq_a_01": "Lance le tracker et Elden Ring. Vérifie que la langue du jeu configurée dans le tracker correspond à celle utilisée en jeu, puis clique sur Start. Stop arrête le suivi ; le redémarrer remet la session en mémoire à zéro.", "faq_a_04": "Le tracker lit les notifications à l’écran par reconnaissance de texte (OCR). Un message masqué, manqué ou mal lu peut laisser un résultat inconnu. Vérifie la langue du jeu et la zone dans Configuration → Capture, puis teste-la avec un exemple reconnu sur deux lignes.", "faq_a_05": "Au premier lancement, l’interface utilise la langue du navigateur si elle est prise en charge, sinon l’anglais. Le tracker essaie de détecter la langue du jeu dans les réglages Steam ; à défaut, il utilise l’anglais. Tu peux choisir ces deux langues séparément dans Configuration. Tes choix sont conservés.", "faq_a_06": "La zone de notification est détectée automatiquement. Après la reconnaissance d’une notification sur deux lignes, elle est stabilisée automatiquement. Si l’écran ou la fenêtre du jeu change, la détection reprend. Dans Configuration → Capture, tu peux vérifier l’aperçu ou choisir un réglage manuel. Un intervalle plus long peut faire manquer des notifications brèves.", "faq_a_07": "Choisis un mode : le taux de victoire divise les victoires par les victoires, défaites et égalités enregistrées. Les égalités ne concernent que l’arène. Le graphique utilise les captures de résultats conservées ; il peut donc différer des statistiques cumulées.", "faq_a_09": "Les informations Steam et le ping apparaissent lorsqu’ils sont disponibles. Une adresse peut être celle d’un relais et sa localisation reste indicative. La mesure avancée du ping peut demander une autorisation administrateur Windows. En cas de refus ou d’indisponibilité, le ping Steam est utilisé lorsqu’il est disponible. La mesure avancée est disponible uniquement dans la version de développement ; la version Store utilise le ping Steam.", "faq_a_12": "La version Store comprend les composants nécessaires. Pour lancer le projet depuis ses sources, installe Python et prépare la distribution locale de Tesseract ou utilise une installation existante ; consulte le README du projet.", "faq_a_13": "Fermer l’onglet laisse le tracker actif. Stop arrête le suivi ; Configuration → Quitter ferme le programme. Redémarrer le suivi remet la session en mémoire à zéro, mais conserve les statistiques enregistrées.", "faq_q_15": "Comment récupérer mon profil de personnage ?", "faq_a_15": "Dans Configuration → Profil, lance la capture. En jeu, ouvre Configuration → Quitter la partie sans confirmer la sortie et garde le jeu visible. Le tracker récupère ensemble pseudo, niveau et image : vérifie-les avant d’enregistrer ou annule si nécessaire.", "faq_q_16": "Comment fonctionnent l’archivage et la purge de l’historique ?", "faq_a_16": "Arrête le suivi avant d’archiver ou de purger l’historique actif. L’archivage retire les événements de la liste, y compris les rencontres Steam, et les conserve chiffrés localement. La restauration ajoute les événements absents sans doublons et conserve l’archive. La purge retire l’historique actif mais conserve les archives, les captures et les statistiques cumulées.", "faq_q_17": "Comment activer la détection Steam ?", "faq_a_17": "Dans Configuration → P2P, active la détection des joueurs. L’activation automatique du journal Steam est proposée par défaut : elle demande à Steam d’activer le journal nécessaire au démarrage du tracker ou de Steam. Si elle échoue, la commande manuelle reste disponible. Les profils observés ne sont pas automatiquement associés aux personnages en jeu."};
-    faqFrench.faq_a_11 = 'Pour afficher les joueurs dans l’application, active la participation et accepte les conditions. Le classement utilise le serveur configuré, par défaut eldenringpvp.com. La participation est facultative et nécessite un compte Steam.';
-    faqFrench.faq_q_18 = 'Comment connecter Steam et participer au classement ?';
-    faqFrench.faq_a_18 = 'Dans Configuration → Classement en ligne, active la participation, accepte les conditions et connecte-toi à Steam. La confirmation peut être automatique ; si un code apparaît, saisis-le dans le tracker sans le partager. La publication du lien vers ton profil Steam est facultative.';
-    faqFrench.faq_q_19 = 'Comment le tracker établit-il les statistiques ?';
-    faqFrench.faq_a_19 = 'Il capture l’écran du jeu et lit les notifications grâce à l’OCR, ou reconnaissance optique de caractères : cette technologie transforme le texte d’une image en texte lisible. Il identifie les événements et résultats pour mettre à jour les statistiques du mode concerné. L’OCR peut mal lire ou manquer une notification.';
-    faqFrench.faq_q_20 = 'Que se passe-t-il lorsque l’overlay Steam est ouvert ?';
-    faqFrench.faq_a_20 = 'La capture se met en pause lorsque l’overlay Steam est détecté ou que le jeu n’est plus au premier plan. Ferme l’overlay et remets le jeu au premier plan pour reprendre. Les notifications masquées pendant ce temps peuvent être manquées.';
-    faqFrench.faq_q_21 = 'Mes anciens combats sont-ils importés dans le classement ?';
-    faqFrench.faq_a_21 = 'Les statistiques locales existantes sont reprises pour chaque mode. Les nouveaux combats sont synchronisés et les événements en attente sont réessayés.';
-    faqFrench.faq_q_22 = 'Puis-je utiliser le tracker sans connexion ?';
-    faqFrench.faq_a_22 = 'Le suivi et les statistiques locales restent disponibles hors ligne. Le classement en ligne et la connexion Steam nécessitent Internet ; les événements de classement en attente sont réessayés au retour de la connexion.';
-    faqFrench.faq_q_23 = 'Quelles informations d’activité le tracker transmet-il ?';
-    faqFrench.faq_a_23 = 'Au démarrage, le tracker transmet au site un identifiant aléatoire, puis environ toutes les cinq minutes un signal d’activité tant que l’interface est ouverte ou que le suivi est actif, indépendamment du classement. Pour les participants au classement, un signal distinct permet d’afficher publiquement que leur tracker a été récemment actif.';
-    const faqList = document.querySelector(".faq-list");
+    // BEGIN SHARED FAQ
+    const faqFrench = {"faq_q_12":"Faut-il installer Python ou Tesseract ?","faq_a_12":"La version Store comprend les composants nécessaires. Pour lancer le projet depuis ses sources, installez Python et préparez la distribution locale de Tesseract ou utilisez une installation existante ; consultez le README du projet.","faq_q_01":"Comment démarrer le suivi ?","faq_a_01":"Lancez le tracker et Elden Ring, sélectionnez le personnage utilisé et vérifiez la langue du jeu dans Configuration. Cliquez sur Start pour lancer le suivi, ou activez son démarrage automatique. Stop arrête le suivi ; le relancer remet la session en mémoire à zéro sans effacer les statistiques enregistrées.","faq_q_05":"Comment choisir la langue ?","faq_a_05":"Au premier lancement, l’interface utilise la langue du navigateur si elle est prise en charge, sinon l’anglais. Le tracker essaie de détecter la langue du jeu dans les réglages Steam ; à défaut, il utilise l’anglais. Vous pouvez choisir ces deux langues séparément dans Configuration. Vos choix sont conservés.","faq_q_03":"Quels modes sont suivis ?","faq_a_03":"L’arène 1v1, les invasions et les défenses sont séparées. Les égalités concernent uniquement l’arène.","faq_q_19":"Comment le tracker établit-il les statistiques ?","faq_a_19":"Il capture l’écran du jeu et lit les notifications grâce à l’OCR, ou reconnaissance optique de caractères : cette technologie transforme le texte d’une image en texte lisible. Il identifie les événements et résultats pour mettre à jour les statistiques du mode concerné. L’OCR peut mal lire ou manquer une notification.","faq_q_02":"Le jeu doit-il rester visible ?","faq_a_02":"Gardez Elden Ring au premier plan pendant la détection. Les notifications masquées ou absentes ne peuvent pas être lues.","faq_q_06":"Comment régler les captures ?","faq_a_06":"Dans Configuration → Capture, la zone de notification est détectée automatiquement et stabilisée après reconnaissance d’un message sur deux lignes. Si la fenêtre ou l’écran change, la détection reprend. Vous pouvez vérifier l’aperçu ou choisir un réglage manuel. La capture fonctionne sans délai volontaire ajouté ; il n’y a plus de réglage d’intervalle. Sa vitesse dépend du traitement et du PC.","faq_q_20":"Que se passe-t-il lorsque l’overlay Steam est ouvert ?","faq_a_20":"La capture se met en pause tant que l’overlay Steam est détecté. Fermez-le pour reprendre. Avec la capture classique, le jeu doit aussi être au premier plan. Le mode expérimental de capture en arrière-plan peut continuer derrière une autre fenêtre, si le jeu n’est pas réduit et fournit des images. Les notifications masquées par Steam peuvent être manquées.","faq_q_04":"Pourquoi un résultat manque-t-il ?","faq_a_04":"Le tracker lit les notifications à l’écran par reconnaissance de texte (OCR). Un message masqué, manqué ou mal lu peut laisser un résultat inconnu. Vérifiez la langue du jeu et la zone dans Configuration → Capture, puis testez-la avec un exemple reconnu sur deux lignes.","faq_q_07":"Comment lire les statistiques ?","faq_a_07":"Les statistiques concernent le personnage sélectionné et séparent les modes. Le taux de victoire divise les victoires par les victoires, défaites et égalités ; les égalités concernent uniquement l’arène. La période et les graphiques utilisent les captures conservées, tandis que les totaux restent cumulés. Les relations de dominance utilisent les duels d’arène attribuables dans l’historique conservé ; l’adversaire Steam reste probable.","faq_q_15":"Comment récupérer mon profil de personnage ?","faq_a_15":"Dans Configuration → Profil, le pseudo et le niveau viennent de la sauvegarde du personnage sélectionné. Pour son avatar, lancez la capture puis ouvrez l’écran « Quitter la partie » du jeu sans quitter. Vérifiez l’aperçu avant d’enregistrer ou annulez. L’image est conservée pour ce personnage ; la capture ne remplace pas son identité issue de la sauvegarde.","faq_q_08":"Que montre la page Joueurs ?","faq_a_08":"La page Joueurs regroupe les rencontres du personnage sélectionné : noms en jeu et profils Steam, résultats, pays connu et dernière rencontre. Vous pouvez rechercher, filtrer, ajouter des favoris et des catégories. Ouvrir une ligne referme la fiche précédente. Les captures disponibles s’ouvrent depuis la fiche. Un nom en jeu et un compte Steam restent des identités distinctes, même s’ils se ressemblent.","faq_q_17":"Comment activer la détection Steam ?","faq_a_17":"Dans Configuration → P2P, activez la détection des joueurs. L’activation automatique du journal Steam est proposée par défaut : elle demande à Steam d’activer le journal nécessaire au démarrage du tracker ou de Steam. Si elle échoue, la commande manuelle reste disponible. Les profils observés ne sont pas automatiquement associés aux personnages en jeu.","faq_q_09":"Comment fonctionne le ping ?","faq_a_09":"Les informations Steam et le ping apparaissent lorsqu’ils sont disponibles. Une adresse peut être celle d’un relais et sa localisation reste indicative. La mesure avancée du ping peut demander une autorisation administrateur Windows. En cas de refus ou d’indisponibilité, le ping Steam est utilisé lorsqu’il est disponible. La mesure avancée est disponible uniquement dans la version de développement ; la version Store utilise le ping Steam.","faq_q_11":"Le classement est-il disponible ?","faq_a_11":"La participation est facultative pour chaque personnage et nécessite l’accord général et une connexion Steam vérifiée. Accepter les conditions permet aussi d’afficher les profils dans l’application. La version Store utilise eldenringpvp.com ; la version de développement utilise son site local configuré. Le classement par personnage nécessite une API du site compatible.","faq_q_18":"Comment connecter Steam et participer au classement ?","faq_a_18":"Dans Configuration → Classement en ligne, acceptez les conditions et connectez-vous à Steam, puis autorisez les personnages que vous souhaitez publier. La confirmation peut être automatique ; si un code apparaît, saisissez-le dans le tracker sans le partager. Afficher le lien vers votre profil Steam est facultatif. Une synchronisation en attente n’est pas encore une publication confirmée.","faq_q_21":"Mes anciens combats sont-ils importés dans le classement ?","faq_a_21":"Après association de l’ancien profil au bon personnage et autorisation de sa participation, les statistiques locales existantes sont reprises par mode comme historique antérieur non vérifié. Elles ne sont pas copiées sur tous les personnages. Les nouveaux combats autorisés sont synchronisés ; les envois interrompus sont réessayés sans compter deux fois un événement déjà accepté.","faq_q_22":"Puis-je utiliser le tracker sans connexion ?","faq_a_22":"Le suivi et les statistiques locales restent disponibles hors ligne. Le classement en ligne et la connexion Steam nécessitent Internet ; les événements de classement en attente sont réessayés au retour de la connexion.","faq_q_23":"Quelles informations d’activité le tracker transmet-il ?","faq_a_23":"La version Store transmet au site un identifiant aléatoire au démarrage, puis un signal d’activité environ toutes les cinq minutes lorsque l’interface est utilisée ou que le suivi est actif, indépendamment du classement. Pour les participants, un signal distinct peut indiquer publiquement une activité récente. La version de développement ne transmet pas ce signal au service public. La copie complète de la sauvegarde du jeu n’est pas envoyée.","faq_q_10":"Où sont mes données ?","faq_a_10":"Les statistiques, réglages, captures et historiques sont stockés sur votre PC. Consultez Informations → Dossier des données pour connaître leur emplacement, puis arrêtez le tracker avant de sauvegarder les dossiers indiqués.","faq_q_14":"Comment protéger mes informations ?","faq_a_14":"Les sauvegardes du tracker, copies de sauvegarde du jeu, captures et historiques peuvent contenir des données personnelles : protégez-les avant tout partage. La participation au classement se choisit par personnage. Le partage du lien Steam et des données de jeu détaillées dispose d’autorisations distinctes. Refuser la participation arrête les futurs envois concernés, mais ne supprime pas automatiquement une fiche déjà publiée.","faq_q_16":"Comment fonctionnent l’archivage et la purge de l’historique ?","faq_a_16":"Arrêtez le suivi avant d’archiver ou de purger l’historique actif. L’archivage retire les événements de la liste, y compris les rencontres Steam, et les conserve chiffrés localement. La restauration ajoute les événements absents sans doublons et conserve l’archive. La purge retire l’historique actif mais conserve les archives, les captures et les statistiques cumulées.","faq_q_13":"Fermer l’onglet arrête-t-il le suivi ?","faq_a_13":"Fermer l’onglet laisse le tracker actif. Stop arrête le suivi ; Configuration → Quitter ferme le programme. Redémarrer le suivi remet la session en mémoire à zéro, mais conserve les statistiques enregistrées.","faq_q_24":"Comment choisir ou changer de personnage ?","faq_a_24":"Choisissez le personnage de votre sauvegarde que vous utilisez en jeu. Pour en changer, arrêtez le suivi puis utilisez le menu du personnage et actualisez la liste si nécessaire. Les statistiques, captures et rencontres restent séparées. Un changement de personnage en jeu ne remplace pas votre sélection dans le tracker.","faq_q_25":"Que deviennent mes anciennes données après la mise à jour ?","faq_a_25":"Si un seul personnage correspond au nom et au niveau de l’ancien profil, l’association est automatique. Sinon, le tracker attend votre choix et la confirmation de l’association. Les anciens scores, captures et historiques sont conservés ; ils ne sont pas répartis arbitrairement entre plusieurs personnages. Les données sans attribution restent consultables séparément.","faq_q_26":"Le tracker modifie-t-il ma sauvegarde du jeu ?","faq_a_26":"Non. Le tracker lit une copie locale de la sauvegarde pour identifier les personnages et leur équipement, sans modifier le fichier utilisé par le jeu. Si la sauvegarde est absente, inaccessible ou illisible, aucune identité n’est inventée : vérifiez son emplacement et actualisez les personnages. Les copies conservées dans les données du tracker doivent être protégées comme vos sauvegardes.","faq_q_27":"Le tracker peut-il se lancer automatiquement avec le jeu ?","faq_a_27":"Oui, avec l’option de Configuration → Général. Un petit programme compagnon démarre avec Windows et ouvre le tracker au lancement d’Elden Ring s’il n’est pas déjà actif. Windows doit autoriser ce démarrage ; la désactivation dans ses réglages est respectée. Après avoir quitté le tracker, le compagnon attend le prochain lancement du jeu. Le démarrage automatique du suivi est un réglage distinct.","faq_q_28":"Comment afficher l’overlay en jeu ?","faq_a_28":"Activez-le dans Configuration → Overlay en jeu et choisissez sa position, son apparence et les informations affichées. Pour une nouvelle installation, il apparaît par défaut pendant la capture ; les utilisateurs existants conservent leur réglage. Utilisez le mode fenêtré ou sans bordure : le plein écran exclusif peut le masquer. Il reste aussi masqué si Windows ne permet pas de l’exclure des captures.","faq_q_29":"Que représentent les pays et les drapeaux ?","faq_a_29":"Dans le tracker, le pays d’un joueur Steam est estimé à partir de sa connexion lorsqu’elle est disponible. Un relais ou un VPN peut rendre cette estimation inexacte. Sur le site, un profil du tracker peut aussi utiliser un pays associé à sa langue d’interface déclarée. Ces indications ne prouvent ni la nationalité ni la position exacte. Le filtre propose seulement les pays connus.","faq_q_30":"Comment le tag « Utilisateur du tracker » est-il vérifié ?","faq_a_30":"Avec les autorisations nécessaires, le tracker compare les profils Steam connus aux participants visibles sur le site. Les résultats sont conservés localement pendant 24 heures ; une tâche en arrière-plan vérifie les profils nouveaux ou expirés, sans tout recalculer à chaque ouverture de Joueurs. Une vérification en cours, un échec réseau ou un profil privé ne prouvent pas que le joueur n’utilise pas le tracker.","faq_q_31":"Comment les mises à jour de l’application fonctionnent-elles ?","faq_a_31":"Une installation Microsoft Store vérifie les mises à jour via le Store. Lorsqu’une mise à jour est confirmée, le tracker attend la fin d’un combat en cours puis propose son installation. La disponibilité dépend du Store ; la relance automatique n’est pas garantie. Sauvegardez vos données avant une mise à jour importante. La version de développement se met à jour séparément. Une fois confirmée, cette mise à jour est nécessaire pour continuer à utiliser le tracker.","faq_q_32":"Puis-je activer des alertes sonores ?","faq_a_32":"Oui, dans Configuration → Général. Vous pouvez choisir le son, écouter un aperçu et activer séparément les alertes proposées pour l’arène, l’invasion et la défense. Une alerte dépend de la reconnaissance de l’événement correspondant ; elle ne remplace pas les notifications du jeu.","faq_q_33":"Pourquoi mon arme principale est-elle absente ou ancienne ?","faq_a_33":"L’arme affichée vient de la main active dans la dernière copie de sauvegarde lue, pas d’une lecture continue de l’écran. Après un changement d’équipement enregistré par le jeu, arrêtez le suivi et actualisez les personnages. Un équipement non reconnu reste indisponible. Le nom suit la langue prise en charge par le catalogue, avec un repli en anglais."};
+    const faqOrder = ["12","01","24","25","26","05","03","19","02","06","20","04","07","15","33","08","29","30","17","09","28","32","27","11","18","21","22","23","10","14","16","31","13"];
+    const faqList = document.querySelector('.faq-list');
     if (faqList) {
-        Object.keys(faqFrench).forEach(function (key) {
-            let node = faqList.querySelector('[data-i18n="' + key + '"]');
-            if (!node && /^faq_q_(?:1[5-9]|2[0-3])$/.test(key)) {
-                const item = document.createElement("details"); item.className = "faq-item";
-                node = document.createElement("summary"); node.dataset.i18n = key;
-                const answer = document.createElement("p"); answer.dataset.i18n = key.replace("faq_q_", "faq_a_");
-                item.append(node, answer); faqList.appendChild(item);
+        faqOrder.forEach(function (number) {
+            const questionKey = 'faq_q_' + number, answerKey = 'faq_a_' + number;
+            let question = faqList.querySelector('[data-i18n="' + questionKey + '"]');
+            let item = question && question.closest('.faq-item');
+            if (!item) {
+                item = document.createElement('details'); item.className = 'faq-item';
+                question = document.createElement('summary'); question.dataset.i18n = questionKey;
+                item.appendChild(question);
             }
-            if (node) { node.textContent = faqFrench[key]; node.dataset.i18nFr = faqFrench[key]; }
-        });
-        // Apply the same reading order to templates cached by a running server.
-        ['12','01','05','03','19','02','06','20','04','07','15','08','17','09','11','18','21','22','23','10','14','16','13'].forEach(function(number) {
-            const question = faqList.querySelector('[data-i18n="faq_q_' + number + '"]');
-            const item = question && question.closest('.faq-item');
-            if (item) faqList.appendChild(item);
+            let answer = item.querySelector('[data-i18n="' + answerKey + '"]');
+            if (!answer) {
+                answer = document.createElement('p'); answer.dataset.i18n = answerKey;
+                item.appendChild(answer);
+            }
+            for (const [node, key] of [[question, questionKey], [answer, answerKey]]) {
+                node.textContent = faqFrench[key]; node.dataset.i18nFr = faqFrench[key];
+            }
+            faqList.appendChild(item);
         });
     }
+    // END SHARED FAQ
     // Keep the community link available when an existing server has cached its template.
     const informationShell = document.querySelector('#information_panel .information-shell');
     if (informationShell && !informationShell.querySelector('.information-discord-panel')) {
@@ -41,7 +33,7 @@
         const panel = document.createElement('section');
         panel.className = 'information-discord-panel';
         panel.setAttribute('aria-labelledby', 'information_discord_title');
-        panel.innerHTML = '<img class="information-discord-icon" src="/static/icon-discord-bronze.png" alt=""><div class="information-discord-content"><h2 id="information_discord_title" data-i18n="information_discord_title">Aide et assistance</h2><p data-i18n="information_discord_help">Pour toute aide ou demande de support, rejoins notre serveur Discord.</p><a class="information-discord" href="https://discord.gg/y79z83D2Ua" target="_blank" rel="noopener noreferrer" data-i18n="information_discord">Rejoindre le serveur Discord</a></div>';
+        panel.innerHTML = '<img class="information-discord-icon" src="/static/icon-discord-bronze.png" alt=""><div class="information-discord-content"><h2 id="information_discord_title" data-i18n="information_discord_title">Aide et assistance</h2><p data-i18n="information_discord_help">Pour toute aide ou demande de support, rejoignez notre serveur Discord.</p><a class="information-discord" href="https://discord.gg/y79z83D2Ua" target="_blank" rel="noopener noreferrer" data-i18n="information_discord">Rejoindre le serveur Discord</a></div>';
         informationShell.prepend(panel);
     }
     // Remove the former standalone notice from templates cached by the server.
@@ -53,7 +45,7 @@
         if (header && !header.querySelector('.leaderboard-intro')) {
             const intro = document.createElement('p');
             intro.className = 'leaderboard-intro'; intro.dataset.i18n = 'leaderboard_intro';
-            intro.textContent = 'Retrouve les résultats des combattants de l’arène.';
+            intro.textContent = 'Retrouvez les résultats des combattants de l’arène.';
             header.querySelector('div').appendChild(intro);
         }
         if (header && !header.querySelector('#leaderboard_refresh')) {
@@ -91,9 +83,24 @@
     // Refresh the favicon even when the running server has cached an older template.
     document.querySelectorAll('link[rel~="icon"]').forEach(link => { link.href = '/static/tracker-eye-ornament.ico'; });
     const profileInstructions = document.getElementById('profile_capture_instructions');
+    const profileCaptureLabel = 'Récupérer mon avatar';
+    const profileCaptureHelp = 'Après sélection du personnage, son pseudo et son niveau viennent d’une copie de la sauvegarde du jeu. Ouvrez « Quitter la partie » dans le jeu sans quitter pour récupérer son avatar, puis vérifiez l’aperçu avant d’enregistrer.';
+    const profileSidebarHelp = 'Après sélection du personnage, son pseudo et son niveau viennent d’une copie de la sauvegarde du jeu. Ouvrez « Quitter la partie » dans le jeu sans quitter pour récupérer son avatar, puis vérifiez l’aperçu avant d’enregistrer.';
+    document.querySelectorAll('#profile_capture_start, .carde_info[info="profile"] h5, .carde_info[info="pseudo"] h5').forEach(function (node) {
+        node.dataset.i18n = 'profile_capture_start';
+        node.dataset.i18nFr = profileCaptureLabel;
+        node.textContent = profileCaptureLabel;
+    });
+    const profileCaptureSuccess = document.getElementById('profile_capture_success');
+    if (profileCaptureSuccess) {
+        profileCaptureSuccess.dataset.i18n = 'profile_capture_success';
+        profileCaptureSuccess.dataset.i18nFr = 'Avatar récupéré. Vérifiez l’aperçu avant d’enregistrer.';
+        profileCaptureSuccess.textContent = profileCaptureSuccess.dataset.i18nFr;
+    }
     if (profileInstructions && !profileInstructions.classList.contains('profile-capture-guide')) {
         profileInstructions.dataset.i18n = 'profile_step_menu';
-        profileInstructions.textContent = 'Lance Elden Ring et charge ta partie. Une fois dans le monde du jeu, ouvre le menu principal, puis Configuration. Va dans l’onglet tout à droite, « Quitter la partie », sans quitter la partie. L’application y récupérera automatiquement ton pseudo, ton niveau et ton image. Attends quelques secondes (environ 2 à 5 secondes), puis reviens ici pour vérifier les informations récupérées et les enregistrer.';
+        profileInstructions.dataset.i18nFr = profileCaptureHelp;
+        profileInstructions.textContent = profileCaptureHelp;
     }
     // Upgrade the guidance in templates cached by an already-running tracker.
     const legacyProfile = document.querySelector('.carde_info[info="pseudo"]');
@@ -101,14 +108,15 @@
         legacyProfile.setAttribute('info', 'profile');
         const title = legacyProfile.querySelector('h5');
         const description = legacyProfile.querySelector('p');
-        if (title) { title.classList.remove('btr_3'); title.dataset.i18n = 'profile_capture_start'; title.textContent = 'Récupérer mon profil'; }
+        if (title) { title.classList.remove('btr_3'); title.dataset.i18n = 'profile_capture_start'; title.dataset.i18nFr = profileCaptureLabel; title.textContent = profileCaptureLabel; }
         if (description) description.classList.remove('btr_4');
         document.querySelectorAll('.carde_info[info="avatar"], .carde_info[info="niveau"]').forEach(node => node.remove());
     }
     const profileGuidance = document.querySelector('.carde_info[info="profile"] p');
     if (profileGuidance) {
         profileGuidance.dataset.i18n = 'sidebar_profile_guidance';
-        profileGuidance.textContent = 'Lance Elden Ring et charge ta partie, puis ouvre l’onglet « Quitter la partie » sans quitter. L’application récupérera ton pseudo, ton niveau et ton image.';
+        profileGuidance.dataset.i18nFr = profileSidebarHelp;
+        profileGuidance.textContent = profileSidebarHelp;
     }
     // The old legacy labels say only "your language"; this card configures
     // game recognition, independently of the interface language.
@@ -130,7 +138,7 @@
         let hint = card.querySelector('.sidebar-guidance-action');
         if (!hint) { hint = document.createElement('p'); hint.className = 'sidebar-guidance-action'; card.appendChild(hint); }
         hint.dataset.i18n = 'sidebar_guidance_hint';
-        hint.dataset.i18nFr = 'Clique dans le cadre pour accéder à cette option.';
+        hint.dataset.i18nFr = 'Cliquez dans le cadre pour accéder à cette option.';
         hint.textContent = hint.dataset.i18nFr;
         card.setAttribute('role', 'button'); card.tabIndex = 0;
         card.addEventListener('keydown', function(event) {
@@ -142,6 +150,12 @@
         const icon = document.querySelector('.carde_info[info="' + entry[0] + '"] img');
         if (icon) { icon.src = '/static/' + entry[1]; icon.alt = ''; }
     });
+    // Refresh the ornament label even when the running tracker serves an older template.
+    const ornamentLabel = document.querySelector('label[data-i18n="display_arabesques"]');
+    if (ornamentLabel) {
+        ornamentLabel.dataset.i18nFr = 'Visibilité des ornements';
+        ornamentLabel.textContent = ornamentLabel.dataset.i18nFr;
+    }
     const settingsPanel = document.querySelector('.settings-panel');
     // Upgrade the markup served by an already-running tracker with a cached template.
     const oldHeading = settingsPanel && settingsPanel.querySelector('.settings-page-heading');
@@ -290,6 +304,75 @@
         document.dispatchEvent(new CustomEvent('ui-language-change', {detail:{language:language}}));
     };
     window.uiCurrentLanguage = function() { return language; };
+    // One tooltip per page, moved into an open dialog when necessary so it is
+    // not clipped by the player's scrollable card or hidden behind its backdrop.
+    let infoButton = null, infoBox = null;
+    function hideTrackerInfo() {
+        if (infoButton) infoButton.removeAttribute('aria-describedby');
+        if (infoBox) infoBox.hidden = true;
+        infoButton = null;
+    }
+    function positionTrackerInfo() {
+        if (!infoButton || !infoBox || infoBox.hidden) return;
+        if (!infoButton.isConnected) { hideTrackerInfo(); return; }
+        const button = infoButton.getBoundingClientRect();
+        const box = infoBox.getBoundingClientRect();
+        const margin = 8;
+        const left = Math.max(margin, Math.min(button.left + button.width / 2 - box.width / 2, window.innerWidth - box.width - margin));
+        const below = button.bottom + margin;
+        const top = below + box.height <= window.innerHeight - margin ? below : Math.max(margin, button.top - box.height - margin);
+        const zoom = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
+        infoBox.style.left = left / zoom + 'px';
+        infoBox.style.top = top / zoom + 'px';
+    }
+    function showTrackerInfo(button) {
+        if (!button.isConnected) { hideTrackerInfo(); return; }
+        if (!infoBox) {
+            infoBox = document.createElement('div');
+            infoBox.id = 'tracker-info-tooltip';
+            infoBox.className = 'tracker-info-tooltip';
+            infoBox.setAttribute('role', 'tooltip');
+        }
+        if (infoButton && infoButton !== button) infoButton.removeAttribute('aria-describedby');
+        const host = button.closest('dialog[open]') || document.body;
+        if (infoBox.parentNode !== host) host.appendChild(infoBox);
+        infoButton = button;
+        infoBox.textContent = button.trackerInfoText();
+        button.setAttribute('aria-describedby', infoBox.id);
+        infoBox.hidden = false;
+        positionTrackerInfo();
+    }
+    function updateTrackerInfoLabel(button) {
+        const name = button.trackerInfoContext && button.trackerInfoContext();
+        button.setAttribute('aria-label', window.uiT('information_title', 'Informations') + (name ? ' : ' + name : ''));
+    }
+    window.createTrackerInfoButton = function(description, context) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'tracker-info-button';
+        button.textContent = 'i';
+        button.dataset.i18nAria = 'information_title';
+        button.dataset.i18nAriaFr = 'Informations';
+        button.trackerInfoText = description;
+        button.trackerInfoContext = context;
+        updateTrackerInfoLabel(button);
+        button.addEventListener('pointerenter', event => { if (event.pointerType !== 'touch') showTrackerInfo(button); });
+        button.addEventListener('pointerleave', () => { if (document.activeElement !== button && infoButton === button) hideTrackerInfo(); });
+        button.addEventListener('focus', () => showTrackerInfo(button));
+        button.addEventListener('blur', () => { if (infoButton === button) hideTrackerInfo(); });
+        button.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); showTrackerInfo(button); });
+        return button;
+    };
+    document.addEventListener('pointerdown', event => { if (infoButton && event.target !== infoButton) hideTrackerInfo(); });
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && infoButton) { event.preventDefault(); event.stopPropagation(); hideTrackerInfo(); }
+    }, true);
+    document.addEventListener('scroll', positionTrackerInfo, {capture:true, passive:true});
+    window.addEventListener('resize', positionTrackerInfo, {passive:true});
+    document.addEventListener('ui-language-change', () => {
+        document.querySelectorAll('.tracker-info-button').forEach(updateTrackerInfoLabel);
+        if (infoButton) showTrackerInfo(infoButton);
+    });
     function updateSettingsPageHeading() {
         const title = settingsPanel && settingsPanel.querySelector('.page-heading h1');
         const menu = document.getElementById('menu_button_settings');

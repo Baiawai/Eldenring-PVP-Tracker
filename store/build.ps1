@@ -2,7 +2,7 @@ param(
     [string]$Identity,
     [string]$Publisher,
     [string]$PublisherDisplay,
-    [string]$Version = '1.0.11.0',
+    [string]$Version = '1.0.12.0',
     [string]$TesseractDir = '',
     [string]$MakeAppx = '',
     [string]$OutputDir = '',
@@ -21,6 +21,8 @@ $python = Join-Path $root '.venv\Scripts\python.exe'
 if (!(Test-Path $python)) { throw 'Python environment missing: see README.md.' }
 & $python (Join-Path $PSScriptRoot 'check_release_version.py') --version $Version
 if ($LASTEXITCODE -ne 0) { throw 'Package version or executable version metadata is invalid or differs from application/version.py.' }
+& $python (Join-Path $PSScriptRoot 'check_publication.py') --require-contract
+if ($LASTEXITCODE -ne 0) { throw 'Private service contract missing or invalid: install it from the private website repository.' }
 if (!(Test-Path (Join-Path $TesseractDir 'tesseract.exe'))) { throw 'Tesseract executable not found.' }
 if (!(Test-Path (Join-Path $TesseractDir 'doc\LICENSE'))) { throw 'Tesseract license not found.' }
 if (-not $ExecutableOnly -and (!$Identity -or !$Publisher -or !$PublisherDisplay)) {
@@ -28,10 +30,12 @@ if (-not $ExecutableOnly -and (!$Identity -or !$Publisher -or !$PublisherDisplay
 }
 & $python -m pip check
 if ($LASTEXITCODE -ne 0) { throw 'Python dependencies are inconsistent.' }
+$launcher = & (Join-Path $root 'application\game_launch_native\build-helper.ps1') -OutputDirectory (Join-Path $WorkDir 'game-launcher')
 $env:TRACKER_BUILD_CONSOLE = '0'
 & $python -m PyInstaller --noconfirm --clean --distpath $OutputDir --workpath $WorkDir (Join-Path $PSScriptRoot 'tracker.spec')
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed.' }
 $packageDir = Join-Path $OutputDir 'EldenRingTracker'
+Copy-Item -LiteralPath $launcher -Destination (Join-Path $packageDir 'EldenRingTrackerLauncher.exe')
 $tessDest = Join-Path $packageDir 'tesseract'
 New-Item -ItemType Directory -Force $tessDest | Out-Null
 Copy-Item (Join-Path $TesseractDir 'tesseract.exe') $tessDest

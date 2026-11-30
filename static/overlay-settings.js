@@ -26,6 +26,7 @@
         show_mode: 'Affiche ou masque le mode de jeu détecté dans l’overlay.',
         show_peers: 'Affiche ou masque les cartes des joueurs détectés dans l’overlay.',
         show_event: 'Affiche ou masque le dernier événement capturé dans l’overlay.',
+        event_style: 'Choisit le style d’affichage du dernier événement dans l’overlay.',
         show_player_count: 'Affiche ou masque le nombre de joueurs connectés détectés dans l’overlay.',
         show_avatars: 'Affiche ou masque les avatars Steam dans les cartes de joueurs de l’overlay et de l’application.',
         show_player_name: 'Affiche ou masque les noms des joueurs dans les cartes de l’overlay et de l’application.',
@@ -64,6 +65,7 @@
         ['show_mode', 'overlay_custom_show_mode', 'Afficher le mode', 'checkbox', 'content'],
         ['show_peers', 'overlay_custom_show_peers', 'Afficher les joueurs et pings', 'checkbox', 'content'],
         ['show_event', 'overlay_custom_show_event', 'Afficher le dernier événement', 'checkbox', 'content'],
+        ['event_style', 'overlay_event_style', 'Style du dernier événement', 'event_style', 'content'],
         ['show_player_count', 'overlay_player_count', 'Nombre de joueurs connectés', 'checkbox', 'content'],
         ['show_avatars', 'overlay_avatar_label', 'Avatars Steam', 'checkbox', 'players'],
         ['show_player_name', 'player_name', 'Nom du joueur', 'checkbox', 'players'],
@@ -130,7 +132,7 @@
         label.textContent = window.uiT(key, fallback);
         const area = document.createElement('div');
         area.className = 'form_single_right';
-        const input = document.createElement(type === 'size' || type === 'position' || type === 'visibility' ? 'select' : 'input');
+        const input = document.createElement(type === 'size' || type === 'position' || type === 'visibility' || type === 'event_style' ? 'select' : 'input');
         input.id = id;
         input.disabled = true;
         if (type === 'size') {
@@ -151,10 +153,22 @@
                 option.value = value; option.dataset.i18n = key; option.dataset.i18nFr = fallback;
                 option.textContent = window.uiT(key, fallback); input.appendChild(option);
             });
+        } else if (type === 'event_style') {
+            [
+                ['styled', 'overlay_event_style_styled', 'Avec bandeau'],
+                ['minimal', 'overlay_event_style_minimal', 'Minimaliste']
+            ].forEach(function ([value, key, fallback]) {
+                const option = document.createElement('option');
+                option.value = value; option.dataset.i18n = key; option.dataset.i18nFr = fallback;
+                option.textContent = window.uiT(key, fallback); input.appendChild(option);
+            });
         } else if (type === 'visibility') {
             [
-                ['capture', 'overlay_visibility_capture', 'Pendant la capture'],
-                ['game_visible', 'overlay_visibility_game_visible', 'Quand le jeu n’est pas réduit'],
+                ['capture', 'overlay_visibility_capture', 'Capture active, jeu au premier plan'],
+                ['capture_background', 'overlay_visibility_capture_background', 'Capture active, même en arrière-plan'],
+                ['game_foreground', 'overlay_visibility_game_foreground', 'Jeu au premier plan'],
+                ['tracking', 'overlay_visibility_tracking', 'Suivi en cours'],
+                ['game_visible', 'overlay_visibility_game_visible', 'Jeu ouvert et non réduit'],
                 ['always', 'overlay_visibility_always', 'Tant que le tracker est ouvert']
             ].forEach(function ([value, key, fallback]) {
                 const option = document.createElement('option');
@@ -191,7 +205,7 @@
             if (window.attachSettingsInfo) {
                 const help = document.createElement('p');
                 help.dataset.i18n = 'overlay_visibility_help';
-                help.dataset.i18nFr = 'Le mode jeu non réduit reste visible même si le jeu n’est pas au premier plan. Le mode permanent reste visible même si le jeu est fermé.';
+                help.dataset.i18nFr = 'La capture WGC peut continuer en arrière-plan ; la capture classique nécessite le jeu au premier plan. « Suivi en cours » inclut les phases d’attente ou de pause. Les modes autorisant l’arrière-plan peuvent recouvrir d’autres fenêtres.';
                 help.textContent = window.uiT(help.dataset.i18n, help.dataset.i18nFr);
                 window.attachSettingsInfo(row, [help], 'settings_info_overlay_visibility');
             }
@@ -204,7 +218,7 @@
                 description.textContent = window.uiT(description.dataset.i18n, description.dataset.i18nFr);
                 const help = document.createElement('p');
                 help.dataset.i18n = 'tracker_member_privacy';
-                help.dataset.i18nFr = 'Si vous participez au classement et activez cette option, les SteamID des joueurs connectés sont envoyés au serveur pour être comparés aux comptes Steam vérifiés des participants, même si leur profil n’est pas partagé. Désactiver le partage de profil continue de masquer votre lien Steam public.';
+                help.dataset.i18nFr = 'Si vous participez au classement et activez cette option, les SteamID des joueurs connectés sont envoyés au serveur pour être comparés aux comptes Steam vérifiés des participants, même si leur profil n’est pas partagé. Désactiver le partage de profil continue de masquer votre lien Steam public. Dans la page Joueurs, les SteamID de l’historique sont aussi comparés aux profils Steam partagés publiquement dans le classement.';
                 help.textContent = window.uiT(help.dataset.i18n, help.dataset.i18nFr);
                 window.attachSettingsInfo(row, [description, help], 'settings_info_tracker_user');
             } else if (optionHelp[name] && window.attachSettingsInfo) {
@@ -274,7 +288,7 @@
         if (input.type === 'checkbox') return input.checked;
         if (name === 'background_opacity' || name === 'text_opacity') return 100 - Number(input.value);
         if (name === 'width_percent') return Number(input.value);
-        if (name === 'position' || name === 'visibility_mode') return input.value;
+        if (name === 'position' || name === 'visibility_mode' || name === 'event_style') return input.value;
         if (input.tagName === 'SELECT') return Number(input.value);
         return input.value;
     }

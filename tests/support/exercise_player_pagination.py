@@ -41,10 +41,22 @@ with patch.object(players, '_build_players', return_value=(entries, 2)) as build
     # Categories and favourites are stored locally and keep game names and
     # Steam profiles separate, even if they have the same displayed name.
     defaults = client.get('/players/categories').get_json()['categories']
-    assert [c['id'] for c in defaults] == ['steam_friend', 'friend', 'rival']
-    assert {c['id']:c['color'] for c in defaults} == {'steam_friend':'#3b8db7', 'friend':'#69c37b', 'rival':'#dc6a6a'}
+    assert [c['id'] for c in defaults] == ['steam_friend', 'tracker_user']
+    assert {c['id']:c['color'] for c in defaults} == {'steam_friend':'#3b8db7', 'tracker_user':'#c9a96b'}
     assert defaults[0]['automatic'] and client.delete('/players/categories/steam_friend').status_code == 403
     assert client.post('/players/preferences', json={'source':'steam','identity':'76561198000000011','categories':['steam_friend'],'favourite':False}).status_code == 400
+    # Simulate preferences created by an older version on another character.
+    # Retired defaults remain usable without appearing for a fresh database.
+    from application import player_tags
+    from application.secur import encrypt_value
+    import sqlite3
+    with sqlite3.connect(player_tags.database_setting) as db, db:
+        db.executemany('INSERT INTO player_preferences(identity,category,favourite,character_id) VALUES(?,?,0,?)', [
+            (encrypt_value('game:legacy-friend'), 'friend', 'legacy-test-character'),
+            (encrypt_value('game:legacy-rival'), 'rival', 'legacy-test-character'),
+        ])
+    retired = {c['id']:c for c in client.get('/players/categories').get_json()['categories']}
+    assert all(retired[key]['former_default'] and not retired[key]['builtin'] for key in ('friend', 'rival'))
     created = client.post('/players/categories', json={'name':'Duellistes','color':'#4378AB'}).get_json()['category']
     assert created['name'] == 'Duellistes' and created['color'] == '#4378ab'
     assert client.post('/players/categories', json={'name':'Invalid color','color':'red; background:red'}).status_code == 400
@@ -67,11 +79,9 @@ with patch.object(players, '_build_players', return_value=(entries, 2)) as build
     assert client.post('/players/preferences', json={'source':'game', 'identity':'éclaireur', 'category':None, 'favourite':False}).status_code == 200
     assert client.get('/players/categories').get_json()['counts'] == {'rival':1}
     assert client.get('/players?limit=30&filter=favourite').get_json()['filtered_count'] == 0
-    from application import player_tags
     assert player_tags.read_preferences()['steam:76561198000000011']['category'] == 'rival'
-    import sqlite3
     with sqlite3.connect(player_tags.database_setting) as db:
-        raw = db.execute('SELECT identity FROM player_preferences').fetchone()[0]
+        raw = db.execute('SELECT identity FROM player_preferences WHERE character_id IS NULL').fetchone()[0]
         assert b'76561198000000011' not in raw
     # Portable data migration must also re-encrypt the new fields.
     import tempfile
@@ -87,7 +97,7 @@ with patch.object(players, '_build_players', return_value=(entries, 2)) as build
         data_protection._migrate_db(copy, new_key)
         with closing(sqlite3.connect(copy)) as db:
             encrypted_name = db.execute('SELECT name FROM player_categories WHERE id=?', (created['id'],)).fetchone()[0]
-            encrypted_identity = db.execute('SELECT identity FROM player_preferences').fetchone()[0]
+            encrypted_identity = db.execute('SELECT identity FROM player_preferences WHERE character_id IS NULL').fetchone()[0]
             assert db.execute('SELECT colour FROM player_category_colours WHERE category_id=?', (created['id'],)).fetchone()[0] == '#4378ab'
         assert Fernet(new_key).decrypt(encrypted_name[3:]).decode() == 'Duellistes'
         assert Fernet(new_key).decrypt(encrypted_identity[3:]).decode() == 'steam:76561198000000011'
@@ -102,19 +112,19 @@ with patch.object(players, '_build_players', return_value=(entries, 2)) as build
     assert 'steam:76561198000000011' not in player_tags.read_preferences()
     assert created['id'] not in {item['id'] for item in client.get('/players/categories').get_json()['categories']}
     assert client.delete('/players/categories/' + created['id']).status_code == 404
-    # Built-in categories cannot be removed, even by direct API calls, and
-    # defaults hidden by an older version become visible again.
-    assert client.delete('/players/categories/friend').status_code == 403
+    # A retired category in use by another character cannot be deleted.
+    blocked = client.delete('/players/categories/friend')
+    assert blocked.status_code == 409 and blocked.get_json()['error'] == 'category_used_by_other_character'
     with closing(sqlite3.connect(player_tags.database_setting)) as db, db:
         db.execute("INSERT OR IGNORE INTO player_hidden_categories(id) VALUES('friend')")
-    assert {c['id'] for c in player_tags.categories()} == {'steam_friend','friend','rival'}
+    assert {c['id'] for c in player_tags.categories()} == {'steam_friend','friend','rival','tracker_user'}
     # An old Partner assignment stays accessible as a removable legacy tag.
     with closing(sqlite3.connect(player_tags.database_setting)) as db, db:
-        pref_id = db.execute('SELECT id FROM player_preferences').fetchone()[0]
+        pref_id = db.execute('SELECT id FROM player_preferences WHERE character_id IS NULL').fetchone()[0]
         db.execute("UPDATE player_preferences SET category='partner' WHERE id=?", (pref_id,))
         db.execute("INSERT INTO player_preference_categories(preference_id,category) VALUES(?,'partner')", (pref_id,))
     assert player_tags.read_preferences()['game:éclaireur'] == {'category':'partner', 'categories':['partner'], 'favourite':True}
-    assert {c['id'] for c in player_tags.categories()} == {'steam_friend','friend','rival','partner'}
+    assert {c['id'] for c in player_tags.categories()} == {'steam_friend','friend','rival','partner','tracker_user'}
     # A category created by an older version has no colour record.
     from application.secur import encrypt_value
     with closing(sqlite3.connect(player_tags.database_setting)) as db, db:
@@ -166,3 +176,24 @@ with patch.object(players, '_build_players', return_value=(entries, 2)) as build
     assert client.delete('/players/categories/'+another).status_code == 200
     assert player_tags.read_preferences()['game:olduser'] == {'category':'friend','categories':['friend'],'favourite':True}
 print('Player pagination, global filters, metrics and direct navigation: OK')
+
+# Country facets cover every player before pagination and combine with other filters.
+country_entries = []
+for index in range(65):
+    country_entries.append({**entries[0], 'name': f'Country player {index:03}',
+        'steam': {'id': str(76561198000002000 + index), 'country_code': 'FR' if index < 32 else 'DE' if index < 64 else None}})
+with patch.object(players, '_build_players', return_value=(country_entries, 0)), \
+     patch.object(players.steam_avatar_store, 'available', return_value=set()):
+    france = client.get('/players?limit=30&country=FR').get_json()
+    assert france['countries'] == ['DE', 'FR'] and france['filtered_count'] == 32
+    assert len(france['players']) == 30 and france['has_more']
+    rest = client.get('/players', query_string={'limit':30, 'snapshot':france['snapshot'], 'offset':30}).get_json()
+    assert len(rest['players']) == 2 and not rest['has_more']
+    assert all(p['steam']['country_code'] == 'FR' for p in france['players'] + rest['players'])
+    combined = client.get('/players?limit=30&country=DE&q=064').get_json()
+    assert combined['filtered_count'] == 0 and combined['countries'] == ['DE', 'FR']
+    for invalid in ('fr', 'France', 'F1', '<img>'):
+        assert client.get('/players', query_string={'limit':30, 'country':invalid}).status_code == 400
+    with patch.object(players, '_owner', return_value='another-character'):
+        assert client.get('/players', query_string={'limit':30, 'snapshot':france['snapshot']}).status_code == 409
+print('Country filtering, complete facets, combined filters and scope isolation OK.')

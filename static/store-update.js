@@ -1,9 +1,111 @@
 (() => {
     'use strict';
 
-    const button = document.querySelector('.update-button');
+    const button = document.querySelector('.update-store');
     if (!button) return;
     let exitRequested = false;
+    const directButton = document.querySelector('.update-direct');
+    const closeButton = document.querySelector('.update-close');
+    const actions = document.querySelector('.update-actions');
+    const progressArea = document.querySelector('.update-progress');
+    const progressLabel = document.querySelector('.update-progress-label');
+    const progressBar = document.querySelector('.update-progress-bar');
+    const progressValue = document.querySelector('.update-progress-value');
+    let updateActive = false;
+    let submitting = false;
+    let pollTimer = null;
+    let disconnected = false;
+
+    function renderUpdate(status) {
+        if (!directButton || !actions || !status) return;
+        const state = status.state;
+        const active = ['checking', 'downloading', 'installing', 'disconnected'].includes(state);
+        updateActive = active || submitting;
+        directButton.disabled = updateActive || state === 'completed' || state === 'unavailable';
+        if (closeButton) closeButton.hidden = state !== 'completed';
+        button.setAttribute('aria-disabled', updateActive ? 'true' : 'false');
+        button.tabIndex = updateActive ? -1 : 0;
+        if (state === 'error' || state === 'canceled') directButton.textContent = actions.dataset.retry;
+        if (state !== 'idle' && actions.dataset[state]) {
+            progressArea.hidden = false;
+            progressLabel.textContent = actions.dataset[state];
+            const percent = status.progress;
+            if (typeof percent === 'number' && Number.isFinite(percent) && percent >= 0 && percent <= 100) {
+                progressBar.value = percent;
+                progressValue.textContent = `${Math.round(percent)}%`;
+            } else {
+                progressBar.removeAttribute('value');
+                progressValue.textContent = '';
+            }
+            progressBar.hidden = state === 'disconnected' || (!active && state !== 'completed');
+        }
+        if (active && !submitting && !exitRequested) {
+            window.clearTimeout(pollTimer);
+            pollTimer = window.setTimeout(refreshUpdate, 1000);
+        }
+    }
+
+    async function refreshUpdate() {
+        if (exitRequested) return;
+        try {
+            const response = await fetch('/store-update-install-status', {credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(5000)});
+            // A fresh tracker process issues a new session cookie at /.
+            if (response.status === 403 && updateActive) {
+                window.location.replace('/');
+                return;
+            }
+            if (!response.ok) throw new Error('status unavailable');
+            const status = await response.json();
+            if (!submitting) {
+                // A relaunched tracker has no in-memory installation operation.
+                // Let its normal root route decide which screen to show.
+                if (disconnected && status.state === 'idle') {
+                    window.location.replace('/');
+                    return;
+                }
+                disconnected = false;
+                renderUpdate(status);
+            }
+        } catch (_) {
+            // Loss of contact can happen before, during, or after deployment.
+            // It is not evidence that installation succeeded.
+            if (updateActive && !exitRequested && !submitting) {
+                disconnected = true;
+                renderUpdate({state: 'disconnected', progress: null});
+            }
+        }
+    }
+
+    if (closeButton) {
+        closeButton.addEventListener('click', () => {
+            if (closeButton.hidden || exitRequested) return;
+            exitRequested = true;
+            closeButton.disabled = true;
+            fetch('/exit', {method: 'POST', credentials: 'same-origin', keepalive: true}).catch(() => {});
+        });
+    }
+
+    if (directButton && actions) {
+        directButton.addEventListener('click', async () => {
+            if (directButton.disabled || exitRequested) return;
+            submitting = true;
+            renderUpdate({state: 'checking', progress: null});
+            try {
+                const response = await fetch('/store-update-install', {method: 'POST', credentials: 'same-origin', signal: AbortSignal.timeout(5000)});
+                const result = await response.json();
+                if (!response.ok && !result.state) throw new Error('update unavailable');
+                submitting = false;
+                renderUpdate(result);
+            } catch (_) {
+                submitting = false;
+                window.clearTimeout(pollTimer);
+                // The request may have reached the server before it went away.
+                disconnected = true;
+                renderUpdate({state: 'disconnected', progress: null});
+            }
+        });
+        refreshUpdate();
+    }
 
     // The Store result controls the update requirement. An optional, slower
     // version lookup only enriches this screen and never unlocks the tracker.
@@ -42,6 +144,10 @@
     refreshVersion();
 
     button.addEventListener('click', event => {
+        if (updateActive) {
+            event.preventDefault();
+            return;
+        }
         if (exitRequested || event.defaultPrevented || event.button !== 0 ||
             event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         exitRequested = true;

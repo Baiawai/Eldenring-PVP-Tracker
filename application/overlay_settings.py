@@ -17,7 +17,8 @@ DEFAULT_OPTIONS = {
     'font_size': 15,
     'width_percent': 80,
     'position': 'top_right',
-    'visibility_mode': 'game_visible',
+    'visibility_mode': 'capture',
+    'event_style': 'styled',
     'show_status': True,
     'show_mode': True,
     'show_peers': True,
@@ -115,6 +116,13 @@ def initialize_defaults(is_new_install, *, generation=None):
                     '(id INTEGER PRIMARY KEY CHECK(id=1), version TEXT NOT NULL)')
         row = con.execute('SELECT version FROM overlay_defaults_version WHERE id=1').fetchone()
         if row is None and is_new_install and generation == 'v2':
+            # Persist the new-install default so existing v2 profiles that
+            # relied on their previous implicit value keep game_visible.
+            con.execute('CREATE TABLE IF NOT EXISTS overlay_options '
+                        '(name TEXT PRIMARY KEY, value TEXT NOT NULL)')
+            con.execute('INSERT INTO overlay_options(name,value) VALUES(?,?) '
+                        'ON CONFLICT(name) DO NOTHING',
+                        ('visibility_mode', json.dumps(DEFAULT_OPTIONS['visibility_mode'])))
             con.execute('INSERT INTO overlay_defaults_version(id,version) VALUES(1,?)', ('v2',))
             return
         if row is not None and row[0] not in ('legacy', 'current'):
@@ -131,10 +139,13 @@ def initialize_defaults(is_new_install, *, generation=None):
                     'ON CONFLICT(id) DO UPDATE SET version=excluded.version', ('v2',))
 
 def _valid_option(key, value):
+    if key == 'event_style':
+        return isinstance(value, str) and value in ('styled', 'minimal')
     if key == 'position':
         return isinstance(value, str) and value in ('top_left', 'top_right', 'bottom_left', 'bottom_right')
     if key == 'visibility_mode':
-        return isinstance(value, str) and value in ('capture', 'game_visible', 'always')
+        return isinstance(value, str) and value in (
+            'capture', 'capture_background', 'game_foreground', 'game_visible', 'tracking', 'always')
     if key in _BOOL_OPTIONS:
         return isinstance(value, bool)
     if key in _INT_OPTIONS:
@@ -151,6 +162,10 @@ def options():
     with closing(sqlite3.connect(database_setting, timeout=10)) as con:
         version_table = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='overlay_defaults_version'").fetchone()
         version = con.execute('SELECT version FROM overlay_defaults_version WHERE id=1').fetchone() if version_table else None
+        if version and version[0] == 'v2':
+            # Earlier v2 installations did not necessarily save this option.
+            # New profiles persist capture; explicit user choices win below.
+            result['visibility_mode'] = CURRENT_V1_DEFAULT_OPTIONS['visibility_mode']
         if version and version[0] in ('legacy', 'current'):
             result.update(CURRENT_V1_DEFAULT_OPTIONS)
             if version[0] == 'legacy':

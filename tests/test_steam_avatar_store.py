@@ -216,6 +216,8 @@ class SteamAvatarStoreTests(unittest.TestCase):
             db.execute('ALTER TABLE detection_history ADD COLUMN recorded_at TEXT')
             db.execute('ALTER TABLE detection_history ADD COLUMN mode TEXT')
             db.execute('ALTER TABLE detection_history ADD COLUMN message BLOB')
+            db.execute('ALTER TABLE detection_history ADD COLUMN character_id TEXT')
+            db.execute('ALTER TABLE detection_history ADD COLUMN legacy_candidate INTEGER NOT NULL DEFAULT 0')
             db.execute("UPDATE detection_history SET recorded_at='2026-01-01 00:00:00',mode='Arena',message=? WHERE id=1",
                        (secur.encrypt_value('rencontre'),))
             db.execute('CREATE TABLE detection_history_sequence (id INTEGER PRIMARY KEY, last_id INTEGER)')
@@ -224,13 +226,17 @@ class SteamAvatarStoreTests(unittest.TestCase):
         history = types.SimpleNamespace(_connect=lambda:sqlite3.connect(self.database, timeout=10))
         functions = types.SimpleNamespace(run_monitor=False, monitor_lock=threading.Lock(), invasion_search_history_id=None)
         steam_history = types.SimpleNamespace(clear_history_transaction=lambda operation:operation())
+        scope = types.SimpleNamespace(require_writable=lambda value: None, ScopeUnavailable=ValueError)
+        online = types.SimpleNamespace(_CHARACTER_SELECTION_LOCK=threading.Lock())
         spec = importlib.util.spec_from_file_location('application._history_avatars_test',
             Path(__file__).resolve().parents[1] / 'application' / 'history_archives.py')
         module = importlib.util.module_from_spec(spec)
         with patch.object(main, 'app', app, create=True), \
              patch.object(application, 'detection_history', history, create=True), \
              patch.object(application, 'functions', functions, create=True), \
-             patch.object(application, 'steam_history', steam_history, create=True):
+             patch.object(application, 'steam_history', steam_history, create=True), \
+             patch.object(application, 'character_data_scope', scope, create=True), \
+             patch.object(application, 'online_leaderboard', online, create=True):
             spec.loader.exec_module(module)
             client = app.test_client()
             self.assertEqual(client.post('/history-archives').get_json()['archived'], 1)
@@ -238,7 +244,7 @@ class SteamAvatarStoreTests(unittest.TestCase):
             self.assertEqual(client.post('/history-archives/1/restore').get_json()['restored'], 1)
             self.assertEqual(store.avatar(self.sid), self.image)
             with closing(sqlite3.connect(self.database)) as db, db:
-                db.execute("INSERT INTO detection_history VALUES(2,'steam_encounter',?,'2026-01-01 00:01:00','Arena',?)",
+                db.execute("INSERT INTO detection_history(id,kind,metadata,recorded_at,mode,message) VALUES(2,'steam_encounter',?,'2026-01-01 00:01:00','Arena',?)",
                            (secur.encrypt_value(json.dumps({'id':self.second})), secur.encrypt_value('rencontre')))
             self.assertTrue(store.save(self.second, 2, png('blue')))
             self.assertEqual(client.post('/history-purge').get_json()['removed'], 2)
@@ -266,16 +272,16 @@ class SteamAvatarStoreTests(unittest.TestCase):
         init = types.ModuleType('application.init')
         init.database_capture = self.database
         sightings = types.ModuleType('application.player_sightings')
-        sightings.read_sightings = lambda: []
+        sightings.read_sightings = lambda **kwargs: []
         history = types.ModuleType('application.detection_history')
-        def read_events():
+        def read_events(**kwargs):
             with closing(sqlite3.connect(self.database)) as db:
                 rows = db.execute("SELECT id,metadata FROM detection_history WHERE kind='steam_encounter'").fetchall()
             return [{'id':row[0], 'date':'2026-01-01 00:00:00', 'mode':'Arena', 'event':'steam_encounter',
                      'steam':json.loads(secur.decrypt_value(row[1]).decode())} for row in rows]
         history.read_steam_history = read_events
         tags = types.ModuleType('application.player_tags')
-        tags.annotate = lambda entries: entries
+        tags.annotate = lambda entries, character_id=None: entries
         peer = types.SimpleNamespace(request_historical_avatar=Mock(return_value='queued'))
         with closing(sqlite3.connect(self.database)) as db, db:
             db.execute('CREATE TABLE tabel_captures (id INTEGER, name BLOB, victory BLOB, defeat BLOB, egality BLOB, time BLOB, date BLOB, mode BLOB)')
@@ -287,6 +293,9 @@ class SteamAvatarStoreTests(unittest.TestCase):
                 patch.dict(sys.modules, {'application.init':init, 'application.player_sightings':sightings,
                                          'application.detection_history':history, 'application.player_tags':tags}):
             spec.loader.exec_module(module)
+            scope_mock = patch.object(module.character_data_scope, 'current_character', return_value=None)
+            scope_mock.start()
+            self.addCleanup(scope_mock.stop)
             client = app.test_client()
             self.assertEqual(client.post('/players/steam-avatar/request', data={'steam_id':self.sid}).status_code, 404)
             before = client.get('/players').get_json()['players']
@@ -298,6 +307,13 @@ class SteamAvatarStoreTests(unittest.TestCase):
             image = client.get('/players/steam-avatar/' + self.sid)
             self.assertEqual(image.data, self.image)
             self.assertEqual(image.headers['Cache-Control'], 'no-store')
+            with patch.object(module.character_data_scope, 'view_character', return_value='selected'):
+                scoped = '/players/steam-avatar/' + self.sid + '?scope=current&character_id='
+                self.assertEqual(client.get(scoped + 'selected').data, self.image)
+                self.assertEqual(client.get(scoped + 'other').status_code, 409)
+                self.assertEqual(client.get('/players/steam-avatar/' + self.sid + '?scope=unassigned&character_id=selected').status_code, 409)
+            with patch.object(module.character_data_scope, 'view_character', side_effect=['selected', 'other']):
+                self.assertEqual(client.get(scoped + 'selected').status_code, 409)
             self.assertTrue(client.get('/players').get_json()['players'][0]['steam']['avatar_available'])
             self.assertEqual(client.post('/players/steam-avatar/request', data={'steam_id':self.sid}).get_json()['state'], 'cached')
             with closing(sqlite3.connect(self.database)) as db, db:

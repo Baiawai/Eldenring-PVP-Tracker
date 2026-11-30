@@ -1,3 +1,4 @@
+from tests.support.service_contract_fixture import contract_patch
 import json
 import sqlite3
 import tempfile
@@ -7,11 +8,17 @@ from pathlib import Path
 from contextlib import closing
 from unittest.mock import patch
 from urllib.error import URLError
-from application import error_reports
+from application import error_reports, local_test
 
 
 class ErrorReportsTests(unittest.TestCase):
     def setUp(self):
+        contract = contract_patch()
+        contract.start()
+        self.addCleanup(contract.stop)
+        guard = patch.object(local_test, 'public_transport_blocked', return_value=False)
+        guard.start()
+        self.addCleanup(guard.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name) / 'reports.db'

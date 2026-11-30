@@ -36,13 +36,23 @@ with tempfile.TemporaryDirectory(prefix='tracker-baseline-test-') as directory:
         raise AssertionError('A running fight must postpone the initial snapshot')
     except ValueError as error:
         assert str(error) == 'baseline_wait'
+    # A baseline is sent only for a staged, explicitly consenting legacy profile.
+    from application import leaderboard_characters, character_consent
+    character_id = str(uuid.uuid4())
+    leaderboard_baseline.capture(path, 'https://test.example', 'installation', False)
+    with closing(sqlite3.connect(path)) as db, db:
+        leaderboard_characters._schema(db)
+        character_consent._schema(db)
+        db.execute("INSERT INTO leaderboard_character_protocol VALUES(1,?,'pending','fixture',X'00',NULL,NULL)", (character_id,))
+        db.execute('INSERT INTO leaderboard_character_consent VALUES (?,1)', (character_id,))
+        db.execute('INSERT INTO leaderboard_character_legacy_events VALUES (?)', (first,))
     saved = {}
     calls = []
     def api(method, path, data=None, token=None, root=None, **kwargs):
         calls.append((path, data))
-        if path == '/api/v1/events':
+        if path == 'remote:legacy_events':
             return {'accepted':[event['event_id'] for event in data['events']]}
-        if path == '/api/v1/baselines':
+        if path == 'remote:legacy_baseline':
             if not saved:
                 saved.update(data)
                 raise OSError('simulated lost response after server commit')
@@ -58,7 +68,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-baseline-test-') as directory:
             def execute(self, *args): return self
             def fetchone(self): return (1, 1)
             def close(self): pass
-        settings_db.side_effect = Settings
+        settings_db.side_effect = lambda *, namespace=None: Settings()
         try:
             online._ensure_baseline('https://test.example', 'fixture-token')
             raise AssertionError('The simulated network failure was not propagated')
@@ -72,6 +82,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-baseline-test-') as directory:
         second = str(uuid.uuid4())
         with closing(sqlite3.connect(path)) as db, db:
             enqueue(second, 'victory')
+            db.execute('INSERT INTO leaderboard_character_legacy_events VALUES (?)', (second,))
             db.execute('UPDATE tabel_user SET c2=? WHERE id=1', (encrypt_value('8'),))
         online._ensure_baseline('https://test.example', 'fixture-token')
         before = len(calls)
@@ -81,6 +92,6 @@ with tempfile.TemporaryDirectory(prefix='tracker-baseline-test-') as directory:
             assert db.execute('SELECT event_id FROM leaderboard_event_outbox').fetchall() == [(second,)]
             assert db.execute('SELECT COUNT(*) FROM leaderboard_baseline_events').fetchone()[0] == 0
         online._send_events('https://test.example', 'fixture-token')
-        assert calls[-1][0] == '/api/v1/events' and calls[-1][1]['events'][0]['event_id'] == second
-        assert [path for path, _ in calls] == ['/api/v1/events', '/api/v1/baselines', '/api/v1/baselines', '/api/v1/events']
+        assert calls[-1][0] == 'remote:legacy_events' and calls[-1][1]['events'][0]['event_id'] == second
+        assert [path for path, _ in calls] == ['remote:legacy_events', 'remote:legacy_baseline', 'remote:legacy_baseline', 'remote:legacy_events']
 print('Historical snapshot, pending events and lost-response retry passed.')

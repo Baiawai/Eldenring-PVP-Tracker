@@ -231,7 +231,7 @@
         "duplicateError": "Eine Ansicht mit diesem Namen existiert bereits.",
         "emptyError": "Name darf nicht leer sein.",
         "emptyStates": "Keine gespeicherten Ansichten",
-        "removeConfirm": "Bist du dir sicher, dass du %s entfernen möchtest?",
+        "removeConfirm": "Möchten Sie %s wirklich entfernen?",
         "removeError": "Entfernen der Ansicht fehlgeschlagen.",
         "removeJoiner": " und ",
         "removeSubmit": "Entfernen",

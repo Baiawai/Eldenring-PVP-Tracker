@@ -22,13 +22,14 @@ import html
 import threading
 import traceback
 import sqlite3
+from cryptography.fernet import InvalidToken
 from io import BytesIO
 
 
 from __main__ import app
 
 
-from application.init import load_user, load_settings, initialize_display_settings, update_settings, verify_identity, get_selected_language, update_language, apply_score as add_arena_score, add_capture, get_capture_page, capture_steam_names, get_ratio, update_user_image, update_user_level
+from application.init import load_user, load_settings, initialize_display_settings, update_settings, verify_identity, get_selected_language, update_language, apply_score as add_arena_score, add_capture, get_capture_page, get_capture_before, capture_owner_for_scope, capture_steam_names, get_ratio, update_user_image, update_user_level
 from application.mode_stats import mode_user, add_mode_score, correct_invasion_no_result
 from application.player_sightings import SightingTracker, record_sighting
 from application.overlay_peer_roles import RoleTracker, annotate_arena_duelist
@@ -36,17 +37,20 @@ from application.detection_history import record_detection, update_detection, me
 from application.locale_catalog import tracker_notifications as game_notification_messages, classify, recognize, messages as game_messages
 from application import game_language, capture_speed, notification_region, peer_tracking, steam_history, steam_overlay, profile_legend, ocr_runner
 from application import overlay_settings
+from application import capture_backend
 from application import store_update
 from application import tracker_overlay_event, steam_encounter_counts, peer_rankings
 from application.session_summary import SessionSummary
 from application.browser_language import browser_language
-from application.ui_localization import packs as ui_packs, localize_counter, localize_overlay_time, localize_overlay_event, display_game_text
+from application.ui_localization import packs as ui_packs, localize_counter, localize_overlay_time, localize_overlay_event, localize_return_notice, display_game_text
 from application.runtime_paths import image_dir, RESOURCE_DIR, tesseract_path, data_dir, STORE_BUILD
 from application import usage_metrics
 from application import auto_tracking
 from application import capture_display, profile_capture, notification_sample
 from application import retention
 from application import tracker_notifications
+from application import sound_notifications
+from application import character_view
 from application import steam_log_auto
 from application.invasion_search import SearchVisibility
 from application.secur import encrypt_value, decrypt_value, decrypt_rows
@@ -66,7 +70,6 @@ language_default = not str(user[5]).strip()
 langue_select = 'eng' if language_default else get_selected_language()
 first_language_lock = threading.Lock()
 game_locale = game_language.initialize(langue_select, first_run=language_default)
-capture_interval_seconds = capture_speed.load()
 _legacy_preview = os.path.join(image_dir(), 'template_notif.jpg')
 try:
     with Image.open(_legacy_preview) as _legacy_image:
@@ -82,6 +85,7 @@ game_detected = True
 game_running = None  # Unknown until the monitor checks the game window.
 steam_overlay_open = False
 capture_available = False  # True only after the monitor confirms capture is permitted.
+capture_session = None
 mode_select = "Arena"
 mode_detected = False
 invasion_phase = None
@@ -95,6 +99,9 @@ opponent_name = ''
 invasion_host_peer_id = None
 invasion_host_peer_lock = threading.Lock()
 monitor_lock = threading.Lock()
+# Installed by the executable after the local character service is created.
+# Imports used by isolated tests do not start a snapshot or a background worker.
+character_service = None
 run_monitor = False
 monitor_ready = False
 monitor_error = False
@@ -193,20 +200,92 @@ tracking_event_sequence = 0
 
 
 def _latest_saved_capture():
-    from application.init import database_capture
+    from application.init import database_capture, database_user
+    from application.capture_ownership import clause
+    from application.character_data_scope import view_character
     try:
-        with sqlite3.connect(database_capture) as con:
-            row = con.execute('SELECT id,name,victory,defeat,egality,mode FROM tabel_captures ORDER BY id DESC LIMIT 1').fetchone()
+        owner = view_character(None, database_user)
+        with closing(sqlite3.connect(database_capture)) as con:
+            predicate, args = clause(con, 'c', owner)
+            row = con.execute('SELECT c.id,c.name,c.victory,c.defeat,c.egality,c.mode FROM tabel_captures c WHERE ' + predicate + ' ORDER BY c.id DESC LIMIT 1', args).fetchone()
         if not row:
             return None
-        _, name, victory, defeat, draw, mode = decrypt_rows([row])[0]
+        capture_id, name, victory, defeat, draw, mode = decrypt_rows([row])[0]
         result = 'victory' if str(victory) in ('1', 'True') else 'defeat' if str(defeat) in ('1', 'True') else 'draw' if str(draw) in ('1', 'True') else None
-        return {'mode':mode if mode in ('Arena', 'Invasion', 'Defense') else 'Arena', 'opponent':name, 'result':result} if result else None
+        if not result:
+            return None
+        opponent = name.strip() if isinstance(name, str) else ''
+        source = 'game' if opponent else ''
+        if not opponent:
+            try:
+                opponent = capture_steam_names([capture_id], owner=owner).get(capture_id, '').strip()
+                source = 'steam' if opponent else ''
+            except (sqlite3.Error, InvalidToken, ValueError, TypeError, RuntimeError):
+                app.logger.exception('Unable to read latest combat Steam name')
+        return {'mode':mode if mode in ('Arena', 'Invasion', 'Defense') else 'Arena',
+                'opponent':opponent, 'opponent_source':source, 'result':result}
     except (sqlite3.Error, ValueError, TypeError):
         app.logger.exception('Unable to read latest combat')
         return None
 
 session_summary = SessionSummary(_latest_saved_capture())
+_unknown_session_character = object()
+try:
+    from application.character_data_scope import current_character
+    from application.init import database_user as _session_database_user
+    _session_character = current_character(_session_database_user)
+except (OSError, sqlite3.Error, ValueError):
+    _session_character = _unknown_session_character
+
+
+def refresh_session_character(expected=None, *, monitor_locked=False):
+    """Switch session display only after a confirmed, idle character change."""
+    global session_summary, _session_character, tampo_text
+    acquired = False
+    if not monitor_locked:
+        acquired = monitor_lock.acquire(blocking=False)
+        if not acquired:
+            return False
+    try:
+        if run_monitor or fight:
+            return False
+        from application.character_data_scope import current_character
+        from application.init import database_user
+        owner = current_character(database_user)
+        if expected is not None and owner != expected:
+            return False
+        if owner == _session_character:
+            return False
+        new_summary = SessionSummary(_latest_saved_capture())
+        # Expose an unknown scope during the swap, so an in-flight request
+        # cannot pair the next profile with the previous session (or reverse).
+        _session_character = _unknown_session_character
+        session_summary = new_summary
+        # A delayed browser poll must not receive a previous character's
+        # in-memory capture or event after the selection has changed.
+        captures.clear()
+        captures_stats.clear()
+        with tracking_event_lock:
+            tracking_events.clear()
+            array_stats['text'] = ''
+            tampo_text = ''
+        _session_character = owner
+        steam_encounter_counts.invalidate()
+        return True
+    finally:
+        if acquired:
+            monitor_lock.release()
+
+
+def _session_snapshot_for_character(owner):
+    """Never return another selected character's in-memory session."""
+    summary = session_summary
+    if _session_character != owner:
+        return {'combats':0, 'victories':0, 'defeats':0, 'streak':0, 'last':None}
+    value = summary.snapshot()
+    if _session_character != owner or summary is not session_summary:
+        return {'combats':0, 'victories':0, 'defeats':0, 'streak':0, 'last':None}
+    return value
 
 def apply_score(*args):
     result = add_arena_score(*args) if mode_select == 'Arena' else add_mode_score(mode_select, *args)
@@ -222,7 +301,7 @@ correspondly_en = ["The combatant has left combat <br> Leaving combat ",
                    "All combatants have left combat <br> Leaving combat ",
                    "Echec du matchmaking <br> Failed to join session",
                    "A connection error occurred <br> Leaving combat ",
-                   "waiting for player(s)",
+                   "Please wait until all combatants are assembled.",
                    "Matchmaking canceled",
                    "Matchmaking failed",
                    "Cancel matchmaking ? ",
@@ -247,7 +326,7 @@ correspondly_fr = ["Le combattant a quitté le combat <br> Fin du combat ",
                    "Tous les combattants ont quitté le combat <br> Fin du combat ",
                    "Echec du matchmaking <br> Impossible de rejoindre la session",
                    "Une erreur de connexion est survenue <br> Fin du combat ",
-                   "En attente de joueur(s)",
+                   "Veuillez attendre que tous les combattants soient rassemblés.",
                    "Le matchmaking a été annulé",
                    "Matchmaking annulé",
                    "Vous voulez annuler le duel ? ",
@@ -279,7 +358,9 @@ detect_mod_en = ['Duel', '2 combatants', 'Prohibited', 'AII players', 'No prefer
 
 
 
-detect_text_fr = ['but du combat', 'la victoire', 'Vous remportez', 'Tous les combattants sont', 'Annuler le matchmaking', 'Matchmaking annul','Le matchmaking a', 'Veuillez attendre que tous les combattants soient','Une erreur de connexion est survenue', 'Vous avez perdu', 'chec du matchmaking', 'Tous les combattants ont quitt', 'a quitt', 'COMMENCER', 'avez perdu','Le combat s\'achève par une égalité','Fin du combat']
+# A French arena start must contain the combat text: the generic word
+# "COMMENCER" can also be read outside a combat notification.
+detect_text_fr = ['but du combat', 'la victoire', 'Vous remportez', 'Tous les combattants sont', 'Annuler le matchmaking', 'Matchmaking annul','Le matchmaking a', 'Veuillez attendre que tous les combattants soient','Une erreur de connexion est survenue', 'Vous avez perdu', 'chec du matchmaking', 'Tous les combattants ont quitt', 'a quitt', 'but du combat', 'avez perdu','Le combat s\'achève par une égalité','Fin du combat']
 detect_text_en = ['Commencing combat', 'Combat ends in your victory', 'in your victory', 'All combatants have assembled', 'Cancel matchmaking', 'Matchmaking failed', 'Matchmaking canceled', 'Please wait until all combatants are assembled','A connection error occurred', 'Combat ends in your loss', 'Failed to join', 'All combatants have left combat', 'has left combat','cing combat', 'in your loss', 'Le combat s\'achève par une égalité','Fin du combat']
 
 detect_mod_active = ['']
@@ -633,7 +714,21 @@ def _publish_preview_frame(image, box):
             preview_notification_version += 1
         preview_notification_box = {'frame':capture_revision, 'box':box} if box else None
         preview_condition.notify_all()
-    return True
+        return capture_revision
+
+
+def _publish_preview_box(revision, box):
+    """Attach recognition only to its image, already delivered before OCR."""
+    global preview_notification_box, preview_notification_version
+    with preview_condition:
+        if not revision or revision != capture_revision or not run_monitor or not game_detected:
+            return False
+        notification = {'frame': revision, 'box': box} if box else None
+        if notification != preview_notification_box:
+            preview_notification_box = notification
+            preview_notification_version += 1
+            preview_condition.notify_all()
+        return True
 
 
 def _preview_box_pixels(frame, box):
@@ -734,6 +829,51 @@ def auto_game_start_setting():
     return jsonify(request='success', enabled=auto_tracking.enabled())
 
 
+@app.route('/game-launcher', methods={'GET', 'POST'})
+def game_launcher_setting():
+    from application import game_launcher
+    try:
+        if request.method == 'POST':
+            data = request.get_json(silent=True)
+            if not isinstance(data, dict) or set(data) != {'enabled'} or type(data['enabled']) is not bool:
+                return jsonify(request='error', reason='invalid_setting'), 400
+            status = game_launcher.set_enabled(data['enabled'])
+        else:
+            status = game_launcher.get_status()
+        response = jsonify(request='success', **status)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+    except game_launcher.LauncherError as error:
+        allowed = {'disabled_by_user', 'disabled_by_policy', 'helper_missing', 'helper_stopped',
+                   'startup_conflict', 'invalid_configuration', 'unavailable'}
+        return jsonify(request='error', reason=error.reason if error.reason in allowed else 'unavailable'), 409
+    except Exception:
+        # Do not expose local paths, OS errors or registry contents through HTTP.
+        return jsonify(request='error', reason='unavailable'), 503
+
+
+@app.route('/steam-game-launch', methods={'GET', 'POST'})
+def steam_game_launch_setting():
+    # The Store build does not yet have a verified stable Steam wrapper.
+    if STORE_BUILD:
+        return jsonify(request='error', reason='unavailable'), 404
+    from application import steam_game_launch
+    try:
+        if request.method == 'POST':
+            data = request.get_json(silent=True)
+            if not isinstance(data, dict) or set(data) != {'enabled'} or type(data['enabled']) is not bool:
+                return jsonify(request='error', reason='invalid_setting'), 400
+            enabled = steam_game_launch.set_enabled(data['enabled'])
+        else:
+            enabled = steam_game_launch.get_status()
+        return jsonify(request='success', enabled=enabled)
+    except steam_game_launch.LaunchSettingError as error:
+        if error.reason == 'not_ready':
+            return jsonify(request='error', reason='not_ready'), 404
+        reason = error.reason if error.reason in ('steam_open', 'incompatible', 'unavailable') else 'unavailable'
+        return jsonify(request='error', reason=reason), 503 if reason == 'unavailable' else 409
+
+
 @app.route('/tracking-notifications', methods={'GET', 'POST'})
 def tracking_notifications_setting():
     if request.method == 'POST':
@@ -745,6 +885,32 @@ def tracking_notifications_setting():
         except ValueError:
             return jsonify(request='error', reason='invalid_setting'), 400
     return jsonify(request='success', settings=tracker_notifications.load())
+
+
+@app.route('/sound-notifications', methods={'GET', 'POST'})
+def sound_notifications_setting():
+    if request.method == 'POST':
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(request='error', reason='invalid_setting'), 400
+        try:
+            sound_notifications.save(data.get('name'), data.get('value'))
+        except ValueError:
+            return jsonify(request='error', reason='invalid_setting'), 400
+    return jsonify(request='success', settings=sound_notifications.load())
+
+
+@app.route('/sound-notifications/preview', methods={'POST'})
+def sound_notifications_preview():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or data.get('sound') not in sound_notifications.SOUNDS:
+        return jsonify(request='error', reason='invalid_setting'), 400
+    try:
+        sound_notifications.play(data['sound'])
+    except Exception:
+        app.logger.exception('Unable to play notification sound')
+        return jsonify(request='error'), 503
+    return jsonify(request='success')
 
 
 @app.route('/monitor-status', methods={'GET'})
@@ -774,18 +940,20 @@ def retention_settings():
 
 @app.route('/capture-speed', methods={'GET', 'POST'})
 def capture_speed_setting():
-    global capture_interval_seconds
     if request.method == 'POST':
         try:
             interval = float(request.form.get('interval', ''))
+            capture_speed.save(interval)
         except (TypeError, ValueError):
             return jsonify({'request': 'error', 'reason': 'invalid_interval'}), 400
-        if interval not in capture_speed.ALLOWED_INTERVALS:
-            return jsonify({'request': 'error', 'reason': 'invalid_interval'}), 400
-        capture_speed.save(interval)
-        capture_interval_seconds = interval
-    return jsonify({'request': 'success', 'interval': capture_interval_seconds,
+    return jsonify({'request': 'success', 'interval': capture_speed.load(),
                     'intervals': capture_speed.ALLOWED_INTERVALS})
+
+
+@app.route('/capture-backend', methods={'GET'})
+def capture_backend_setting():
+    return jsonify(request='success', mode=capture_backend.load(), running=run_monitor,
+                   status=dict(capture_session.status) if capture_session else {'backend': 'waiting', 'reason': ''})
 
 
 @app.route('/game-language', methods={'GET', 'POST'})
@@ -866,12 +1034,18 @@ def init():
         reset_monitor_state()
     captur_send = 1
     verifiy = verify_identity()
-    user = mode_user(load_user()[0], mode_select)
-    captures = get_capture_page(50 , captur_send)
-    steam_names = capture_steam_names(row[0] for row in captures[0])
+    from application.init import database_user
+    user, character_id = character_view.project_with_owner(mode_user(load_user()[0], mode_select), mode_select, database_user)
+    scope = request.args.get('scope')
+    owner = capture_owner_for_scope(scope)
+    if scope != 'unassigned' and owner != character_id:
+        # Selection changed between the profile and capture snapshots. Never
+        # combine one character's counters with another's captures.
+        return jsonify(request='error', reason='character_selection_changed'), 409
+    captures = get_capture_page(50, captur_send, owner=owner)
+    steam_names = capture_steam_names((row[0] for row in captures[0]), owner=owner)
     settings = initialize_display_settings()
     langue_select = get_selected_language()
-    apply_score(0, 0, 0, 0, 0, 0, 0, 0, 0)
     
     
 
@@ -892,19 +1066,42 @@ def init():
         notif_base64 = base64.b64encode(cv2.imencode('.jpg', image_notif)[1]).decode()
         
 
-        return jsonify({"request": "success", "captures":captures, "steam_names":steam_names, "user":user, "notif": notif_base64, "size_notification":size_notification, "settings":settings, "language_default": language_default, "interface_language":langue_select, "development_build":not STORE_BUILD})
+        return jsonify({"request": "success", "captures":captures, "capture_owner":owner, "character_id":character_id, "steam_names":steam_names, "user":user, "notif": notif_base64, "size_notification":size_notification, "settings":settings, "language_default": language_default, "interface_language":langue_select, "development_build":not STORE_BUILD})
     else:                  
         notif_base64 = ""               
-        return jsonify({"request": "success", "captures":captures, "steam_names":steam_names, "user":user, "notif": notif_base64, "settings":settings, "language_default": language_default, "interface_language":langue_select, "development_build":not STORE_BUILD})
+        return jsonify({"request": "success", "captures":captures, "capture_owner":owner, "character_id":character_id, "steam_names":steam_names, "user":user, "notif": notif_base64, "settings":settings, "language_default": language_default, "interface_language":langue_select, "development_build":not STORE_BUILD})
 
 @app.route("/nextCaptures", endpoint="nextCaptures", methods={"GET"})
 def next_captures():
     global captur_send
-    captur_send = captur_send +1 
-    captures = get_capture_page(50, captur_send)
+    owner = capture_owner_for_scope(request.args.get('scope'))
+    before = request.args.get('before')
+    if before is not None:
+        try:
+            if (not before.isascii() or not before.isdigit() or len(before) > 19 or
+                    not 1 <= int(before) <= 9223372036854775807):
+                raise ValueError('invalid_cursor')
+            before = int(before)
+        except (TypeError, ValueError):
+            return jsonify(request='error', reason='invalid_cursor'), 400
+        captures = get_capture_before(50, before, owner=owner)
+        return jsonify(request='success', captures=captures, capture_owner=owner,
+                       steam_names=capture_steam_names((row[0] for row in captures[0]), owner=owner))
+    page = request.args.get('page')
+    if page is None:
+        captur_send = captur_send + 1
+        page = captur_send
+    else:
+        try:
+            page = int(page)
+            if page < 1 or page > 1000000:
+                raise ValueError('invalid_page')
+        except (TypeError, ValueError):
+            return jsonify(request='error', reason='invalid_page'), 400
+    captures = get_capture_page(50, page, owner=owner)
     
-    return jsonify({"request": "success", "captures":captures,
-                    "steam_names":capture_steam_names(row[0] for row in captures[0])})
+    return jsonify({"request": "success", "captures":captures, "capture_owner":owner,
+                    "steam_names":capture_steam_names((row[0] for row in captures[0]), owner=owner)})
 
 
 
@@ -930,7 +1127,7 @@ def screenshot_with_retry(*args, **kwargs):
     raise _CaptureStopped()
 
 
-def update_game_display():
+def update_game_display(apply_geometry=True):
     """Refresh capture geometry when the game window has a usable monitor."""
     global active_capture_display, width_screen, height_screen
     global current_game_geometry, notification_locked_bounds, notification_lock_context
@@ -940,12 +1137,23 @@ def update_game_display():
         active_capture_display = detected_display
         width_screen, height_screen = detected_display['width'], detected_display['height']
         geometry = capture_display.game_geometry(detected_display)
-        if geometry is not None:
+        if geometry is not None and apply_geometry:
             current_game_geometry = geometry
             if notification_locked_bounds is not None and notification_lock_context != geometry:
                 notification_region.set_locked_bounds(None)
                 notification_locked_bounds = None
                 notification_lock_context = None
+
+
+def _use_capture_geometry(frame):
+    global width_screen, height_screen, current_game_geometry
+    global notification_locked_bounds, notification_lock_context
+    width_screen, height_screen = frame.image.size
+    current_game_geometry = frame.geometry
+    if notification_locked_bounds is not None and notification_lock_context != frame.geometry:
+        notification_region.set_locked_bounds(None)
+        notification_locked_bounds = None
+        notification_lock_context = None
 
 
 def _auto_lock_notification(located, crop_recognized):
@@ -965,8 +1173,11 @@ def _auto_lock_notification(located, crop_recognized):
 
 def _run_monitor():
     global run_monitor, monitor_ready, monitor_error, monitor_error_detail, steam_overlay_open, capture_available
+    global recent_invasion_no_result
     try:
-        monitor(None)
+        from application.game_ocr import GameOcrSession
+        with GameOcrSession() as ocr_executor:
+            monitor(ocr_executor)
     except _CaptureStopped:
         pass
     except Exception as error:
@@ -986,6 +1197,25 @@ def _run_monitor():
             app.logger.exception('Unable to save capture error log')
     finally:
         run_monitor = False
+        if capture_session is not None:
+            capture_session.close()
+        # A stopped worker can no longer receive the follow-up OCR message.
+        # Clear the in-memory correction candidate while the monitor lock is
+        # still held, including after errors and a stop racing the last event.
+        recent_invasion_no_result = None
+        # monitor_lock remains held until the stopped worker's pending combat
+        # is reconciled. A failed recovery closes the shared start/sync gate.
+        try:
+            import sys
+            from application import character_bootstrap, online_leaderboard, init as tracker_init
+            if not character_bootstrap.recover_after_monitor(
+                    sys.modules[__name__], online_leaderboard,
+                    tracker_init.database_user, tracker_init.database_setting, load_user):
+                app.logger.error('Unable to recover the interrupted character match')
+        except Exception:
+            from application import character_recovery
+            character_recovery.finish_startup(success=False)
+            app.logger.exception('Unable to recover the interrupted character match')
         overlay_invasion_tracker.pending.clear()
         overlay_peer_roles.clear()
         monitor_ready = False
@@ -1010,20 +1240,44 @@ def start():
     global preview_notification_box, preview_notification_version
     global active_capture_display, width_screen, height_screen
     global capture_available
+    from application import character_recovery
+    if character_recovery.startup_error():
+        return jsonify(error='character_recovery_error'), 409
     # Automatic game detection invokes this function directly, without going
     # through Flask's request gate. Do not start a new capture once an update
     # has been found or its mandatory screen is active.
     if store_update.is_pending() or store_update.is_required():
         return jsonify(error='store_update_required'), 423
-    if not monitor_lock.acquire(blocking=False):
-        if run_monitor:
-            return jsonify({"request": "already_running"})
-        return jsonify({"request": "error", "reason": "stopping"}), 409
+    # Match the service's lock order: operation first, then monitor. This
+    # prevents a concurrent refresh or selection from invalidating the choice
+    # between validation and the start of the capture worker.
+    service = character_service
+    if service is not None:
+        service._operation.acquire()
     try:
+        if service is not None:
+            status = service._status_locked()
+            selected = status.get('selected')
+            if (status.get('state') != 'ready' or status.get('requires_selection') or
+                    not selected or not selected.get('id')):
+                return jsonify(error='character_selection_required'), 409
+        if not monitor_lock.acquire(blocking=False):
+            if run_monitor:
+                return jsonify({"request": "already_running"})
+            return jsonify({"request": "error", "reason": "stopping"}), 409
+    finally:
+        if service is not None:
+            service._operation.release()
+    try:
+        if character_recovery.startup_error():
+            monitor_lock.release()
+            return jsonify(error='character_recovery_error'), 409
         active_capture_display = None
         width_screen, height_screen = legacy_screen_size
         with tracking_event_lock:
             tracking_events.clear()
+        if service is not None:
+            refresh_session_character(monitor_locked=True)
         session_summary.start()
         tracker_overlay_event.clear()
         overlay_invasion_tracker.pending.clear()
@@ -1094,7 +1348,8 @@ def set_auto_start():
 @app.route("/capture", methods={"GET"})
 def capture_select():
     global captures
-    user = load_user()[0]
+    from application.init import database_user
+    user, character_id = character_view.project_with_owner(mode_user(load_user()[0], mode_select), mode_select, database_user)
     victory = user[2]
     defeat = user[3]
     egality = user[4]
@@ -1111,7 +1366,12 @@ def capture_select():
         
     
    
-    return jsonify({"request": "success", "datas":image, "victory":victory, "defeat":defeat, "egality":egality, "date":last[2], "mode": last[3] if len(last) > 3 else 'Arena', "opponent": last[4] if len(last) > 4 else '', "steam_name": last[6] if len(last) > 6 else '', "ratio": ratio})
+    ref = last[7] if len(last) > 7 else None
+    capture_id = int(ref) if isinstance(ref, int) and not isinstance(ref, bool) else None
+    response = {"request": "success", "datas":image, "victory":victory, "defeat":defeat, "egality":egality, "date":last[2], "mode": last[3] if len(last) > 3 else 'Arena', "opponent": last[4] if len(last) > 4 else '', "steam_name": last[6] if len(last) > 6 else '', "ratio": ratio, "capture_id": capture_id, "character_id":character_id}
+    if capture_id is not None and hasattr(ref, 'character_owner'):
+        response['capture_owner'] = ref.character_owner
+    return jsonify(response)
 
 @app.route('/live-preview', methods={'GET'})
 def live_preview():
@@ -1155,7 +1415,10 @@ def interval():
     global time_start
     global fight
     global game_detected
-    user = mode_user(load_user()[0], mode_select)
+    if character_service is not None and not run_monitor:
+        refresh_session_character()
+    from application.init import database_user
+    user, character_id = character_view.project_with_owner(mode_user(load_user()[0], mode_select), mode_select, database_user)
     time_actuel = time.time() - time_start
     cursor_arg = request.headers.get('X-Tracker-Events-After')
     try:
@@ -1198,7 +1461,7 @@ def interval():
     # Current clients receive frames through /live-preview; keep the field for
     # older tabs but avoid repeatedly transferring the full image when asked.
     interval_capture = '' if request.headers.get('X-Tracker-Light') == '1' else capture
-    result = {"request": "success", "datas":array_tampo, "capture":interval_capture, "gameDetected": game_detected, "game_running": game_running, "steamOverlay": steam_overlay_open, "time_actuel": time_actuel, "fight":fight, "mode": mode_select, "mode_detected": mode_detected, "sightings_revision": sightings_revision, "monitor_running": run_monitor, "monitor_ready": monitor_ready, "monitor_error": monitor_error, "monitor_error_detail": monitor_error_detail, "session_summary": session_summary.snapshot(), "user": user, "notif_base64": notif_base64, "size_notification": size_notification}
+    result = {"request": "success", "datas":array_tampo, "capture":interval_capture, "gameDetected": game_detected, "game_running": game_running, "steamOverlay": steam_overlay_open, "time_actuel": time_actuel, "fight":fight, "mode": mode_select, "mode_detected": mode_detected, "sightings_revision": sightings_revision, "monitor_running": run_monitor, "monitor_ready": monitor_ready, "monitor_error": monitor_error, "monitor_error_detail": monitor_error_detail, "session_summary": _session_snapshot_for_character(character_id), "user": user, "character_id":character_id, "notif_base64": notif_base64, "size_notification": size_notification}
     if event_cursor is not None:
         result['events_cursor'] = next_event_cursor
     return jsonify(result)
@@ -1207,7 +1470,13 @@ def interval():
 @app.route('/profile-legend', methods={'GET', 'POST'})
 def profile_legend_view():
     if request.method == 'GET':
-        return jsonify({'request':'success', 'legend':profile_legend.load(), 'session':session_summary.snapshot()})
+        if character_service is not None and not run_monitor:
+            refresh_session_character()
+        from application.character_data_scope import current_character
+        from application.init import database_user
+        owner = current_character(database_user)
+        return jsonify({'request':'success', 'legend':profile_legend.load(),
+                        'session':_session_snapshot_for_character(owner), 'character_id':owner})
     try:
         value = profile_legend.save((request.get_json(silent=True) or {}).get('legend'))
     except ValueError:
@@ -1219,8 +1488,17 @@ def mode_stats_view():
     selected = request.args.get('mode', 'Arena')
     if selected not in ('Arena', 'Invasion', 'Defense'):
         return jsonify({'request': 'error'}), 400
-    return jsonify({'request': 'success', 'mode': selected,
-                    'user': mode_user(load_user()[0], selected)})
+    from application.init import database_user
+    profile, owner = character_view.project_with_owner(mode_user(load_user()[0], selected), selected, database_user)
+    if owner is None:
+        return jsonify({'request': 'error', 'error': 'selection_required'}), 409
+    from application.character_data_scope import current_character, ScopeUnavailable
+    try:
+        if current_character(database_user) != owner:
+            return jsonify({'request': 'error', 'error': 'selection_changed'}), 409
+    except ScopeUnavailable:
+        return jsonify({'request': 'error', 'error': 'selection_unavailable'}), 503
+    return jsonify({'request': 'success', 'mode': selected, 'user': profile, 'character_id': owner})
 
 
 #Define path to tessaract.exe
@@ -1251,7 +1529,7 @@ legacy_screen_size = (width_screen, height_screen)
 active_capture_display = None
         
 
-def emit_tracking_event(text, mode_override=None, *, opponent='', opponent_source='', outcome='', show_in_overlay=True):
+def emit_tracking_event(text, mode_override=None, *, opponent='', opponent_source='', outcome='', show_in_overlay=True, unexpected=False):
     global array_stats, invasion_search_history_id, tracking_event_sequence
     marker = ''
     for candidate in ('<!--search-start-->', '<!--search-update-->', '<!--invasion-no-result-->', '<!--connection-correction-->'):
@@ -1259,6 +1537,18 @@ def emit_tracking_event(text, mode_override=None, *, opponent='', opponent_sourc
             marker, text = candidate, text[len(candidate):]
             break
     original_overlay_text, overlay_language = text, langue_select
+    # Keep the event's own mode: the current mode at a later poll may be
+    # different when multiple events are replayed together.
+    event_mode = mode_override if mode_override is not None else (mode_select if mode_detected else 'Unknown')
+    result_event = outcome in ('victory', 'defeat', 'draw') or any(
+        text.startswith(correspondly_active[index]) for index in (10, 12, 20)
+        if correspondly_active[index]
+    )
+    event_kind = 'unexpected' if unexpected else outcome if outcome in ('victory', 'defeat', 'draw') else next(
+        (kind for index, kind in ((10, 'victory'), (12, 'defeat'), (20, 'draw'))
+         if correspondly_active[index] and text.startswith(correspondly_active[index])),
+        'default')
+    duration_mode = event_mode if (result_event or unexpected) and event_mode in ('Arena', 'Invasion', 'Defense') and '<br> Time:' in text else None
     overlay_backend = tuple(correspondly_active)
     # The frontend uses commas as message separators. Preserve literal commas
     # inside translated strings and leave the queue delimiter unambiguous.
@@ -1297,14 +1587,22 @@ def emit_tracking_event(text, mode_override=None, *, opponent='', opponent_sourc
                 def render_overlay_event(language):
                     backend = correspondly_fr if language == 'fra' else ui_packs().get(language, ui_packs()['eng'])['backend']
                     return localize_overlay_event(original_overlay_text, overlay_backend, backend, language,
-                                                  opponent=opponent if opponent_source in ('game', 'steam') else '', outcome=outcome)
-                tracker_overlay_event.publish_html(localize_overlay_time(text, overlay_language),
-                                                   language=overlay_language, renderer=render_overlay_event)
+                                                  opponent=opponent if opponent_source in ('game', 'steam') else '', outcome=outcome,
+                                                  mode=duration_mode)
+                tracker_overlay_event.publish_html(localize_overlay_time(text, overlay_language, mode=duration_mode),
+                                                   language=overlay_language, renderer=render_overlay_event, kind=event_kind,
+                                                   opponent=str(opponent) if opponent and opponent_source in ('game', 'steam') and outcome in ('victory', 'defeat', 'draw') else '')
             except Exception:
                 app.logger.exception('Unable to prepare tracker overlay event')
         with tracking_event_lock:
             tracking_event_sequence += 1
-            tracking_events.append((tracking_event_sequence, text))
+            presentation = ('<!--unexpected-end-->' if unexpected else '')
+            if duration_mode:
+                presentation += '<!--duration-mode:' + duration_mode + '-->'
+            # Preserve special marker positions: the browser uses these to
+            # update existing search and connection-correction entries.
+            queue_text = marker + presentation + text[len(marker):] if marker else presentation + text
+            tracking_events.append((tracking_event_sequence, queue_text))
             if array_stats["text"] == "":
                 array_stats["text"] = text
             else:
@@ -1320,7 +1618,11 @@ def emit_tracking_event(text, mode_override=None, *, opponent='', opponent_sourc
                 pass
             else:
                 metadata = {'opponent': str(opponent), 'opponent_source': opponent_source} if opponent and opponent_source in ('game', 'steam') and outcome in ('victory', 'defeat', 'draw') else None
-                event_id = record_detection(text, mode_override if mode_override is not None else (mode_select if mode_detected else 'Unknown'), metadata=metadata)
+                if event_kind in ('victory', 'defeat', 'draw'):
+                    metadata = dict(metadata or {}, outcome=event_kind)
+                if unexpected:
+                    metadata = dict(metadata or {}, event_type='unexpected_end')
+                event_id = record_detection(text, event_mode, metadata=metadata)
                 if marker in ('<!--search-start-->', '<!--search-update-->'):
                     invasion_search_history_id = event_id
         except Exception:
@@ -1406,12 +1708,12 @@ def measured_game_ocr(*args, **kwargs):
         usage_metrics.record_ocr(time.monotonic() - started, failed)
 
 
-def recognize_game_frame(notification_grey, game_model, ocr_data):
+def recognize_game_frame(notification_grey, game_model, ocr_data, reader=None):
     """Read one region once, retaining word positions for automatic detection."""
     started = time.monotonic()
     failed = False
     try:
-        data = ocr_runner.image_to_data(notification_grey, lang=game_model,
+        data = (reader or ocr_runner).image_to_data(notification_grey, lang=game_model,
                                         config='--psm 6 --oem 1' + ocr_data)
         lines = {}
         for i, word in enumerate(data['text']):
@@ -1471,7 +1773,7 @@ def invasion_return_notice(text):
 
 def _begin_pvp_encounter():
     try:
-        steam_history.begin_pvp_encounter()
+        steam_history.begin_pvp_encounter(mode_select)
     except Exception:
         app.logger.exception('Unable to start Steam participant observation')
 
@@ -1482,6 +1784,33 @@ def _seal_pvp_participant():
     except Exception:
         app.logger.exception('Unable to finish Steam participant observation')
         return ''
+
+
+def _pvp_steam_display_name():
+    try:
+        return steam_history.pvp_participant_name() or ''
+    except Exception:
+        app.logger.exception('Unable to read Steam participant')
+        return ''
+
+
+def _finish_pvp_result(outcome, match_date):
+    try:
+        result = steam_history.finish_pvp_encounter(outcome, match_date, mode_select)
+        if result[1]:
+            _bump_sightings_revision()
+        return result
+    except Exception:
+        app.logger.exception('Unable to save Steam fight result')
+        return '', None, None
+
+
+def _finish_arena_result(outcome):
+    try:
+        if steam_history.finish_arena(outcome, datetime.now().strftime('%Y-%m-%d %H:%M:%S')):
+            _bump_sightings_revision()
+    except Exception:
+        app.logger.exception('Unable to save arena Steam result')
 
 
 def _cancel_pvp_encounter():
@@ -1531,9 +1860,13 @@ def _remember_defense_reentry(sighting):
 
 def _recent_saved_defense_victory(key):
     """Avoid counting the same still-visible message after a tracker restart."""
-    from application.init import database_capture
+    from application.init import database_capture, database_user
+    from application.character_data_scope import view_character
+    from application.capture_ownership import clause
+    owner = view_character(None, database_user)
     with closing(sqlite3.connect(database_capture, timeout=10)) as db:
-        rows = db.execute('SELECT id,name,victory,mode,date FROM tabel_captures ORDER BY id DESC LIMIT 30').fetchall()
+        predicate, args = clause(db, 'c', owner)
+        rows = db.execute('SELECT c.id,c.name,c.victory,c.mode,c.date FROM tabel_captures c WHERE ' + predicate + ' ORDER BY c.id DESC LIMIT 30', args).fetchall()
     for _, name, victory, mode, date in decrypt_rows(rows):
         if mode != 'Defense' or str(victory) not in ('1', 'True') or _defense_name_key(name) != key:
             continue
@@ -1571,14 +1904,14 @@ def _untracked_defense_victory(sighting, path_video_simple):
     with open(path_video_simple, 'rb') as image_file:
         image = b64encode(image_file.read()).decode('utf-8')
     date = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-    add_capture(name, 1, 0, 0, '—', date, 'Defense', image)
+    capture_id = add_capture(name, 1, 0, 0, '—', date, 'Defense', image)
     if fight:
         add_mode_score('Defense', 1, 0, 0, 1, 0, 0, 0, 0, 0,
                        independent_victory=True, active_match_pending=True)
     else:
         add_mode_score('Defense', 1, 0, 0, 1, 0, 0, 0, 0, 0, independent_victory=True)
     session_summary.independent_victory('Defense', name)
-    captures_stats.append([True, '—', date, 'Defense', name, image, ''])
+    captures_stats.append([True, '—', date, 'Defense', name, image, '', capture_id])
     _remember_defense_victory(name)
     if not fight:
         mode_select, mode_detected, invasion_phase = 'Defense', True, 'finished'
@@ -1603,9 +1936,14 @@ def handle_invasion(text, path_video_simple, original_grey):
             expected = previous['message']
             replacement = message_text(localize_counter(error_message, langue_select))
             if correct_invasion_no_result(previous['id'], expected, replacement):
+                try:
+                    if steam_history.correct_pvp_no_result(previous.get('steam_event_id'), previous.get('steam'), 'Invasion'):
+                        _bump_sightings_revision()
+                except Exception:
+                    app.logger.exception('Unable to correct Steam fight result')
                 session_summary.correct_connection_error()
                 recent_invasion_no_result = None
-                emit_tracking_event('<!--connection-correction-->' + error_message)
+                emit_tracking_event('<!--connection-correction-->' + error_message, unexpected=True)
                 return True
         else:
             recent_invasion_no_result = None
@@ -1630,6 +1968,7 @@ def handle_invasion(text, path_video_simple, original_grey):
         apply_score(0, 0, 0, 1, 0, 0, 1, 0, 0)
         safe_name = html.escape(opponent_name.replace(',', ' '))
         emit_tracking_event(safe_name + ' a envahi votre monde')
+        sound_notifications.notify('defense_invader')
         return True
     if not fight and "vous tentez d'envahir un autre monde" in text:
         mode_select = 'Invasion'
@@ -1682,6 +2021,7 @@ def handle_invasion(text, path_video_simple, original_grey):
         apply_score(0, 0, 0, 1, 0, 0, 1, 0, 0)
         safe_name = html.escape(opponent_name.replace(',', ' '))
         emit_tracking_event(('Vous avez envahi le monde de ' + safe_name) if safe_name else 'Vous avez envahi un autre monde')
+        sound_notifications.notify('invasion_started')
         return True
 
     if not fight or mode_select not in ('Invasion', 'Defense'):
@@ -1699,15 +2039,15 @@ def handle_invasion(text, path_video_simple, original_grey):
                 break
         defeat = 'vous avez peri' in text
     if connection_problem and not (victory or defeat):
-        _seal_pvp_participant()
         apply_score(0, 0, 0, 0, 0, 0, 0, 1, 0)
+        _finish_pvp_result('connection_error', datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
         fight = False
         stape = 0
         connexion_error = True
         invasion_phase = 'finished'
         invasion_return_pending = None
         recent_invasion_no_result = None
-        emit_tracking_event(error_message)
+        emit_tracking_event(error_message, unexpected=True)
         return True
     if mode_select == 'Invasion' and not (victory or defeat):
         notice = invasion_return_notice(original_text)
@@ -1719,24 +2059,26 @@ def handle_invasion(text, path_video_simple, original_grey):
         if invasion_return_pending is not None and time.monotonic() - invasion_return_pending >= 4:
             time_end = time.time()
             time_result = time_end - time_start
-            _seal_pvp_participant()
             apply_score(0, 0, 0, 0, 1, 0, 0, 0, 0)
+            _, steam_event_id, steam = _finish_pvp_result('no_result', datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
             fight = False
             stape = 0
             invasion_phase = 'finished'
             invasion_return_pending = None
             notice = invasion_return_message or game_messages()[game_locale]['2631200']
             invasion_return_message = None
-            rendered_notice = html.escape(display_game_text(notice), quote=False).replace('\n', '<br>')
-            event_id = emit_tracking_event('<!--invasion-no-result-->' + rendered_notice)
+            display_notice = localize_return_notice(notice, langue_select, source_locale=game_locale)
+            rendered_notice = html.escape(display_notice if display_notice is not None else display_game_text(notice), quote=False).replace('\n', '<br>')
+            event_id = emit_tracking_event('<!--invasion-no-result-->' + rendered_notice, unexpected=True)
             recent_invasion_no_result = {'id':event_id, 'deadline':time.monotonic() + 30,
-                                         'message':message_text(rendered_notice)} if event_id else None
+                                         'message':message_text(rendered_notice),
+                                         'steam_event_id':steam_event_id, 'steam':steam} if event_id else None
             return True
     if victory or defeat:
         invasion_return_pending = None
         time_end = time.time()
         time_result = time_end - time_start
-        candidate_steam_name = _seal_pvp_participant()
+        candidate_steam_name = _pvp_steam_display_name()
         game_name = (opponent_name or '').strip()
         if mode_select == 'Defense' and victory:
             _remember_defense_victory(game_name)
@@ -1744,9 +2086,10 @@ def handle_invasion(text, path_video_simple, original_grey):
         with open(path_video_simple, 'rb') as image_file:
             image = b64encode(image_file.read()).decode('utf-8')
         now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        add_capture(opponent_name, int(victory), int(defeat), 0, str(math.ceil(time_result)), now, mode_select, image, steam_name=steam_name)
+        capture_id = add_capture(opponent_name, int(victory), int(defeat), 0, str(math.ceil(time_result)), now, mode_select, image, steam_name=steam_name)
         apply_score(int(victory), int(defeat), 0, 0, 0, 0, 0, 0, 0)
-        captures_stats.append([victory, str(math.ceil(time_result)), now, mode_select, opponent_name, image, steam_name])
+        _finish_pvp_result('victory' if victory else 'defeat', now)
+        captures_stats.append([victory, str(math.ceil(time_result)), now, mode_select, opponent_name, image, steam_name, capture_id])
         cv2.imwrite(path_finish_fight, original_grey)
         fight = False
         stape = 0
@@ -1810,6 +2153,7 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
                   for text in (text_simple, notification_text)]
     events_by_source = [{item['event'] for item in events} for events in recognized]
     summon_failed = any('ally_summon_failed' in events for events in events_by_source)
+    arena_all_left = any('arena_all_left' in events for events in events_by_source)
     if game_locale != 'frafr':
         first = game_notification_messages(text_simple or '', game_locale)
         second = game_notification_messages(notification_text or '', game_locale)
@@ -1827,8 +2171,8 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
             # A complete, catalogued arena notification identifies a new
             # activity even if the preceding defense result was missed.
             # Close the earlier combat without inventing its outcome.
-            _seal_pvp_participant()
             apply_score(0, 0, 0, 0, 1, 0, 0, 0, 0)
+            _finish_pvp_result('no_result', datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
             fight = False
             stape = 0
             invasion_phase = 'finished'
@@ -1837,7 +2181,7 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
             fighter_find = fighters_exit = fighter_exit = False
             error = want_annul = wait_fighter = connexion_error = False
             mod_launch = 0
-            emit_tracking_event(correspondly_active[13])
+            emit_tracking_event(correspondly_active[13], unexpected=True)
         # The arena detector below historically reads only the main OCR text.
         # Use a separately recognized second reading when it is the only one
         # that contains a complete arena notification.
@@ -1906,6 +2250,9 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
                 else:
                     message = role + ' : ' + html.escape(sighting['name'].replace(',', ' '))
                 if not _is_recent_defense_start_sighting(sighting):
+                    if (fight and mode_select == 'Defense' and sighting['mode'] == 'Defense' and sighting['role'] == 'invader'
+                            and sighting['relation'] == 'opponent' and sighting['event'] == 'invaded'):
+                        sound_notifications.notify('defense_invader')
                     if sighting['mode'] == 'Unknown':
                         emit_tracking_event(message, mode_override='Unknown')
                     else:
@@ -1924,7 +2271,7 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
         return
     if handle_invasion(text_simple, path_video_simple, original_grey):
         return
-    if not fight and any(kmp_search(detect_text_active[i], text_simple) != -1 for i in (0, 3, 7, 13)):
+    if not fight and (arena_all_left or any(kmp_search(detect_text_active[i], text_simple) != -1 for i in (0, 3, 7, 13))):
         mode_select = 'Arena'
         mode_detected = True
     
@@ -1938,19 +2285,30 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
     if startReady == True:
       
         
-        if kmp_search(detect_text_active[11], text_simple) != -1 and fighters_exit == False and fighter_exit == False and fight == True:
-            # TOUS LES COMBATANTS ONT QUIT
+        if mode_select == 'Arena' and (arena_all_left or kmp_search(detect_text_active[11], text_simple) != -1):
+            # The game can abort assembly before a duel has started. Record
+            # that departure once, without inventing a fight or its duration.
+            if fighters_exit or fighter_exit:
+                return
+            started = fight
+            mode_detected = True
             fighters_exit = True
+            fighter_find = False
             cant_fight = False
             fight = False
             wait_fighter = False
             want_annul = False
             stape = 0
             mod_launch = 0
-            time_end = time.time()
-            time_result = time_end - time_start
-            apply_score(0, 0, 0, 0, 0, 1, 0, 0, 0)
-            emit_tracking_event(correspondly_active[1]+"<br> Time: "+ str(math.ceil(time_result - 5))+" s")
+            message = correspondly_active[1]
+            if started:
+                time_end = time.time()
+                time_result = time_end - time_start
+                apply_score(0, 0, 0, 0, 0, 1, 0, 0, 0)
+                _finish_arena_result('opponent_left')
+                message += "<br> Time: " + str(math.ceil(time_result - 5)) + " s"
+            emit_tracking_event(message, unexpected=True)
+            return
         
         if kmp_search(detect_text_active[10], text_simple) != -1 and cant_fight == False:
             cant_fight = True
@@ -1972,7 +2330,8 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
             fight = False
             stape = 0
             apply_score(0, 0, 0, 0, 0, 0, 0, 1, 0)
-            emit_tracking_event(correspondly_active[3]+"<br> Time: "+ str(math.ceil(time_result - 5))+" s")
+            _finish_arena_result('connection_error')
+            emit_tracking_event(correspondly_active[3]+"<br> Time: "+ str(math.ceil(time_result - 5))+" s", unexpected=True)
         
         if kmp_search(detect_text_active[7], text_simple) != -1 and wait_fighter == False:
             # EN ATTENTE DE JOUEURS
@@ -1997,12 +2356,15 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
                 fight = False
                 stape = 0
                 apply_score(0, 0, 0, 0, 1, 0, 0, 0, 0)
-                emit_tracking_event(correspondly_active[13])
+                _finish_arena_result('no_result')
+                emit_tracking_event(correspondly_active[13], unexpected=True)
         if kmp_search(detect_text_active[3], text_simple) != -1 and fighter_find == False:
             if fight == False:
                 emit_tracking_event(correspondly_active[8])
                 fighter_exit = False
+                fighters_exit = False
                 fighter_find = True
+                sound_notifications.notify('arena_assembled')
                 error = False
                 want_annul = False
                 mod_launch = 1
@@ -2017,9 +2379,14 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
                 fight = False
                 stape = 0
                 apply_score(0, 0, 0, 0, 1, 0, 0, 0, 0)
-                emit_tracking_event(correspondly_active[13])
+                _finish_arena_result('no_result')
+                emit_tracking_event(correspondly_active[13], unexpected=True)
         if (kmp_search(detect_text_active[0], text_simple) != -1 or kmp_search(detect_text_active[13], text_simple) != -1) and fight == False:
         #    début du combat
+            # If the assembly notification was missed, the confirmed start
+            # is the fallback; never play both for the same duel.
+            if not fighter_find:
+                sound_notifications.notify('arena_assembled')
             fight = True
             fighter_find = False
             fighters_exit = False
@@ -2058,7 +2425,7 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
                 with open(path_start_fight, "rb") as f:
                     image_binary = f.read()
                     image = b64encode(image_binary).decode("utf-8")
-                    add_capture("", 1, 0, 0, str(math.ceil(time_result - 5)), str(now.strftime("%Y-%m-%d %H:%M:%S")), mode_select, image, steam_name=steam_name)
+                    capture_id = add_capture("", 1, 0, 0, str(math.ceil(time_result - 5)), str(now.strftime("%Y-%m-%d %H:%M:%S")), mode_select, image, steam_name=steam_name)
                 apply_score(1, 0, 0, 0, 0, 0, 0, 0, 0)
                 try:
                     if steam_history.finish_arena('victory', now.strftime('%Y-%m-%d %H:%M:%S')):
@@ -2066,7 +2433,7 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
                 except Exception:
                     app.logger.exception('Unable to save arena Steam result')
                 stape = 0
-                captures_stats.append([True, str(math.ceil(time_result - 5)), str(now.strftime("%Y-%m-%d %H:%M:%S")), mode_select, '', image, steam_name])
+                captures_stats.append([True, str(math.ceil(time_result - 5)), str(now.strftime("%Y-%m-%d %H:%M:%S")), mode_select, '', image, steam_name, capture_id])
                 
                 
                 finish_fight = cv2.imwrite(path_finish_fight, original_grey)
@@ -2077,7 +2444,7 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
                     emit_tracking_event(result_message)
             else:
                 
-                emit_tracking_event(correspondly_active[11]+"<br> Time: "+ str(math.ceil(time_result - 5))+" s")
+                emit_tracking_event(correspondly_active[11]+"<br> Time: "+ str(math.ceil(time_result - 5))+" s", unexpected=True)
             time_start = time.time()
             time_end = time.time()
         
@@ -2100,7 +2467,7 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
                 with open(path_start_fight, "rb") as f:
                     image_binary = f.read()
                     image = b64encode(image_binary).decode("utf-8")
-                    add_capture("", 0, 1, 0, str(math.ceil(time_result - 5)), str(now.strftime("%Y-%m-%d %H:%M:%S")), mode_select, image, steam_name=steam_name)
+                    capture_id = add_capture("", 0, 1, 0, str(math.ceil(time_result - 5)), str(now.strftime("%Y-%m-%d %H:%M:%S")), mode_select, image, steam_name=steam_name)
                 apply_score(0, 1, 0, 0, 0, 0, 0, 0, 0)
                 try:
                     if steam_history.finish_arena('defeat', now.strftime('%Y-%m-%d %H:%M:%S')):
@@ -2108,7 +2475,7 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
                 except Exception:
                     app.logger.exception('Unable to save arena Steam result')
                 stape = 0
-                captures_stats.append([False, str(math.ceil(time_result - 5)), str(now.strftime("%Y-%m-%d %H:%M:%S")), mode_select, '', image, steam_name])
+                captures_stats.append([False, str(math.ceil(time_result - 5)), str(now.strftime("%Y-%m-%d %H:%M:%S")), mode_select, '', image, steam_name, capture_id])
                 
             
                 finish_fight = cv2.imwrite(path_finish_fight, original_grey)
@@ -2137,7 +2504,7 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
                 with open(path_start_fight, "rb") as f:
                     image_binary = f.read()
                     image = b64encode(image_binary).decode("utf-8")
-                    add_capture("", 0, 0, 1, str(math.ceil(time_result - 5)), str(now.strftime("%Y-%m-%d %H:%M:%S")), mode_select, image, steam_name=steam_name)
+                    capture_id = add_capture("", 0, 0, 1, str(math.ceil(time_result - 5)), str(now.strftime("%Y-%m-%d %H:%M:%S")), mode_select, image, steam_name=steam_name)
                 apply_score(0, 0, 1, 0, 0, 0, 0, 0, 0)
                 try:
                     if steam_history.finish_arena('draw', now.strftime('%Y-%m-%d %H:%M:%S')):
@@ -2145,7 +2512,7 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
                 except Exception:
                     app.logger.exception('Unable to save arena Steam result')
                 stape = 0
-                captures_stats.append([None, str(math.ceil(time_result - 5)), str(now.strftime("%Y-%m-%d %H:%M:%S")), mode_select, '', image, steam_name])
+                captures_stats.append([None, str(math.ceil(time_result - 5)), str(now.strftime("%Y-%m-%d %H:%M:%S")), mode_select, '', image, steam_name, capture_id])
                 
             
                 finish_fight = cv2.imwrite(path_finish_fight, original_grey)
@@ -2168,7 +2535,8 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
             time_end = time.time()
             time_result = time_end - time_start
             apply_score(0, 0, 0, 0, 0, 1, 0, 0, 0)
-            emit_tracking_event(correspondly_active[0]+"<br> Time: "+ str(math.ceil(time_result - 5))+" s")
+            _finish_arena_result('opponent_left')
+            emit_tracking_event(correspondly_active[0]+"<br> Time: "+ str(math.ceil(time_result - 5))+" s", unexpected=True)
             
 
 
@@ -2186,6 +2554,8 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
 
 
 def monitor(ocr_executor):
+    global capture_session
+    capture_session = capture_backend.CaptureSession(capture_backend.load())
    
 
     now = datetime.now()
@@ -2218,7 +2588,6 @@ def monitor(ocr_executor):
     # path_icon_runes = os.path.join(base_dir, 'icon_runes.png')  
     # icon_runes = cv2.imread(path_icon_runes, cv2.IMREAD_GRAYSCALE)
      
-    last_capture_cycle = None
     ever_game_visible = False
     overlay_detector = steam_overlay.OverlayDetector()
     last_preview_key = None
@@ -2230,18 +2599,11 @@ def monitor(ocr_executor):
         if _stop_for_pending_store_update():
             return
         if count < count_limit and run_monitor == True:
-            # Limit the start rate, including processing time; check the setting
-            # repeatedly so stopping or changing speed remains responsive.
-            if last_capture_cycle is not None:
-                remaining = capture_interval_seconds - (time.monotonic() - last_capture_cycle)
-                if remaining > 0:
-                    time.sleep(min(remaining, 0.1))
-                    continue
-            last_capture_cycle = time.monotonic()   
+            # Process consecutive frames as soon as the previous analysis ends.
             
             # A game can appear or move after tracking starts. Keep the last
             # usable screen while it is minimized or temporarily unavailable.
-            update_game_display()
+            update_game_display(apply_geometry=False)
 
             windows = pygetwindow.getAllWindows()
             window_titles = [(window, window.title) for window in windows]
@@ -2260,8 +2622,6 @@ def monitor(ocr_executor):
                 game_running = elden_find
 
             if (fight == True and mode_select == 'Arena' and (time.time() - time_start) - 1 >= 190) or (fight == True and elden_find == False):
-                    if mode_select in ('Invasion', 'Defense'):
-                        _seal_pvp_participant()
                     fight = False
                     mod_launch = 0
                     connexion_error = True
@@ -2271,11 +2631,16 @@ def monitor(ocr_executor):
                     stape = 0
                     if elden_find == False: 
                         apply_score(0, 0, 0, 0, 0, 0, 0, 0, 1)
-                        emit_tracking_event(correspondly_active[21])
+                        if mode_select == 'Arena':
+                            _finish_arena_result('game_closed')
+                        else:
+                            _finish_pvp_result('game_closed', datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
+                        emit_tracking_event(correspondly_active[21], unexpected=True)
                         mode_select = 'Arena'
                     else:
                         apply_score(0, 0, 0, 0, 1, 0, 0, 0, 0)
-                        emit_tracking_event(correspondly_active[13])
+                        _finish_arena_result('no_result')
+                        emit_tracking_event(correspondly_active[13], unexpected=True)
             
             game_windows = [(window, title) for window, title in window_titles if 'ELDEN RING' in title.upper()]
             foreground_hwnd = get_foreground_window()
@@ -2286,8 +2651,11 @@ def monitor(ocr_executor):
             steam_overlay_open = overlay_detector.update(foreground_hwnd if game_in_foreground else None,
                                                          overlay_window=overlay_window)
             # Pause immediately on a candidate overlay, before confirmation.
-            capture_available = bool(game_in_foreground and not overlay_detector.capture_blocked)
+            captured_frame = capture_session.capture(game_hwnd, active_capture_display,
+                                                      overlay_detector.capture_blocked)
+            capture_available = captured_frame is not None
             if capture_available:
+                _use_capture_geometry(captured_frame)
                 ever_game_visible = True
         
                 if game_detected == False:
@@ -2298,7 +2666,7 @@ def monitor(ocr_executor):
                    
                     
                     if monitor_user_img == True or monitor_user_lvl == True:
-                        sub_monitor()
+                        sub_monitor(captured_frame.image)
                     
              
             
@@ -2306,7 +2674,7 @@ def monitor(ocr_executor):
                     path_video_simple = os.path.join(base_dir, 'simple_'+str(count)+'.jpg') 
                     path_notif_simple = os.path.join(base_dir, 'simple_notif_'+str(count)+'.jpg')       
                   
-                    img_simple = capture_display.tracker_crop(screenshot_with_retry())
+                    img_simple = capture_display.tracker_crop(captured_frame.image)
                     # Result handling still needs this file; preview and OCR
                     # reuse the bytes without reading it back from disk.
                     image_binary = capture_display.write_tracker_frame(img_simple, path_video_simple)
@@ -2314,6 +2682,9 @@ def monitor(ocr_executor):
                     if original_grey is None:
                         raise ValueError('Unable to decode captured game frame')
                     image_b64 = b64encode(image_binary).decode('utf-8')
+                    # Deliver this image immediately; recognition will annotate
+                    # only this revision, without sending the image twice.
+                    preview_revision = _publish_preview_frame(image_b64, None)
                     #Extract text from image
                     game_model = game_language.LANGUAGES[game_locale][1]
                     ocr_data = game_ocr_data_config()
@@ -2325,7 +2696,7 @@ def monitor(ocr_executor):
                     crop_box = notification_region.crop_box(*img_simple.size, frame_bounds)
                     notification_image = img_simple.crop(crop_box)
                     notification_grey = cv2.cvtColor(np.array(notification_image.convert('RGB')), cv2.COLOR_RGB2GRAY)
-                    text_simple, positioned = recognize_game_frame(notification_grey, game_model, ocr_data)
+                    text_simple, positioned = recognize_game_frame(notification_grey, game_model, ocr_data, reader=ocr_executor)
                     detected_box = None
                     try:
                         combined = text_simple
@@ -2351,7 +2722,7 @@ def monitor(ocr_executor):
                     except Exception:
                         # The optional automatic zone and preview must not interrupt tracking.
                         app.logger.exception('Unable to prepare notification event preview')
-                    _publish_preview_frame(image_b64, detected_box)
+                    _publish_preview_box(preview_revision, detected_box)
                     process_game_text(text_simple, path_video_simple, original_grey)
                 
                 # try:
@@ -2381,6 +2752,7 @@ def monitor(ocr_executor):
                         notify_hidden = bool(ever_game_visible and game_running and not overlay_detector.capture_blocked)
                 if notify_hidden:
                     tracker_notifications.notify('game_hidden')
+                time.sleep(.05)
                 
                 
         else:
@@ -2396,7 +2768,7 @@ def monitor(ocr_executor):
 
 
 user_img_tampo = ""
-def sub_monitor():
+def sub_monitor(frame=None):
                     
                         global user_img_tampo
                         global monitor_user_img
@@ -2415,7 +2787,10 @@ def sub_monitor():
                         height_crop_top = 2
                         height_crop_bottom = 4
                     
-                        screenshot_with_retry(path_user_img_panel)
+                        if frame is not None:
+                            frame.save(path_user_img_panel)
+                        else:
+                            screenshot_with_retry(path_user_img_panel)
                         img_user_panel = Image.open(path_user_img_panel)
                         left = int(width_screen / width_crop_left )
                         top = int(height_screen / height_crop_top)
@@ -2434,7 +2809,10 @@ def sub_monitor():
                                 height_crop_bottom = 2.5
 
                                 
-                                screenshot_with_retry(path_user_img)
+                                if frame is not None:
+                                    frame.save(path_user_img)
+                                else:
+                                    screenshot_with_retry(path_user_img)
                                 img_user = Image.open(path_user_img)
                                 left = int(width_screen / width_crop_left)
                                 top = int(height_screen / height_crop_top)
@@ -2461,7 +2839,10 @@ def sub_monitor():
                             width_crop_right = 2.4
                             height_crop_bottom = 2.1
                             
-                            screenshot_with_retry(path_user_lvl)
+                            if frame is not None:
+                                frame.save(path_user_lvl)
+                            else:
+                                screenshot_with_retry(path_user_lvl)
                             img_lvl = Image.open(path_user_lvl)
                             left = int(width_screen / width_crop_left)
                             top = int(height_screen / height_crop_top)
@@ -2495,8 +2876,14 @@ def capture_profile():
     import secrets
     import win32gui
     from application import init
+    from application import character_profiles
     action = request.form.get('action')
     if action == 'read':
+        try:
+            selected = character_profiles.selected(init.database_user)
+            selected_id = selected['id'] if selected else None
+        except (OSError, sqlite3.Error, character_profiles.CharacterProfileError):
+            return jsonify(request='error', reason='character_selection_changed'), 409
         hwnd = win32gui.FindWindow(None, 'ELDEN RING™')
         if not hwnd or hwnd != win32gui.GetForegroundWindow() or win32gui.IsIconic(hwnd):
             return jsonify(request='waiting')
@@ -2513,7 +2900,7 @@ def capture_profile():
             return jsonify(request='waiting')
         token = secrets.token_urlsafe(32)
         with _profile_candidate_lock:
-            _profile_candidate = (token, time.monotonic(), candidate)
+            _profile_candidate = (token, time.monotonic(), candidate, selected_id)
         return jsonify(request='success', token=token, profile=candidate)
     if action == 'save':
         token = request.form.get('token', '')
@@ -2522,9 +2909,24 @@ def capture_profile():
             if not candidate or not token.isascii() or len(token) > 100 or time.monotonic() - candidate[1] > 300 or not secrets.compare_digest(token, candidate[0]):
                 return jsonify(request='error'), 400
             profile = candidate[2]
-            with sqlite3.connect(init.database_user, timeout=10) as db:
-                db.execute('UPDATE tabel_user SET name=?, base64=?, userLevel=? WHERE id=1',
-                           (encrypt_value(profile['name']), encrypt_value(profile['avatar']), encrypt_value(profile['level'])))
+            selected_id = candidate[3]
+            try:
+                with sqlite3.connect(init.database_user, timeout=10) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    selected = character_profiles._selection(db)
+                    current_id = selected[0] if selected else None
+                    if current_id != selected_id:
+                        raise character_profiles.CharacterProfileError('character_selection_changed')
+                    if selected_id:
+                        character_profiles.save_captured_avatar(db, selected_id, profile)
+                    else:
+                        db.execute('UPDATE tabel_user SET name=?, base64=?, userLevel=? WHERE id=1',
+                                   (encrypt_value(profile['name']), encrypt_value(profile['avatar']), encrypt_value(profile['level'])))
+            except character_profiles.CharacterProfileError as error:
+                _profile_candidate = None
+                return jsonify(request='error', reason=error.code), 409
+            except sqlite3.Error:
+                return jsonify(request='error', reason='profile_unavailable'), 503
             _profile_candidate = None
         return jsonify(request='success', profile=profile)
     return jsonify(request='error'), 400
@@ -2536,6 +2938,15 @@ def monitor_user():
     global monitor_user_img
     global user_img_tampo
     global monitor_user_lvl
+    # Legacy capture reads avatar or level independently and cannot confirm
+    # which game character produced it. Use the reviewed complete capture for
+    # character-specific profiles, while preserving old installations.
+    from application import character_profiles, init
+    try:
+        if character_profiles.selected(init.database_user):
+            return jsonify(request='error', reason='character_profile_capture_required'), 409
+    except (OSError, sqlite3.Error, character_profiles.CharacterProfileError):
+        return jsonify(request='error', reason='character_selection_changed'), 409
     mod_select = request.form.get("mode")
     if mod_select == "img_avatar":
         if monitor_user_img == False and user_img_tampo == "":

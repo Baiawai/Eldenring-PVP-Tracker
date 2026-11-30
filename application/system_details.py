@@ -61,8 +61,10 @@ def snapshot():
             databases = sorted(by_name.values(), key=lambda item: item['name'].casefold())
         except OSError:
             databases = None
+    locations = accessible_data_directories()
     try:
-        free_bytes = shutil.disk_usage(str(directory)).free
+        disk_directory = next((path for path in locations if path.is_dir()), directory)
+        free_bytes = shutil.disk_usage(str(disk_directory)).free
     except OSError:
         free_bytes = None
     log_path, log_exists = error_log.selected_log()
@@ -73,5 +75,5 @@ def snapshot():
                     'disk_free_bytes': free_bytes},
         'environment': {'tracker': APP_VERSION, 'python': platform.python_version(),
                         'tesseract': tesseract_version(), 'os': platform.platform(),
-                        'data_path': '\n'.join(map(str, accessible_data_directories()))},
+                        'data_path': '\n'.join(map(str, locations))},
     }

@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import time
 import types
+import webbrowser
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -13,6 +14,7 @@ from application import runtime_paths
 images = Path(os.environ['APPDATA']) / 'test-runtime-images'
 images.mkdir(parents=True, exist_ok=True)
 runtime_paths.image_dir = lambda: images
+webbrowser.open_new = lambda *args, **kwargs: True
 module = types.ModuleType('__main__')
 module.__file__ = str(ROOT / 'ELDENRING_Tracker.py')
 module.__dict__['__name__'] = 'isolated_arena_transition_test'
@@ -57,6 +59,24 @@ with patch.object(f, 'apply_score', side_effect=record_score), \
      patch.object(f, 'add_capture'), patch.object(f, '_remember_defense_victory'), \
      patch.object(f.cv2, 'imread'), patch.object(f.cv2, 'imwrite'), \
      patch.object(f.steam_history, 'begin_arena'):
+    # A generic word on another screen is not the arena start notification.
+    # Non-English game locales also use the French legacy detection tokens.
+    for locale in messages():
+        for unrelated in ('COMMENCER', 'MENU COMMENCER'):
+            reset(locale, active=False, mode='Arena')
+            f.emit_tracking_event.reset_mock()
+            f.process_game_text(unrelated, str(frame), None, notification_text='')
+            assert not f.fight and not score, (locale, unrelated, score)
+            f.emit_tracking_event.assert_not_called()
+
+    # Retain the established partial OCR fallback for the actual French
+    # catalogued start text and ignore a repeated read during the same fight.
+    reset('frafr', active=False, mode='Arena')
+    f.process_game_text('but du combat', str(frame), None, notification_text='')
+    assert f.fight and score == [('Arena', (0, 0, 0, 1, 0, 0, 1, 0, 0))]
+    f.process_game_text('but du combat', str(frame), None, notification_text='')
+    assert len(score) == 1
+
     for locale, catalog in messages().items():
         start = catalog['arena:88000'].replace('<?matchDuel_TotalTime?>', '180')
         reset(locale)
@@ -113,3 +133,70 @@ with patch.object(f, 'apply_score', side_effect=record_score), \
         f.process_game_text(result, str(frame), None, notification_text=start)
         assert (f.mode_select, f.fight) == ('Defense', False), identifier
         assert score == [('Defense', expected)], (identifier, score)
+
+    # Departure during assembly is a notification, not a completed fight.
+    # Both OCR readings and all catalogued game languages must behave alike.
+    with patch.object(f, '_finish_arena_result') as finish:
+        for locale, catalog in messages().items():
+            for secondary in (False, True):
+                departure = catalog['2760413']
+                text, other = ('', departure) if secondary else (departure, '')
+                reset(locale, active=False, mode='Arena')
+                f.wait_fighter = True
+                f.mod_launch = 1
+                f.stape = 1
+                f.emit_tracking_event.reset_mock()
+                finish.reset_mock()
+                f.process_game_text(text, str(frame), None, notification_text=other)
+                assert f.fighters_exit, ('departure before start ignored', locale, secondary)
+                assert not f.fight and not f.wait_fighter and not f.fighter_find
+                assert (f.mod_launch, f.stape) == (0, 0)
+                assert not score, (locale, secondary, score)
+                finish.assert_not_called()
+                f.emit_tracking_event.assert_called_once_with(f.correspondly_fr[1], unexpected=True)
+                f.process_game_text(text, str(frame), None, notification_text=other)
+                assert f.emit_tracking_event.call_count == 1 and not score
+
+                # Assembly, even when the waiting banner was missed, rearms
+                # the departure notification for the next cancelled duel.
+                f.process_game_text(catalog['2311413'], str(frame), None)
+                assert f.fighter_find and not f.fighters_exit
+                f.emit_tracking_event.reset_mock()
+                f.process_game_text(text, str(frame), None, notification_text=other)
+                assert not f.fighter_find and not score
+                f.emit_tracking_event.assert_called_once_with(f.correspondly_fr[1], unexpected=True)
+                finish.assert_not_called()
+
+                reset(locale, active=True, mode='Arena')
+                f.emit_tracking_event.reset_mock()
+                finish.reset_mock()
+                f.process_game_text(text, str(frame), None, notification_text=other)
+                assert not f.fight and score == [('Arena', (0, 0, 0, 0, 0, 1, 0, 0, 0))]
+                finish.assert_called_once_with('opponent_left')
+                assert '<br> Time:' in f.emit_tracking_event.call_args.args[0]
+                f.process_game_text(text, str(frame), None, notification_text=other)
+                assert len(score) == 1 and f.emit_tracking_event.call_count == 1
+
+        # Normalized catalog recognition must survive line wrapping and case,
+        # without treating an unrelated, incomplete menu fragment as departure.
+        reset('frafr', active=False, mode='Arena')
+        f.emit_tracking_event.reset_mock()
+        f.process_game_text('TOUS LES COMBATTANTS ONT\nQUITTÉ LE COMBAT.\nFIN DU COMBAT.', str(frame), None)
+        assert f.fighters_exit and not score
+        f.emit_tracking_event.assert_called_once_with(f.correspondly_fr[1], unexpected=True)
+        reset('frafr', active=False, mode='Arena')
+        f.mode_detected = False
+        f.emit_tracking_event.reset_mock()
+        f.process_game_text('Tous les combattants ont quitté le combat.', str(frame), None)
+        assert f.fighters_exit and f.mode_detected and not score
+        f.emit_tracking_event.assert_called_once_with(f.correspondly_fr[1], unexpected=True)
+        reset('frafr', active=False, mode='Arena')
+        f.emit_tracking_event.reset_mock()
+        f.process_game_text('Tous les combattants', str(frame), None)
+        f.emit_tracking_event.assert_not_called()
+        assert not score
+
+        for mode in ('Invasion', 'Defense'):
+            reset('frafr', mode=mode)
+            f.process_game_text(messages()['frafr']['2760413'], str(frame), None)
+            assert f.mode_select == mode and f.fight and not score, mode

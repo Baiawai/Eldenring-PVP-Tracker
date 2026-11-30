@@ -1,0 +1,178 @@
+"""Prepare a private Store-only source tree inside an isolated build directory.
+
+Only Python source files are copied; tracker data and generated images are not.
+The caller supplies a new, empty destination under its own build workspace.
+"""
+from pathlib import Path
+
+
+def _replace_once(source, old, new, label):
+    if source.count(old) != 1:
+        raise ValueError('Store source layout changed: ' + label)
+    return source.replace(old, new, 1)
+
+
+def prepare(root, destination):
+    root, destination = Path(root).resolve(), Path(destination).resolve()
+    if destination.exists() and any(destination.iterdir()):
+        raise ValueError('Store source destination must be empty')
+    destination.mkdir(parents=True, exist_ok=True)
+    package = destination / 'application'
+    package.mkdir()
+    (package / '__init__.py').write_text('', encoding='utf-8')
+    omitted = {'local_test.py', 'steam_observation_sync.py', 'steam_observation_export.py',
+               'steam_game_launch.py', 'steam_launch_command.py', 'steam_launch_options.py',
+               'steam_launch_txf.py', 'steam_launch_wrapper.py'}
+    for path in (root / 'application').glob('*.py'):
+        if path.name in omitted:
+            continue
+        text = path.read_text(encoding='utf-8')
+        if path.name == 'functions.py':
+            # The abandoned Steam writer is development-only. Keep its former
+            # route inert for cached clients without pulling it into PyInstaller.
+            start = text.index("@app.route('/steam-game-launch',")
+            end = text.index("@app.route('/tracking-notifications',", start)
+            text = text[:start] + '''@app.route('/steam-game-launch', methods={'GET', 'POST'})
+def steam_game_launch_setting():
+    return jsonify(request='error', reason='unavailable'), 404
+
+
+''' + text[end:]
+        text = text.replace('from application import local_test', 'from application import store_policy as local_test')
+        text = text.replace(', local_test', ', store_policy as local_test')
+        text = text.replace('from application import steam_observation_sync',
+                            'from application import store_observation_policy as steam_observation_sync')
+        if path.name == 'local_security.py':
+            original = """    if local_test.enabled() and host != 'elden-tracker-test.localhost:5000':
+        return False
+    if local_test.enabled():
+        allowed_hosts = ('elden-tracker-test.localhost:5000',)
+    else:
+        allowed_hosts = _ALLOWED_HOSTS
+"""
+            text = _replace_once(text, original, '    allowed_hosts = _ALLOWED_HOSTS\n', 'local request policy')
+        if path.name == 'elden_save_snapshot.py':
+            original = """    if local_test.enabled() and os.environ.get('ELDEN_TRACKER_GAME_SAVE_SOURCE'):
+        root = Path(os.environ['ELDEN_TRACKER_GAME_SAVE_SOURCE'])
+        if not root.is_absolute():
+            raise SnapshotError('source_unavailable')
+        return root
+"""
+            text = _replace_once(text, original, '', 'save source policy')
+        if path.name == 'leaderboard_startup.py':
+            original = """def namespace_for_runtime(project, data_directory, *, frozen, isolated=False):
+    if type(frozen) is not bool or type(isolated) is not bool:
+        raise ValueError('invalid_runtime_context')
+    if frozen:
+        return LeaderboardNamespace.production()
+    origin = local_test.development_origin(Path(project) / 'leaderboard-config.json',
+                                           Path(data_directory), isolated=isolated)
+    if not origin:
+        return LeaderboardNamespace.offline()
+    try:
+        return LeaderboardNamespace.development(origin, isolated=isolated)
+    except ValueError:
+        return LeaderboardNamespace.offline()
+"""
+            replacement = """def namespace_for_runtime(project, data_directory, *, frozen, isolated=False):
+    if type(frozen) is not bool or type(isolated) is not bool:
+        raise ValueError('invalid_runtime_context')
+    return LeaderboardNamespace.production() if frozen else LeaderboardNamespace.offline()
+"""
+            text = _replace_once(text, original, replacement, 'Store startup namespace policy')
+        if path.name == 'online_leaderboard.py':
+            original = """def _development_config_path():
+    return Path(__file__).resolve().parent.parent / 'leaderboard-config.json'
+
+
+def _base_url():
+    # Store packages always use the public service, regardless of a previous
+    # development configuration left in the user's data directory.
+    if FROZEN:
+        # A frozen executable is not necessarily a Store package.
+        return _DEFAULT_BASE_URL if STORE_BUILD else None
+    try:
+        root = data_dir()
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
+    return local_test.development_origin(_development_config_path(), root, isolated=local_test.enabled())
+"""
+            replacement = """def _base_url():
+    # The Store build never reads an origin from local configuration.
+    return _DEFAULT_BASE_URL if FROZEN and STORE_BUILD else None
+"""
+            text = _replace_once(text, original, replacement, 'Store leaderboard origin policy')
+            original = """                if method == 'POST' and path == 'remote:observations' and remote_error == 'steam_observation_conflict':
+                    ids = details.get('event_ids')
+                    if (isinstance(ids, list) and 0 < len(ids) <= 100 and
+                            all(type(ident) is int and 0 < ident <= 9223372036854775807 for ident in ids) and
+                            len(set(ids)) == len(ids)):
+                        from application.steam_observation_export import ObservationConflict
+                        raise ObservationConflict(ids) from error
+"""
+            text = _replace_once(text, original, '', 'development observation conflict handling')
+        (package / path.name).write_text(text, encoding='utf-8', newline='\n')
+    for source, target in (('store_runtime_policy.py', 'store_policy.py'),
+                           ('store_runtime_observations.py', 'store_observation_policy.py')):
+        (package / target).write_bytes((root / 'store' / source).read_bytes())
+
+    entry = (root / 'ELDENRING_Tracker.py').read_text(encoding='utf-8')
+    start = entry.index("_LOCAL_TEST = os.environ.get('ELDEN_TRACKER_LOCAL_TEST')")
+    end = entry.index('# Give visual feedback', start)
+    entry = entry[:start] + '''_LOCAL_TEST = False
+
+if __name__ == '__main__' and '--distribution-smoke-test' not in sys.argv:
+    from application.game_launcher import acquire_tracker_instance, automatic_launch_allowed
+    if _GAME_AUTO_LAUNCH and not automatic_launch_allowed():
+        raise SystemExit(0)
+    if not acquire_tracker_instance(_GAME_AUTO_LAUNCH):
+        raise SystemExit(0)
+
+# Bind the Store identity before imports initialize any leaderboard tables.
+_LEADERBOARD_STARTUP_STATUS = None
+_LEADERBOARD_NAMESPACE = None
+if __name__ == '__main__':
+    from application.leaderboard_namespaces import LeaderboardNamespace, activate
+    _LEADERBOARD_NAMESPACE = LeaderboardNamespace.production()
+    activate(_LEADERBOARD_NAMESPACE)
+
+''' + entry[end:]
+    entry = entry.replace('from application import steam_observation_sync',
+                          'from application import store_observation_policy as steam_observation_sync')
+    entry = _replace_once(entry,
+        "'http://elden-tracker-test.localhost:5000/' if _LOCAL_TEST else 'http://localhost:5000/'",
+        "'http://localhost:5000/'", 'initial interface origin')
+    entry = _replace_once(entry,
+        "'http://elden-tracker-test.localhost:5000/' if _LOCAL_TEST else 'http://elden-tracker.localhost:5000/'",
+        "'http://elden-tracker.localhost:5000/'", 'fallback interface origin')
+    # Exercise routing without embedding a development configuration or server.
+    original = """        # A Store package must ignore legacy development configuration and
+        # never attach credentials to another origin. The fixture is isolated.
+        with tempfile.TemporaryDirectory(prefix='tracker-store-routing-') as directory:
+            (Path(directory) / 'leaderboard-config.json').write_text(
+                json.dumps({'environment': 'development', 'urls': {'development': 'http://127.0.0.1:8000'}}),
+                encoding='utf-8')
+            with patch.object(online_leaderboard, 'data_dir', return_value=Path(directory)):
+                result['production_ignores_local_config'] = online_leaderboard._base_url() == 'https://eldenringpvp.com'
+                with patch.object(online_leaderboard, 'build_opener') as opener:
+                    try:
+                        online_leaderboard._call('GET', 'remote:ranking', root='http://127.0.0.1:8000')
+                    except RuntimeError as error:
+                        result['other_origin_blocked'] = str(error) == 'server_not_allowed' and not opener.called
+                    else:
+                        result['other_origin_blocked'] = False
+"""
+    replacement = """        # Store routing must not consult the data directory or send to another origin.
+        with patch.object(online_leaderboard, 'data_dir', side_effect=AssertionError('Unexpected data access')):
+            result['production_ignores_local_config'] = online_leaderboard._base_url() == 'https://eldenringpvp.com'
+            with patch.object(online_leaderboard, 'build_opener') as opener:
+                try:
+                    online_leaderboard._call('GET', 'remote:ranking', root='https://invalid.example')
+                except RuntimeError as error:
+                    result['other_origin_blocked'] = str(error) == 'server_not_allowed' and not opener.called
+                else:
+                    result['other_origin_blocked'] = False
+"""
+    entry = _replace_once(entry, original, replacement, 'Store routing smoke test')
+    (destination / 'ELDENRING_Tracker.py').write_text(entry, encoding='utf-8', newline='\n')
+    return destination

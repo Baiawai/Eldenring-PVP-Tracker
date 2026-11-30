@@ -10,6 +10,7 @@ from contextlib import closing
 from __main__ import app
 from application.secur import encrypt_value, decrypt_value, decrypt_rows
 from application.runtime_paths import image_dir, initialize_data_dir, database_path
+from application.score import calculate_score
 
 
 
@@ -114,6 +115,10 @@ def create_tables():
             with con:
                 con.execute(sql)
     with closing(sqlite3.connect(database_capture, timeout=10)) as con, con:
+        # Freeze the exact legacy set before any later capture can be written.
+        con.execute('BEGIN IMMEDIATE')
+        from application.capture_ownership import ensure_schema
+        ensure_schema(con)
         # Keep Steam identities separate from character names and preserve the
         # legacy nine-column capture rows used by older tracker versions.
         con.execute('CREATE TABLE IF NOT EXISTS capture_steam_names (id INTEGER PRIMARY KEY, steam_name BLOB NOT NULL)')
@@ -145,6 +150,14 @@ def create_tables():
                         break
                 except Exception:
                     app.logger.exception('Unable to inspect an existing capture for onboarding')
+
+    # An explicitly resolved historic character may already exist at startup.
+    # If not, keep the frozen candidates for a later confirmed selection.
+    try:
+        from application.capture_ownership import migrate_legacy
+        migrate_legacy(database_capture, database_user)
+    except (OSError, sqlite3.Error, ValueError):
+        app.logger.exception('Unable to assign legacy captures to their resolved character')
 
 
 create_tables()
@@ -236,7 +249,12 @@ def load_user():
     cur.execute("SELECT * FROM tabel_user")
     result = cur.fetchall()
     
-    return decrypt_rows(result)
+    rows = decrypt_rows(result)
+    for row in rows:
+        # Recompute old stored scores on read, without rewriting user data.
+        score = calculate_score(int(row[2]), int(row[3]), int(row[4]), int(row[11]), int(row[18]))
+        row[16] = str(score)
+    return rows
 
 
 def get_selected_language():
@@ -260,7 +278,15 @@ def update_language(language_selected):
 
 
 
-def apply_score(victory, defeat, egality, combats, noResult, fight_exit, abandon, connexionError, gameExit):
+def apply_score(victory, defeat, egality, combats, noResult, fight_exit, abandon, connexionError, gameExit, *, namespace=None):
+    if namespace is None:
+        from application.leaderboard_namespaces import active_namespace
+        active = active_namespace()
+        namespace = active if active.origin is not None else None
+    if namespace is not None:
+        from application.leaderboard_namespaces import LeaderboardNamespace
+        if not isinstance(namespace, LeaderboardNamespace):
+            raise ValueError('invalid_leaderboard_namespace')
     con = sqlite3.connect(database_user) 
     cursor = con.cursor()
     cursor.execute("SELECT * FROM tabel_user")
@@ -305,36 +331,53 @@ def apply_score(victory, defeat, egality, combats, noResult, fight_exit, abandon
         new_maxVictory = int(result[13])
         new_maxDefeat = int(result[14])
         
-    victory_points = 3 
-    defeat_points = -2 
-    egality_points = 1 
-    fight_exit_points = 0.5 
-    abandon_points = -4 
-    noResult_points = -1
-    connexionError_points = 0
-    gameExit_points = -1
-    new_score = round((((new_victory * victory_points) + (new_defeat * defeat_points) + (new_egality * egality_points) + (new_fight_exit * fight_exit_points) + (new_abandon * abandon_points) + (new_noResult * noResult_points) + (new_gameExit * gameExit_points)) / 3) / 10, 2)
+    new_score = calculate_score(new_victory, new_defeat, new_egality, new_fight_exit, new_gameExit)
         
     sql = "UPDATE tabel_user SET victory = ?, defeat = ?, egality = ?, ratio = ?, combats = ?, noResult = ?, fight_exit = ?, abandon = ?, maxVictory = ?, maxDefeat = ?, score = ?, connexionError = ? , gameExit = ? WHERE id = ?"
     val = (encrypt_value(new_victory), encrypt_value(new_defeat), encrypt_value(new_egality), encrypt_value(new_ration), encrypt_value(new_combats), encrypt_value(new_noResult), encrypt_value(new_fight_exit), encrypt_value(new_abandon), encrypt_value(new_maxVictory), encrypt_value(new_maxDefeat), encrypt_value(new_score), encrypt_value(new_connexionError), encrypt_value(new_gameExit), 1)
     con = sqlite3.connect(database_user)
     cur = con.cursor()
-    cur.execute(sql, val)
     try:
-        from application.leaderboard_events import record_delta
-        record_delta(con, 'Arena', (victory, defeat, egality, combats, noResult, fight_exit, abandon, connexionError, gameExit), database_setting)
-    except Exception:
-        app.logger.exception('Unable to queue leaderboard event')
-    con.commit()
-    con.close()
+        cur.execute(sql, val)
+        delta = (victory, defeat, egality, combats, noResult, fight_exit, abandon, connexionError, gameExit)
+        from application.character_stats import record_selected_delta
+        network = {} if namespace is None else {'namespace': namespace}
+        selected_character = record_selected_delta(con, 'Arena', delta, **network)
+        try:
+            from application.leaderboard_events import record_delta
+            record_delta(con, 'Arena', delta, database_setting, **network)
+        except Exception:
+            # With character-specific scores, the outbox and both counters
+            # must never diverge. Preserve the legacy behaviour otherwise.
+            if selected_character:
+                raise
+            app.logger.exception('Unable to queue leaderboard event')
+        con.commit()
+    except BaseException:
+        con.rollback()
+        raise
+    finally:
+        con.close()
     
-def _load_captures(selected_mode, include_images):
+_UNRESOLVED_CAPTURE_OWNER = object()
+
+
+def capture_owner_for_scope(scope=None):
+    from application.character_data_scope import view_character
+    return view_character(scope, database_user)
+
+
+def _load_captures(selected_mode, include_images, scope=None, *, owner=_UNRESOLVED_CAPTURE_OWNER):
     """Filter encrypted modes before decrypting the potentially large images."""
-    columns = '*' if include_images else 'id, name, victory, defeat, egality, time, date, mode'
+    from application.capture_ownership import clause
+    if owner is _UNRESOLVED_CAPTURE_OWNER:
+        owner = capture_owner_for_scope(scope)
+    columns = 'c.*' if include_images else 'c.id, c.name, c.victory, c.defeat, c.egality, c.time, c.date, c.mode'
     filter_mode = selected_mode in ('Arena', 'Invasion', 'Defense')
     captures = []
     with closing(sqlite3.connect(database_capture, timeout=10)) as con:
-        for row in con.execute('SELECT ' + columns + ' FROM tabel_captures'):
+        predicate, args = clause(con, 'c', owner)
+        for row in con.execute('SELECT ' + columns + ' FROM tabel_captures c WHERE ' + predicate + ' ORDER BY c.id', args):
             if filter_mode and decrypt_rows([(0, row[7])])[0][1] != selected_mode:
                 continue
             captures.append(decrypt_rows([row])[0])
@@ -343,17 +386,26 @@ def _load_captures(selected_mode, include_images):
 
 @app.route("/allCapturesChart", endpoint="allCapturesChart", methods={"GET"})
 def all_captures_chart():
-    return jsonify({"request": "success", "captures": _load_captures(request.args.get('mode'), False)})
+    owner = capture_owner_for_scope()
+    character_required = request.args.get('character_required') == '1'
+    if character_required and owner is None:
+        return jsonify({"request": "error", "error": "selection_required"}), 409
+    captures = _load_captures(request.args.get('mode'), False, owner=owner)
+    if character_required and capture_owner_for_scope() != owner:
+        return jsonify({"request": "error", "error": "selection_changed"}), 409
+    return jsonify({"request": "success", "captures": captures,
+                    "capture_owner": owner})
 
 
 @app.route("/allCaptures", endpoint="allCaptures", methods={"GET"})
 def all_captures():
-    captures = _load_captures(request.args.get('mode'), True)
+    owner = capture_owner_for_scope(request.args.get('scope'))
+    captures = _load_captures(request.args.get('mode'), True, owner=owner)
     return jsonify({"request": "success", "captures": captures,
-                    "steam_names": capture_steam_names(row[0] for row in captures)})
+                    "steam_names": capture_steam_names((row[0] for row in captures), owner=owner), "capture_owner": owner})
 
 
-def capture_steam_names(capture_ids):
+def capture_steam_names(capture_ids, *, owner=_UNRESOLVED_CAPTURE_OWNER):
     """Return recorded Steam names for these captures, without merging identities."""
     ids = list(dict.fromkeys(int(ident) for ident in capture_ids))
     if not ids:
@@ -362,25 +414,50 @@ def capture_steam_names(capture_ids):
     with closing(sqlite3.connect(database_capture, timeout=10)) as con:
         if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='capture_steam_names'").fetchone():
             return result
+        if owner is not _UNRESOLVED_CAPTURE_OWNER:
+            from application.capture_ownership import clause
+            predicate, owner_args = clause(con, 'c', owner)
+        else:
+            predicate, owner_args = '1=1', ()
         # Stay below SQLite's parameter limit even for a large unfiltered list.
         for offset in range(0, len(ids), 500):
             batch = ids[offset:offset + 500]
             placeholders = ','.join('?' for _ in batch)
-            rows = con.execute('SELECT id,steam_name FROM capture_steam_names WHERE id IN (' + placeholders + ')', batch).fetchall()
+            rows = con.execute('SELECT s.id,s.steam_name FROM capture_steam_names s JOIN tabel_captures c ON c.id=s.id WHERE s.id IN (' + placeholders + ') AND ' + predicate,
+                               (*batch, *owner_args)).fetchall()
             for ident, name in rows:
                 result[ident] = decrypt_value(name).decode('utf-8')
     return result
 
-def get_capture_page(space, captur_send):
+def get_capture_page(space, captur_send, scope=None, *, owner=_UNRESOLVED_CAPTURE_OWNER):
+    from application.capture_ownership import clause
+    if owner is _UNRESOLVED_CAPTURE_OWNER:
+        owner = capture_owner_for_scope(scope)
     with closing(sqlite3.connect(database_capture, timeout=10)) as con:
-        count = con.execute("SELECT COUNT(*) FROM tabel_captures").fetchone()
+        predicate, args = clause(con, 'c', owner)
+        count = con.execute('SELECT COUNT(*) FROM tabel_captures c WHERE ' + predicate, args).fetchone()
         space_ligne = space
         actual_offset = count[0] - (space * captur_send)
         if actual_offset < 0:
             actual_offset = 0
-            space_ligne = count[0] - (space * (captur_send - 1))
-        result = con.execute("SELECT * FROM tabel_captures LIMIT ? OFFSET ?", (space_ligne, actual_offset)).fetchall()
+            space_ligne = max(0, count[0] - (space * (captur_send - 1)))
+        result = con.execute('SELECT c.* FROM tabel_captures c WHERE ' + predicate + ' ORDER BY c.id LIMIT ? OFFSET ?',
+                             (*args, space_ligne, actual_offset)).fetchall()
     return [decrypt_rows(result), space, count]
+
+
+def get_capture_before(space, before, scope=None, *, owner=_UNRESOLVED_CAPTURE_OWNER):
+    """Read an ID-bounded page without offsets shifting after new captures."""
+    from application.capture_ownership import clause
+    if owner is _UNRESOLVED_CAPTURE_OWNER:
+        owner = capture_owner_for_scope(scope)
+    with closing(sqlite3.connect(database_capture, timeout=10)) as con:
+        predicate, args = clause(con, 'c', owner)
+        count = con.execute('SELECT COUNT(*) FROM tabel_captures c WHERE ' + predicate, args).fetchone()
+        rows = con.execute('SELECT c.* FROM tabel_captures c WHERE ' + predicate +
+                           ' AND c.id < ? ORDER BY c.id DESC LIMIT ?', (*args, before, space)).fetchall()
+    rows.reverse()
+    return [decrypt_rows(rows), space, count]
 
  
 def add_capture(name, victory, defeat, egality, time, date, mode, base64, steam_name=''):
@@ -388,8 +465,20 @@ def add_capture(name, victory, defeat, egality, time, date, mode, base64, steam_
     sql = "INSERT INTO tabel_captures (name, victory, defeat, egality, time, date, mode, base64) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
     val = (encrypt_value(name), encrypt_value(victory), encrypt_value(defeat), encrypt_value(egality), encrypt_value(time), encrypt_value(date), encrypt_value(mode), encrypt_value(base64))
     with closing(sqlite3.connect(database_capture, timeout=10)) as con:
+        # Hold the selection snapshot through capture insertion so a result
+        # cannot be attributed to a different character during a switch.
+        con.execute('ATTACH DATABASE ? AS capture_profile', (database_user,))
         with con:
+            con.execute('BEGIN IMMEDIATE')
+            from application.character_data_scope import current_character_on_connection
+            from application.capture_ownership import ensure_schema, migrate_legacy_on_connection
+            owner = current_character_on_connection(con, 'capture_profile')
+            ensure_schema(con)
+            migrate_legacy_on_connection(con, 'capture_profile')
             cursor = con.execute(sql, val)
+            if owner is not None:
+                con.execute('INSERT INTO capture_character_owner(capture_id,character_id) VALUES(?,?)',
+                            (cursor.lastrowid, owner))
             if steam_name:
                 con.execute('INSERT INTO capture_steam_names(id,steam_name) VALUES (?,?)',
                             (cursor.lastrowid, encrypt_value(steam_name)))
@@ -397,7 +486,8 @@ def add_capture(name, victory, defeat, egality, time, date, mode, base64, steam_
             if _is_qualifying_result(victory, defeat, mode):
                 con.execute('INSERT OR IGNORE INTO tracker_onboarding(id, first_capture) VALUES(1, 1)')
     
-    return "ok"
+    from application.capture_ownership import CaptureId
+    return CaptureId(cursor.lastrowid, owner)
 
 
 @app.route('/onboarding-status', methods={'GET'})
@@ -405,12 +495,29 @@ def onboarding_status():
     with closing(sqlite3.connect(database_capture, timeout=10)) as con:
         complete = con.execute('SELECT 1 FROM tracker_onboarding WHERE id=1').fetchone() is not None
         first_event = con.execute('SELECT 1 FROM tracker_first_game_event WHERE id=1').fetchone() is not None
+    try:
+        from application.onboarding_character import completed_combat
+        character_id, character_complete = completed_combat(database_user)
+        if character_id is not None:
+            complete = character_complete
+    except (OSError, sqlite3.Error, ValueError):
+        # A broken or partially staged profile must not inherit another
+        # character's global result, or be mistaken for a new character.
+        complete = None
     return jsonify(first_capture=complete, first_event=first_event)
 
 
 
 @app.route("/addUser", endpoint="addUser", methods={"POST"})
 def update_user_name():
+    # A save-selected character has an identity owned by its own profile.
+    # This legacy endpoint cannot verify which character the caller edited.
+    try:
+        from application.character_profiles import selected
+        if selected(database_user) is not None:
+            return jsonify(request='error', reason='character_profile_capture_required'), 409
+    except (OSError, sqlite3.Error, ValueError):
+        return jsonify(request='error', reason='character_profile_unavailable'), 409
     pseudo_select = request.form.get("pseudo")
     if len(pseudo_select) >= 3 and len(pseudo_select) <= 21 and bool(re.match('^[a-zA-Z0-9]+$', pseudo_select)):
         

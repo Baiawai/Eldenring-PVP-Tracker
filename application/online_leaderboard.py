@@ -22,11 +22,13 @@ from ctypes import wintypes
 from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlparse, urlencode
-from urllib.request import Request, build_opener, HTTPRedirectHandler
+from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 from urllib.error import HTTPError, URLError
 from flask import jsonify, request
 from __main__ import app
-from application import init, mode_stats, leaderboard_baseline, network_retry, game_language
+from application import init, mode_stats, leaderboard_baseline, network_retry, game_language, usage_metrics
+from application import local_test, service_contract
+from application.leaderboard_namespaces import LeaderboardNamespace, active_namespace
 from application.runtime_paths import FROZEN, STORE_BUILD, data_dir
 from application.secur import decrypt_value
 import win32crypt
@@ -35,6 +37,7 @@ from PIL import Image, UnidentifiedImageError
 
 _LOCK = threading.RLock()
 _START_LOCK = threading.Lock()
+_CHARACTER_SELECTION_LOCK = threading.Lock()
 _SCHEMA_LOCK = threading.Lock()
 _RUNNING = False
 _SCHEDULED_RETRY = None
@@ -48,7 +51,8 @@ _PERIODIC_INTERVAL_SECONDS = 600
 _PERIODIC_WAKE = threading.Event()
 _PERIODIC_START_LOCK = threading.Lock()
 _PERIODIC_STARTED = False
-_STATUS = {'state': 'idle'}
+_STATUS = {'state': 'idle', 'enriched_sync_state': 'pending', 'enriched_confirmed': set()}
+_SYNC_ACTIVITY = threading.local()
 _DEFAULT_BASE_URL = 'https://eldenringpvp.com'
 _LANGUAGE_SYNC_REQUIRED = False
 _RECOVERY_GRANT = None
@@ -59,6 +63,139 @@ _LANGUAGES = frozenset(('fra', 'eng', 'deu', 'ita', 'spaes', 'spaar', 'por', 'po
 _FIELDS = dict(victory=2, defeat=3, egality=4, combats=9, noResult=10,
                fight_exit=11, abandon=12, maxVictory=13, maxDefeat=14,
                ratioTime=15, connexionError=17, gameExit=18, ratio=7)
+
+
+class LeaderboardIdentityStore:
+    """Explicit, transaction-bound identity storage for a single origin.
+
+    This API is inert until a caller supplies a connection and a validated
+    namespace. Existing routes still use the historical store; changing the
+    active destination also requires origin-scoped queues and recovery.
+    Callers own the transaction and must bind a credential only with the
+    origin from which its registration response was actually received.
+    """
+
+    _DEFINITIONS = (
+        ('enabled', 'INTEGER NOT NULL DEFAULT 0'), ('uuid', 'TEXT'), ('token', 'BLOB'),
+        ('delete_pending', 'INTEGER NOT NULL DEFAULT 0'), ('server_url', 'TEXT'),
+        ('language_permission', 'INTEGER NOT NULL DEFAULT 0'), ('steam_permission', 'INTEGER NOT NULL DEFAULT 0'),
+        ('steam_remove_pending', 'INTEGER NOT NULL DEFAULT 0'), ('language_remove_pending', 'INTEGER NOT NULL DEFAULT 0'),
+        ('steam_login_cancel_pending', 'INTEGER NOT NULL DEFAULT 0'), ('rotation_token', 'BLOB'),
+        ('recovery_payload', 'BLOB'), ('previous_token', 'BLOB'), ('event_permission', 'INTEGER NOT NULL DEFAULT 0'),
+        ('server_transition_nonce', 'TEXT'), ('server_consent_url', 'TEXT'),
+        ('legacy_unbound_guard', 'INTEGER NOT NULL DEFAULT 0'),
+    )
+    _COLUMNS = tuple(item[0] for item in _DEFINITIONS)
+
+    def __init__(self, db, namespace):
+        from application.leaderboard_namespaces import LeaderboardNamespace
+        if not isinstance(db, sqlite3.Connection) or not isinstance(namespace, LeaderboardNamespace):
+            raise ValueError('invalid_leaderboard_store')
+        self.db = db
+        self.namespace = namespace
+        self.table = namespace.quoted('online_leaderboard')
+        self.origin = namespace.origin if namespace.origin is not None else _DEFAULT_BASE_URL
+
+    def _transaction(self):
+        if not self.db.in_transaction:
+            raise ValueError('write_transaction_required')
+
+    def _origin(self, origin):
+        if not self.namespace.network_allowed or not isinstance(origin, str) or origin != self.origin:
+            raise ValueError('server_changed')
+
+    def initialize(self):
+        """Create/upgrade only this namespace inside the caller's transaction."""
+        self._transaction()
+        self.db.execute('CREATE TABLE IF NOT EXISTS ' + self.table +
+                        ' (id INTEGER PRIMARY KEY CHECK(id=1), ' +
+                        ', '.join(name + ' ' + definition for name, definition in self._DEFINITIONS) + ')')
+        columns = {row[1] for row in self.db.execute('PRAGMA table_info(' + self.table + ')')}
+        for name, definition in self._DEFINITIONS:
+            if name not in columns:
+                self.db.execute('ALTER TABLE ' + self.table + ' ADD COLUMN ' + name + ' ' + definition)
+        self.db.execute('INSERT OR IGNORE INTO ' + self.table + '(id) VALUES(1)')
+
+    def load(self):
+        """Read this origin's state without creating or changing a table."""
+        try:
+            row = self.db.execute('SELECT ' + ','.join(self._COLUMNS) + ' FROM ' + self.table + ' WHERE id=1').fetchone()
+        except sqlite3.Error as exc:
+            raise ValueError('identity_unavailable') from exc
+        if row is None:
+            raise ValueError('identity_unavailable')
+        return dict(zip(self._COLUMNS, row))
+
+    def grant_participation(self, origin, *, consent, event_consent, language_consent, transition_nonce=None):
+        """Record a fresh, explicit agreement solely for this origin."""
+        self._transaction()
+        self._origin(origin)
+        if consent is not True or type(event_consent) is not bool or type(language_consent) is not bool:
+            raise ValueError('invalid_consent')
+        state = self.load()
+        if any(state[name] for name in ('delete_pending', 'steam_login_cancel_pending')):
+            raise ValueError('pending_operations')
+        nonce = state['server_transition_nonce']
+        if nonce and (not isinstance(transition_nonce, str) or not transition_nonce.isascii() or
+                      not secrets.compare_digest(nonce, transition_nonce)):
+            raise ValueError('fresh_consent_required')
+        if state['server_url'] and state['server_url'] != origin:
+            raise ValueError('server_changed')
+        if (state['uuid'] or state['token']) and (
+                state['event_permission'] != int(event_consent) or
+                state['language_permission'] != int(language_consent)):
+            # Changes to an existing publication may require a server-side
+            # withdrawal; this initial-grant helper must not silently skip it.
+            raise ValueError('consent_change_requires_action')
+        self.db.execute('UPDATE ' + self.table + ' SET enabled=1,event_permission=?,language_permission=?,'
+                        'server_consent_url=?,server_transition_nonce=NULL,legacy_unbound_guard=0 WHERE id=1',
+                        (int(event_consent), int(language_consent), origin))
+
+    def bind_registration(self, origin, *, registration_origin, installation_id, encrypted_token):
+        """Persist a registration received from this origin without replacing one."""
+        self._transaction()
+        self._origin(origin)
+        self._origin(registration_origin)
+        try:
+            parsed = uuid.UUID(installation_id)
+            if parsed.version != 4 or str(parsed) != installation_id:
+                raise ValueError
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise ValueError('invalid_installation') from exc
+        if not isinstance(encrypted_token, bytes) or not encrypted_token:
+            raise ValueError('invalid_credential')
+        state = self.load()
+        if not state['enabled'] or state['delete_pending'] or state['server_consent_url'] != origin:
+            raise ValueError('fresh_consent_required')
+        if any(state[name] for name in ('rotation_token', 'recovery_payload', 'previous_token',
+                                         'steam_login_cancel_pending', 'steam_remove_pending', 'language_remove_pending')):
+            raise ValueError('pending_operations')
+        old = (state['uuid'], state['token'], state['server_url'])
+        if any(old) and old != (installation_id, encrypted_token, origin):
+            raise ValueError('identity_conflict')
+        self.db.execute('UPDATE ' + self.table + ' SET uuid=?,token=?,server_url=? WHERE id=1',
+                        (installation_id, encrypted_token, origin))
+
+    def encrypted_token_for(self, origin, *, withdrawal=False):
+        """Return a credential only for its exact namespace and operation."""
+        self._origin(origin)
+        if type(withdrawal) is not bool:
+            raise ValueError('invalid_request')
+        state = self.load()
+        if (state['server_url'] != origin or not state['uuid'] or not state['token'] or
+                (not withdrawal and (not state['enabled'] or state['delete_pending'])) or
+                (withdrawal and not state['delete_pending'])):
+            raise ValueError('identity_unavailable')
+        return state['token']
+
+    def request_withdrawal(self, origin):
+        """Keep credentials and queued state until the server acknowledges."""
+        self._transaction()
+        self._origin(origin)
+        state = self.load()
+        if state['server_url'] and state['server_url'] != origin:
+            raise ValueError('server_changed')
+        self.db.execute('UPDATE ' + self.table + ' SET enabled=0,delete_pending=1 WHERE id=1')
 
 
 class _BrowserLoginError(Exception):
@@ -129,18 +266,34 @@ def _steam_failure(stage, error):
     return jsonify(error='unavailable', stage=stage, reason=category, http_status=http_status, log_saved=saved, diagnostic=message), 503
 
 
-def _database():
-    return init.database_setting
+def _scope(namespace=None):
+    value = active_namespace() if namespace is None else namespace
+    if type(value) is not LeaderboardNamespace:
+        raise ValueError('invalid_leaderboard_namespace')
+    return value
 
 
-def _db():
+def _table(logical_name, *, namespace=None):
+    return _scope(namespace).quoted(logical_name)
+
+
+def _database(*, namespace=None):
+    return init.database_user if _scope(namespace).origin is not None else init.database_setting
+
+
+def _db(*, namespace=None):
     # URI support is needed for attaching the existing user DB in mode=rw;
     # normal absolute paths continue to work unchanged.
-    db = sqlite3.connect(_database(), timeout=10, uri=True)
+    namespace = _scope(namespace)
+    table = namespace.quoted('online_leaderboard')
+    path = ':memory:' if not namespace.network_allowed else _database(namespace=namespace)
+    if namespace.origin is not None and namespace.network_allowed:
+        path = Path(path).resolve().as_uri() + '?mode=rw'
+    db = sqlite3.connect(path, timeout=10, uri=True)
     try:
         with _SCHEMA_LOCK:
-            db.execute('CREATE TABLE IF NOT EXISTS online_leaderboard (id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0, uuid TEXT, token BLOB)')
-            columns = {row[1] for row in db.execute('PRAGMA table_info(online_leaderboard)')}
+            db.execute('CREATE TABLE IF NOT EXISTS ' + table + ' (id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0, uuid TEXT, token BLOB)')
+            columns = {row[1] for row in db.execute('PRAGMA table_info(' + table + ')')}
             for name, definition in (
                 ('delete_pending', 'INTEGER NOT NULL DEFAULT 0'), ('server_url', 'TEXT'),
                 ('language_permission', 'INTEGER NOT NULL DEFAULT 0'), ('steam_permission', 'INTEGER NOT NULL DEFAULT 0'),
@@ -155,16 +308,21 @@ def _db():
                 ('legacy_unbound_guard', 'INTEGER NOT NULL DEFAULT 0'),
             ):
                 if name not in columns:
-                    db.execute('ALTER TABLE online_leaderboard ADD COLUMN ' + name + ' ' + definition)
-            db.execute('INSERT OR IGNORE INTO online_leaderboard(id) VALUES (1)')
+                    db.execute('ALTER TABLE ' + table + ' ADD COLUMN ' + name + ' ' + definition)
+            # A no-op INSERT still acquires a SQLite write lock. In a local
+            # namespace this database also holds character snapshots, so a
+            # consent check made during a read transaction can otherwise wait
+            # on its own reader until the 10-second busy timeout expires.
+            if db.execute('SELECT 1 FROM ' + table + ' WHERE id=1').fetchone() is None:
+                db.execute('INSERT OR IGNORE INTO ' + table + '(id) VALUES (1)')
             if FROZEN:
                 # An older Store build could have accepted participation while
                 # configured to localhost without completing registration. Do
                 # not let an already-open browser tab reuse that old approval
                 # for the public service after this build starts.
-                row = db.execute('SELECT enabled,uuid,token,server_url,server_consent_url,server_transition_nonce,legacy_unbound_guard FROM online_leaderboard WHERE id=1').fetchone()
+                row = db.execute('SELECT enabled,uuid,token,server_url,server_consent_url,server_transition_nonce,legacy_unbound_guard FROM ' + table + ' WHERE id=1').fetchone()
                 if row and row[0] and not any(row[1:4]) and row[4] != _DEFAULT_BASE_URL and (not row[5] or not row[6]):
-                    db.execute('''UPDATE online_leaderboard SET server_transition_nonce=COALESCE(NULLIF(server_transition_nonce,''),?), legacy_unbound_guard=1
+                    db.execute('UPDATE ' + table + ''' SET server_transition_nonce=COALESCE(NULLIF(server_transition_nonce,''),?), legacy_unbound_guard=1
                         WHERE id=1 AND enabled=1 AND (uuid IS NULL OR uuid='')
                         AND (token IS NULL OR length(token)=0) AND (server_url IS NULL OR server_url='')
                         AND (server_transition_nonce IS NULL OR server_transition_nonce='' OR legacy_unbound_guard=0)
@@ -177,36 +335,59 @@ def _db():
     return db
 
 
-def _settings():
-    with closing(_db()) as db:
-        enabled, ident, token, pending, server = db.execute('SELECT enabled,uuid,token,delete_pending,server_url FROM online_leaderboard WHERE id=1').fetchone()
+def settings_on_connection(db, *, namespace=None):
+    """Read an already initialized scoped identity without creating or writing."""
+    if not isinstance(db, sqlite3.Connection):
+        raise ValueError('invalid_leaderboard_connection')
+    namespace = _scope(namespace)
+    if not namespace.network_allowed:
+        return False, None, None, False, None
+    row = db.execute('SELECT enabled,uuid,token,delete_pending,server_url FROM ' +
+                     namespace.quoted('online_leaderboard') + ' WHERE id=1').fetchone()
+    if not row:
+        raise ValueError('identity_unavailable')
+    enabled, ident, token, pending, server = row
     return bool(enabled), ident, token, bool(pending), server
+
+
+def _settings(*, namespace=None, connection=None):
+    namespace = _scope(namespace)
+    if connection is not None:
+        if namespace.origin is None:
+            raise ValueError('invalid_leaderboard_connection')
+        return settings_on_connection(connection, namespace=namespace)
+    with closing(_db(namespace=namespace)) as db:
+        return settings_on_connection(db, namespace=namespace)
 
 
 def _language_permission():
     with closing(_db()) as db:
-        return db.execute('SELECT language_permission FROM online_leaderboard WHERE id=1').fetchone()[0]
+        return db.execute('SELECT language_permission FROM ' + _table('online_leaderboard') + ' WHERE id=1').fetchone()[0]
 
 
-def _event_permission():
-    with closing(_db()) as db:
-        return bool(db.execute('SELECT event_permission FROM online_leaderboard WHERE id=1').fetchone()[0])
+def _event_permission(*, namespace=None):
+    namespace = _scope(namespace)
+    if not namespace.network_allowed:
+        return False
+    connection = _db() if namespace.origin is None else _db(namespace=namespace)
+    with closing(connection) as db:
+        return bool(db.execute('SELECT event_permission FROM ' + namespace.quoted('online_leaderboard') + ' WHERE id=1').fetchone()[0])
 
 
 def _steam_settings():
     with closing(_db()) as db:
-        permission, pending = db.execute('SELECT steam_permission,steam_remove_pending FROM online_leaderboard WHERE id=1').fetchone()
+        permission, pending = db.execute('SELECT steam_permission,steam_remove_pending FROM ' + _table('online_leaderboard') + ' WHERE id=1').fetchone()
         return bool(permission), bool(pending)
 
 
 def _language_remove_pending():
     with closing(_db()) as db:
-        return bool(db.execute('SELECT language_remove_pending FROM online_leaderboard WHERE id=1').fetchone()[0])
+        return bool(db.execute('SELECT language_remove_pending FROM ' + _table('online_leaderboard') + ' WHERE id=1').fetchone()[0])
 
 
 def _login_cancel_pending():
     with closing(_db()) as db:
-        return bool(db.execute('SELECT steam_login_cancel_pending FROM online_leaderboard WHERE id=1').fetchone()[0])
+        return bool(db.execute('SELECT steam_login_cancel_pending FROM ' + _table('online_leaderboard') + ' WHERE id=1').fetchone()[0])
 
 
 def _active_steam_id():
@@ -237,27 +418,21 @@ def _active_steam_id():
         return None
 
 
+def _development_config_path():
+    return Path(__file__).resolve().parent.parent / 'leaderboard-config.json'
+
+
 def _base_url():
     # Store packages always use the public service, regardless of a previous
     # development configuration left in the user's data directory.
     if FROZEN:
-        return _DEFAULT_BASE_URL
-    # The source version can use an explicit local or production environment.
-    path = data_dir() / 'leaderboard-config.json'
-    if not path.is_file():
-        return _DEFAULT_BASE_URL
+        # A frozen executable is not necessarily a Store package.
+        return _DEFAULT_BASE_URL if STORE_BUILD else None
     try:
-        config = json.loads(path.read_text(encoding='utf-8'))
-        environment = config.get('environment', 'production')
-        url = config.get('urls', {}).get(environment, '').rstrip('/')
-        parsed = urlparse(url)
-        if parsed.username or parsed.password or parsed.query or parsed.fragment:
-            return None
-        if parsed.scheme != 'https' and not (parsed.scheme == 'http' and parsed.hostname in ('localhost', '127.0.0.1', '::1')):
-            return None
-        return url if parsed.hostname else None
-    except (OSError, ValueError, AttributeError, TypeError):
+        root = data_dir()
+    except (OSError, KeyError, TypeError, ValueError):
         return None
+    return local_test.development_origin(_development_config_path(), root, isolated=local_test.enabled())
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -266,13 +441,21 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def _call(method, path, data=None, token=None, root=None, extra_headers=None):
-    root = root or _base_url()
+    configured = _base_url()
+    if not configured:
+        raise RuntimeError('not_configured')
+    root = root or configured
     if not root:
         raise RuntimeError('not_configured')
-    # Pending withdrawals and token rotations pass their old origin explicitly.
-    # Enforce the Store destination here too, before opening a connection or
-    # attaching credentials, and let callers retain any pending operation.
-    if FROZEN and root != _DEFAULT_BASE_URL:
+    namespace = active_namespace()
+    if not namespace.network_allowed:
+        raise RuntimeError('not_configured')
+    if namespace.origin is not None and (root != namespace.origin or configured != namespace.origin):
+        raise RuntimeError('server_changed')
+    # Check the destination independently of configuration resolution: old
+    # withdrawals/rotations supply an explicit origin and retain their queue.
+    if (FROZEN and (not STORE_BUILD or root != _DEFAULT_BASE_URL or configured != _DEFAULT_BASE_URL)) or \
+            (not FROZEN and (not local_test.is_loopback_origin(configured) or root != configured)):
         raise RuntimeError('server_not_allowed')
     headers = {'Accept': 'application/json'}
     if token:
@@ -283,14 +466,44 @@ def _call(method, path, data=None, token=None, root=None, extra_headers=None):
     if payload:
         headers['Content-Type'] = 'application/json'
     try:
+        if hasattr(_SYNC_ACTIVITY, 'attempted'):
+            _SYNC_ACTIVITY.attempted = True
         def perform():
-            with build_opener(_NoRedirect()).open(Request(root + path, data=payload, headers=headers, method=method), timeout=8) as response:
+            # The file may have changed while a retry was waiting. Never send
+            # an old-origin token after development has switched to localhost.
+            current = _base_url()
+            if namespace.origin is not None and current != namespace.origin:
+                raise RuntimeError('server_changed')
+            if (FROZEN and (not STORE_BUILD or current != _DEFAULT_BASE_URL or root != current)) or \
+                    (not FROZEN and (not local_test.is_loopback_origin(current) or root != current)):
+                raise RuntimeError('server_not_allowed')
+            handlers = [_NoRedirect()]
+            if not FROZEN:
+                # A system proxy must not receive local test credentials.
+                handlers.append(ProxyHandler({}))
+            with build_opener(*handlers).open(Request(root + service_contract.resolve(path), data=payload, headers=headers, method=method), timeout=8) as response:
                 body = response.read(2_000_001)
                 if len(body) > 2_000_000:
                     raise ValueError('Response too large')
                 return json.loads(body) if body else None
         return network_retry.execute(perform, safe=network_retry.replay_safe(method, path))
     except HTTPError as error:
+        if error.code == 409:
+            try:
+                details = json.loads(error.read(4096))
+                remote_error = details.get('error')
+                if method == 'POST' and path == 'remote:observations' and remote_error == 'steam_observation_conflict':
+                    ids = details.get('event_ids')
+                    if (isinstance(ids, list) and 0 < len(ids) <= 100 and
+                            all(type(ident) is int and 0 < ident <= 9223372036854775807 for ident in ids) and
+                            len(set(ids)) == len(ids)):
+                        from application.steam_observation_export import ObservationConflict
+                        raise ObservationConflict(ids) from error
+                if remote_error in ('legacy_remote_name_missing', 'legacy_remote_name_mismatch', 'steam_account_history_conflict'):
+                    raise ValueError(remote_error) from error
+            except (ValueError, AttributeError) as details_error:
+                if str(details_error) in ('legacy_remote_name_missing', 'legacy_remote_name_mismatch', 'steam_account_history_conflict'):
+                    raise
         if error.code == 422:
             try:
                 if json.loads(error.read(4096)).get('error') == 'invalid_statistics':
@@ -301,35 +514,48 @@ def _call(method, path, data=None, token=None, root=None, extra_headers=None):
         raise
 
 
+def _activity_character_allowed():
+    """The v1 heartbeat updates the historical profile, not a new character."""
+    from application import character_consent, leaderboard_characters
+    try:
+        uri = Path(init.database_user).resolve().as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+            db.execute('BEGIN')
+            namespace = active_namespace()
+            state = leaderboard_characters.state(db) if namespace.origin is None else leaderboard_characters.state(db, namespace=namespace)
+            if not state:
+                return False
+            selected = db.execute('SELECT selected_id FROM tracker_character_selection WHERE id=1').fetchone()
+            if not selected or not selected[0]:
+                return False
+            if namespace.origin is None:
+                return bool(character_consent.allowed(db, selected[0]) and
+                            character_consent.allowed(db, state['legacy_character_id']))
+            return bool(character_consent.allowed(db, selected[0], namespace=namespace) and
+                        character_consent.allowed(db, state['legacy_character_id'], namespace=namespace))
+    except (OSError, sqlite3.Error, TypeError, ValueError):
+        return False
+
+
 def send_tracker_activity():
     """Publish activity only for an enabled, already linked leaderboard account."""
     with _LOCK:
+        from application import character_recovery
+        if character_recovery.startup_error():
+            return False
         enabled, ident, encrypted, pending, server = _settings()
         root = _base_url()
         if (not enabled or pending or not ident or not encrypted or not root or server != root
-                or _login_cancel_pending()):
+                or _login_cancel_pending() or not _activity_character_allowed()):
             return False
         token = _stored_token(root)
-        _call('POST', '/api/v1/profile/activity', token=token, root=root)
+        _call('POST', 'remote:activity', token=token, root=root)
         return True
 
 
-def _profile():
-    profile = init.load_user()[0]
-    name = str(profile[1]).strip()
-    if not name or len(name) > 80:
-        raise ValueError('profile_required')
-    if not STORE_BUILD and not name.endswith(' (dev)'):
-        # Preserve the local character profile; only the published name is
-        # marked. Reserve space for the suffix within the API's 80-char limit.
-        name = name[:74].rstrip() + ' (dev)'
-    try:
-        level = int(profile[19])
-        if not 1 <= level <= 713:
-            level = None
-    except (ValueError, TypeError):
-        level = None
-    avatar = str(profile[6] or '')
+def _avatar_for_upload(value):
+    """Apply the same size and image checks to v1 and character avatars."""
+    avatar = str(value or '')
     try:
         if avatar and not avatar.startswith('data:'):
             avatar = 'data:image/jpeg;base64,' + avatar
@@ -347,19 +573,46 @@ def _profile():
                 avatar = 'data:image/jpeg;base64,' + base64.b64encode(output.getvalue()).decode('ascii') if output.tell() <= 200_000 else None
     except (ValueError, TypeError, OSError, UnidentifiedImageError, Image.DecompressionBombError):
         avatar = None
+    return avatar
+
+
+def _character_avatar_for_upload(path, character_id):
+    from application import character_profiles
+    with closing(sqlite3.connect(path, timeout=10)) as db:
+        db.execute('BEGIN')
+        return _avatar_for_upload(character_profiles.avatar_for(db, character_id))
+
+
+def _profile():
+    profile = init.load_user()[0]
+    name = str(profile[1]).strip()
+    if not name or len(name) > 80:
+        raise ValueError('profile_required')
+    if not STORE_BUILD and not name.endswith(' (dev)'):
+        # Preserve the local character profile; only the published name is
+        # marked. Reserve space for the suffix within the API's 80-char limit.
+        name = name[:74].rstrip() + ' (dev)'
+    try:
+        level = int(profile[19])
+        if not 1 <= level <= 713:
+            level = None
+    except (ValueError, TypeError):
+        level = None
+    avatar = _avatar_for_upload(profile[6])
     locale = game_language.selected(str(profile[5] or '').strip())
     language = next((code for code, value in game_language.UI_TO_GAME.items() if value == locale), None)
     return {'name': name, 'level': level, 'avatar': avatar, 'language': language if language in _LANGUAGES else None, 'event_protocol': 1}
 
 
-def _event_transition_blocker(db, schema='main'):
+def _event_transition_blocker(db, schema='main', *, namespace=None):
     """Identify unresolved old combat data without reading its contents."""
     if schema not in ('main', 'tracker_user'):
         raise ValueError('invalid schema')
+    namespace = _scope(namespace)
     tables = {row[0] for row in db.execute("SELECT name FROM " + schema + ".sqlite_master WHERE type='table'")}
-    if 'leaderboard_event_outbox' in tables and db.execute('SELECT 1 FROM ' + schema + '.leaderboard_event_outbox LIMIT 1').fetchone():
+    if namespace.table('leaderboard_event_outbox') in tables and db.execute('SELECT 1 FROM ' + schema + '.' + namespace.quoted('leaderboard_event_outbox') + ' LIMIT 1').fetchone():
         return 'pending_events'
-    if 'leaderboard_event_state' in tables and db.execute('SELECT 1 FROM ' + schema + '.leaderboard_event_state WHERE active_match IS NOT NULL OR last_no_result IS NOT NULL LIMIT 1').fetchone():
+    if namespace.table('leaderboard_event_state') in tables and db.execute('SELECT 1 FROM ' + schema + '.' + namespace.quoted('leaderboard_event_state') + ' WHERE active_match IS NOT NULL OR last_no_result IS NOT NULL LIMIT 1').fetchone():
         return 'active_match'
     return None
 
@@ -379,6 +632,11 @@ def _unbound_events_pending():
 def _credentials(root):
     """Create or load the credential while holding _LOCK."""
     enabled, ident, encrypted, pending, server = _settings()
+    namespace = active_namespace()
+    if not namespace.network_allowed:
+        raise RuntimeError('not_configured')
+    if namespace.origin is not None and root != namespace.origin:
+        raise RuntimeError('server_changed')
     if not enabled or pending:
         raise RuntimeError('disabled')
     if encrypted:
@@ -386,70 +644,88 @@ def _credentials(root):
             raise RuntimeError('server_changed')
         return _stored_token(root)
     # A Store build must not silently overwrite an incomplete old identity.
-    if FROZEN and (ident or server):
+    if (FROZEN or namespace.origin is not None) and (ident or server):
         raise RuntimeError('server_changed')
-    if FROZEN:
+    if FROZEN or namespace.origin is not None:
         with closing(_db()) as db:
-            consent_url, legacy_guard = db.execute('SELECT server_consent_url,legacy_unbound_guard FROM online_leaderboard WHERE id=1').fetchone()
+            consent_url, legacy_guard = db.execute('SELECT server_consent_url,legacy_unbound_guard FROM ' + _table('online_leaderboard') + ' WHERE id=1').fetchone()
         if legacy_guard:
             raise RuntimeError(_unbound_events_pending() or 'fresh_consent_required')
         if consent_url != root:
             raise RuntimeError('fresh_consent_required')
     ident = str(uuid.uuid4())
-    result = _call('POST', '/api/v1/installations', {'uuid': ident, 'consent_version': '1'}, root=root)
+    result = _call('POST', 'remote:register', {'uuid': ident, 'consent_version': '1'}, root=root)
     if not isinstance(result, dict) or result.get('uuid') != ident or not isinstance(result.get('token'), str):
         raise ValueError('Invalid registration')
     token = result['token']
     encrypted = win32crypt.CryptProtectData(token.encode('utf-8'), 'Elden Ring PvP Tracker', None, None, None, 0)
     with closing(_db()) as db, db:
-        db.execute('UPDATE online_leaderboard SET uuid=?,token=?,server_url=? WHERE id=1', (ident, encrypted, root))
+        db.execute('UPDATE ' + _table('online_leaderboard') + ' SET uuid=?,token=?,server_url=? WHERE id=1', (ident, encrypted, root))
     return token
 
 
-def _stored_token(root):
-    with closing(_db()) as db:
-        current_token, pending_rotation, pending_recovery, server = db.execute('SELECT token,rotation_token,recovery_payload,server_url FROM online_leaderboard WHERE id=1').fetchone()
+def _stored_token(root, *, namespace=None):
+    namespace = _scope(namespace)
+    if not namespace.network_allowed:
+        raise RuntimeError('not_configured')
+    if namespace.origin is not None and root != namespace.origin:
+        raise RuntimeError('server_changed')
+    connection = _db() if namespace.origin is None else _db(namespace=namespace)
+    with closing(connection) as db:
+        current_token, pending_rotation, pending_recovery, server = db.execute('SELECT token,rotation_token,recovery_payload,server_url FROM ' + namespace.quoted('online_leaderboard') + ' WHERE id=1').fetchone()
     if server != root or not current_token:
         raise RuntimeError('server_changed')
     token = win32crypt.CryptUnprotectData(current_token, None, None, None, 0)[1].decode('utf-8')
     if pending_rotation:
-        token = _complete_token_rotation(root, token, pending_rotation)
-    return _complete_recovery(root, token, pending_recovery) if pending_recovery else token
+        token = (_complete_token_rotation(root, token, pending_rotation) if namespace.origin is None else
+                 _complete_token_rotation(root, token, pending_rotation, namespace=namespace))
+    if pending_recovery:
+        return (_complete_recovery(root, token, pending_recovery) if namespace.origin is None else
+                _complete_recovery(root, token, pending_recovery, namespace=namespace))
+    return token
 
 
-def _complete_token_rotation(root, old_token, encrypted_new):
+def _complete_token_rotation(root, old_token, encrypted_new, *, namespace=None):
+    namespace = _scope(namespace)
+    if namespace.origin is not None and root != namespace.origin:
+        raise RuntimeError('server_changed')
     new_token = win32crypt.CryptUnprotectData(encrypted_new, None, None, None, 0)[1].decode('utf-8')
     try:
-        result = _call('POST', '/api/v1/installations/rotate-token', {'new_token':new_token}, old_token, root=root)
+        result = _call('POST', 'remote:rotate_token', {'new_token':new_token}, old_token, root=root)
     except HTTPError as error:
         if error.code != 401:
             raise
         # The server may have committed the rotation before its response was lost.
-        result = _call('POST', '/api/v1/installations/rotate-token', {'new_token':new_token}, new_token, root=root)
+        result = _call('POST', 'remote:rotate_token', {'new_token':new_token}, new_token, root=root)
     if not isinstance(result, dict) or result.get('ok') is not True:
         raise ValueError('invalid_rotation_response')
-    with closing(_db()) as db, db:
-        db.execute('UPDATE online_leaderboard SET token=?,rotation_token=NULL WHERE id=1 AND rotation_token=?', (encrypted_new, encrypted_new))
+    connection = _db() if namespace.origin is None else _db(namespace=namespace)
+    with closing(connection) as db, db:
+        db.execute('UPDATE ' + namespace.quoted('online_leaderboard') + ' SET token=?,rotation_token=NULL WHERE id=1 AND rotation_token=?', (encrypted_new, encrypted_new))
     return new_token
 
 
 def _rotate_token(root, token):
     encrypted_new = win32crypt.CryptProtectData(secrets.token_hex(32).encode('ascii'), 'Elden Ring PvP Tracker', None, None, None, 0)
     with closing(_db()) as db, db:
-        db.execute('UPDATE online_leaderboard SET rotation_token=? WHERE id=1', (encrypted_new,))
+        db.execute('UPDATE ' + _table('online_leaderboard') + ' SET rotation_token=? WHERE id=1', (encrypted_new,))
     return _complete_token_rotation(root, token, encrypted_new)
 
 
-def _complete_recovery(root, token, encrypted_payload):
+def _complete_recovery(root, token, encrypted_payload, *, namespace=None):
+    namespace = _scope(namespace)
+    if namespace.origin is not None and root != namespace.origin:
+        raise RuntimeError('server_changed')
     payload = json.loads(win32crypt.CryptUnprotectData(encrypted_payload, None, None, None, 0)[1].decode('utf-8'))
     try:
-        result = _call('POST', '/api/v1/steam/recovery', {'uuid':payload['uuid'], 'new_token':payload['new_token']}, token, root=root, extra_headers={'X-Steam-Recovery':payload['grant']})
+        result = _call('POST', 'remote:steam_recovery', {'uuid':payload['uuid'], 'new_token':payload['new_token']}, token, root=root, extra_headers={'X-Steam-Recovery':payload['grant']})
         if not isinstance(result, dict) or result.get('ok') is not True:
             raise ValueError('invalid_recovery_response')
     except HTTPError as error:
         if error.code == 409:
-            with closing(_db()) as db, db:
-                db.execute('UPDATE online_leaderboard SET recovery_payload=NULL WHERE id=1 AND recovery_payload=?', (encrypted_payload,))
+            connection = _db() if namespace.origin is None else _db(namespace=namespace)
+            with closing(connection) as db, db:
+                db.execute('UPDATE ' + namespace.quoted('online_leaderboard') + ' SET recovery_payload=NULL WHERE id=1 AND recovery_payload=?', (encrypted_payload,))
             raise
         if error.code != 401:
             raise
@@ -461,17 +737,19 @@ def _complete_recovery(root, token, encrypted_payload):
                 raise ValueError('invalid_recovery_identity')
         except HTTPError as token_error:
             if token_error.code == 401:
-                with closing(_db()) as db, db:
-                    db.execute('UPDATE online_leaderboard SET recovery_payload=NULL WHERE id=1 AND recovery_payload=?', (encrypted_payload,))
+                connection = _db() if namespace.origin is None else _db(namespace=namespace)
+                with closing(connection) as db, db:
+                    db.execute('UPDATE ' + namespace.quoted('online_leaderboard') + ' SET recovery_payload=NULL WHERE id=1 AND recovery_payload=?', (encrypted_payload,))
             raise
     encrypted_token = win32crypt.CryptProtectData(payload['new_token'].encode('ascii'), 'Elden Ring PvP Tracker', None, None, None, 0)
-    with closing(_db()) as db, db:
-        db.execute('UPDATE online_leaderboard SET uuid=?,token=?,recovery_payload=NULL,rotation_token=NULL WHERE id=1 AND recovery_payload=?', (payload['uuid'], encrypted_token, encrypted_payload))
+    connection = _db() if namespace.origin is None else _db(namespace=namespace)
+    with closing(connection) as db, db:
+        db.execute('UPDATE ' + namespace.quoted('online_leaderboard') + ' SET uuid=?,token=?,recovery_payload=NULL,rotation_token=NULL WHERE id=1 AND recovery_payload=?', (payload['uuid'], encrypted_token, encrypted_payload))
     return payload['new_token']
 
 
 def _remote_steam_status(root, token):
-    result = _call('GET', '/api/v1/steam/status', token=token, root=root)
+    result = _call('GET', 'remote:steam_status', token=token, root=root)
     if not isinstance(result, dict) or not isinstance(result.get('connected'), bool):
         raise ValueError('invalid_steam_status')
     if result['connected']:
@@ -488,7 +766,7 @@ def _verified_steam(root, token):
 
 def _ensure_event_consent(root, token):
     try:
-        result = _call('POST', '/api/v1/events/consent', {'consent':True, 'version':'events-1'}, token, root=root)
+        result = _call('POST', 'remote:event_consent', {'consent':True, 'version':'events-1'}, token, root=root)
     except HTTPError as error:
         if error.code in (404, 405, 426):
             raise ValueError('server_update_required') from error
@@ -497,19 +775,46 @@ def _ensure_event_consent(root, token):
         raise ValueError('server_update_required')
 
 
-def _send_events(root, token, baseline_only=False):
+def _send_events(root, token, baseline_only=False, *, route='remote:legacy_events', namespace=None):
     """Send ordered batches and remove only IDs acknowledged by the server."""
+    namespace = _scope(namespace)
+    if namespace.origin is not None and root != namespace.origin:
+        raise ValueError('server_changed')
+    names = {name: namespace.quoted(name) for name in (
+        'leaderboard_event_outbox', 'leaderboard_character_events', 'leaderboard_character_legacy_events',
+        'leaderboard_character_withdrawn_events', 'leaderboard_character_matches', 'leaderboard_baseline_events')}
+    def exists(db, name):
+        return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (namespace.table(name),)).fetchone())
+    def char_state(db):
+        return leaderboard_characters.state(db) if namespace.origin is None else leaderboard_characters.state(db, namespace=namespace)
+    def consented(db, ident):
+        return character_consent.allowed(db, ident) if namespace.origin is None else character_consent.allowed(db, ident, namespace=namespace)
     while True:
         with closing(sqlite3.connect(init.database_user, timeout=10)) as db:
-            exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='leaderboard_event_outbox'").fetchone()
-            if not exists:
+            from application import character_consent, leaderboard_characters
+            state = char_state(db)
+            if not state or not consented(db, state['legacy_character_id']):
                 return
+            if not exists(db, 'leaderboard_event_outbox'):
+                return
+            # Character-tagged events belong only to the v2 protocol. An old
+            # baseline drain must never acknowledge or transmit them as v1.
+            character_events = exists(db, 'leaderboard_character_events')
+            unassigned = ' AND NOT EXISTS (SELECT 1 FROM ' + names['leaderboard_character_events'] + ' c WHERE c.event_id=o.event_id)' if character_events else ''
+            legacy_events = exists(db, 'leaderboard_character_legacy_events')
+            if not legacy_events:
+                return
+            unassigned += ' AND EXISTS (SELECT 1 FROM ' + names['leaderboard_character_legacy_events'] + ' l WHERE l.event_id=o.event_id)'
+            if exists(db, 'leaderboard_character_withdrawn_events'):
+                unassigned += ' AND NOT EXISTS (SELECT 1 FROM ' + names['leaderboard_character_withdrawn_events'] + ' w WHERE w.event_id=o.event_id)'
+            if exists(db, 'leaderboard_character_matches'):
+                unassigned += ' AND NOT EXISTS (SELECT 1 FROM ' + names['leaderboard_character_matches'] + ' m WHERE m.match_id=o.match_id AND m.consented=0)'
             if baseline_only:
-                rows = db.execute('SELECT o.event_id,o.match_id,o.mode,o.kind,o.occurred_at FROM leaderboard_event_outbox o JOIN leaderboard_baseline_events b ON b.event_id=o.event_id ORDER BY o.rowid LIMIT 100').fetchall()
+                rows = db.execute('SELECT o.event_id,o.match_id,o.mode,o.kind,o.occurred_at FROM ' + names['leaderboard_event_outbox'] + ' o JOIN ' + names['leaderboard_baseline_events'] + ' b ON b.event_id=o.event_id WHERE 1=1' + unassigned + ' ORDER BY o.rowid LIMIT 100').fetchall()
             else:
-                rows = db.execute('SELECT event_id,match_id,mode,kind,occurred_at FROM leaderboard_event_outbox ORDER BY rowid LIMIT 100').fetchall()
-        with closing(_db()) as settings:
-            allowed = settings.execute('SELECT enabled,event_permission FROM online_leaderboard WHERE id=1').fetchone()
+                rows = db.execute('SELECT o.event_id,o.match_id,o.mode,o.kind,o.occurred_at FROM ' + names['leaderboard_event_outbox'] + ' o WHERE 1=1' + unassigned + ' ORDER BY o.rowid LIMIT 100').fetchall()
+        with closing(_db(namespace=namespace)) as settings:
+            allowed = settings.execute('SELECT enabled,event_permission FROM ' + namespace.quoted('online_leaderboard') + ' WHERE id=1').fetchone()
         if not rows or not allowed[0] or not allowed[1]:
             return
         try:
@@ -532,7 +837,20 @@ def _send_events(root, token, baseline_only=False):
             if not isinstance(capabilities, list) or 'defense_extra_victory' not in capabilities:
                 raise ValueError('server_update_required')
         try:
-            result = _call('POST', '/api/v1/events', {'events':events}, token, root=root)
+            # Re-check immediately before sending; opt-out is serialized with
+            # sync in the application and is also fail-closed here.
+            from application import character_consent, leaderboard_characters
+            with closing(sqlite3.connect(init.database_user, timeout=10)) as check:
+                current = char_state(check)
+                if not current or not consented(check, current['legacy_character_id']):
+                    return
+            with closing(sqlite3.connect(init.database_user, timeout=10)) as submitted, submitted:
+                submitted.execute('BEGIN IMMEDIATE')
+                if namespace.origin is None:
+                    character_consent.record_submitted_starts(submitted, current['legacy_character_id'], 'deferred_legacy', events)
+                else:
+                    character_consent.record_submitted_starts(submitted, current['legacy_character_id'], 'deferred_legacy', events, namespace=namespace)
+            result = _call('POST', route, {'events':events}, token, root=root)
         except HTTPError as error:
             if error.code in (409, 422):
                 raise ValueError('event_conflict') from error
@@ -543,25 +861,54 @@ def _send_events(root, token, baseline_only=False):
         if not isinstance(result, dict) or result.get('accepted') != identifiers:
             raise ValueError('invalid_event_acknowledgement')
         with closing(sqlite3.connect(init.database_user, timeout=10)) as db, db:
-            db.executemany('DELETE FROM leaderboard_event_outbox WHERE event_id=?', [(ident,) for ident in identifiers])
+            db.executemany('DELETE FROM ' + names['leaderboard_event_outbox'] + ' WHERE event_id=?', [(ident,) for ident in identifiers])
             if baseline_only:
-                db.executemany('DELETE FROM leaderboard_baseline_events WHERE event_id=?', [(ident,) for ident in identifiers])
+                db.executemany('DELETE FROM ' + names['leaderboard_baseline_events'] + ' WHERE event_id=?', [(ident,) for ident in identifiers])
 
 
-def _ensure_baseline(root, token):
+def _ensure_baseline(root, token, *, baseline_route='remote:legacy_baseline', events_route='remote:legacy_events', namespace=None):
     """Import local totals once, after draining the snapshot's queued events."""
-    enabled, ident, encrypted, pending, server = _settings()
+    namespace = _scope(namespace)
+    if namespace.origin is not None and root != namespace.origin:
+        raise ValueError('server_changed')
+    enabled, ident, encrypted, pending, server = _settings() if namespace.origin is None else _settings(namespace=namespace)
     if not enabled or pending or not ident or not encrypted or server != root:
         raise ValueError('baseline_conflict')
+    from application import character_consent, leaderboard_characters
+    with closing(sqlite3.connect(init.database_user, timeout=10)) as db:
+        state = leaderboard_characters.state(db) if namespace.origin is None else leaderboard_characters.state(db, namespace=namespace)
+        allowed = (state and (character_consent.allowed(db, state['legacy_character_id']) if namespace.origin is None else
+                             character_consent.allowed(db, state['legacy_character_id'], namespace=namespace)))
+        if not allowed:
+            raise ValueError('character_consent_required')
+        present = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (namespace.table('leaderboard_baseline_state'),)).fetchone()
+        if not present or not db.execute('SELECT 1 FROM ' + namespace.quoted('leaderboard_baseline_state') + ' WHERE id=1 AND server=? AND installation=?', (root, ident)).fetchone():
+            raise ValueError('baseline_conflict')
     tracking = sys.modules.get('application.functions')
-    payload = leaderboard_baseline.capture(init.database_user, root, ident, bool(getattr(tracking, 'fight', False)))
+    payload = (leaderboard_baseline.capture(init.database_user, root, ident, bool(getattr(tracking, 'fight', False))) if namespace.origin is None else
+               leaderboard_baseline.capture(init.database_user, root, ident, bool(getattr(tracking, 'fight', False)), namespace=namespace))
     if payload is None:
         return
-    _send_events(root, token, baseline_only=True)
-    if not _settings()[0] or not _event_permission():
+    if namespace.origin is None:
+        _send_events(root, token, baseline_only=True, route=events_route)
+    else:
+        _send_events(root, token, baseline_only=True, route=events_route, namespace=namespace)
+    if namespace.origin is None:
+        still_enabled = _settings()[0] and _event_permission()
+    else:
+        with closing(_db(namespace=namespace)) as settings:
+            row = settings.execute('SELECT enabled,event_permission FROM ' + namespace.quoted('online_leaderboard') + ' WHERE id=1').fetchone()
+            still_enabled = bool(row and row[0] and row[1])
+    if not still_enabled:
         raise ValueError('baseline_wait')
+    with closing(sqlite3.connect(init.database_user, timeout=10)) as db:
+        current = leaderboard_characters.state(db) if namespace.origin is None else leaderboard_characters.state(db, namespace=namespace)
+        allowed = (current and (character_consent.allowed(db, current['legacy_character_id']) if namespace.origin is None else
+                               character_consent.allowed(db, current['legacy_character_id'], namespace=namespace)))
+        if not allowed:
+            raise ValueError('character_consent_required')
     try:
-        result = _call('POST', '/api/v1/baselines', payload, token, root=root)
+        result = _call('POST', baseline_route, payload, token, root=root)
     except HTTPError as error:
         if error.code == 409:
             raise ValueError('baseline_conflict') from error
@@ -570,18 +917,96 @@ def _ensure_baseline(root, token):
         raise
     if not isinstance(result, dict) or result.get('import_id') != payload['import_id']:
         raise ValueError('baseline_conflict')
-    leaderboard_baseline.complete(init.database_user, root, ident, payload['import_id'])
+    if namespace.origin is None:
+        leaderboard_baseline.complete(init.database_user, root, ident, payload['import_id'])
+    else:
+        leaderboard_baseline.complete(init.database_user, root, ident, payload['import_id'], namespace=namespace)
 
 
-def _clear_event_outbox():
+def _clear_event_outbox(*, namespace=None):
+    namespace = _scope(namespace)
     with closing(sqlite3.connect(init.database_user, timeout=10)) as db, db:
-        for table in ('leaderboard_event_outbox', 'leaderboard_event_state', 'leaderboard_baseline_events', 'leaderboard_baseline_state'):
-            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
-                db.execute('DELETE FROM ' + table)
+        from application import leaderboard_characters
+        # This is called only after the server deletion succeeds (or when no
+        # remote identity existed). Preserve all local character counters.
+        db.execute('BEGIN IMMEDIATE')
+        if namespace.origin is None:
+            leaderboard_characters.clear_after_remote_deletion(db)
+        else:
+            leaderboard_characters.clear_after_remote_deletion(db, namespace=namespace)
 
 
 def _sync():
+    """Measure actual leaderboard sync attempts without initiating requests."""
     with _LOCK:
+        started = time.monotonic()
+        previous = getattr(_SYNC_ACTIVITY, 'attempted', None)
+        _SYNC_ACTIVITY.attempted = False
+        try:
+            result = _sync_impl()
+            state = _STATUS['state']
+        except Exception:
+            if _SYNC_ACTIVITY.attempted:
+                _record_sync_metric(started, False)
+            raise
+        finally:
+            attempted = _SYNC_ACTIVITY.attempted
+            if previous is None:
+                del _SYNC_ACTIVITY.attempted
+            else:
+                _SYNC_ACTIVITY.attempted = previous or attempted
+        if attempted and state not in ('disabled', 'event_consent_required', 'steam_login_required',
+                                        'deleted', 'delete_pending', 'steam_cancel_pending',
+                                        'language_remove_pending', 'steam_remove_pending', 'baseline_wait'):
+            _record_sync_metric(started, state == 'success')
+        return result
+
+
+def _record_sync_metric(started, success):
+    try:
+        usage_metrics.record_sync(time.monotonic() - started, success)
+    except Exception:
+        # Diagnostics must never change synchronization or retry behavior.
+        app.logger.exception('Unable to record leaderboard synchronization metric')
+
+
+def _publish_character_metadata(root, token, verified_steam, *, namespace=None):
+    """Publish current optional metadata while holding the synchronization lock."""
+    namespace = _scope(namespace)
+    if namespace.origin is not None and root != namespace.origin:
+        raise ValueError('server_changed')
+    language = init.get_selected_language()
+    if namespace.origin is None:
+        share_steam, steam_removal = _steam_settings()
+        share_language = _language_permission() == 1 and not _language_remove_pending()
+        current = _settings()
+        enabled = current[0] and not current[3] and _event_permission()
+    else:
+        with closing(_db(namespace=namespace)) as db:
+            row = db.execute('SELECT enabled,delete_pending,event_permission,steam_permission,steam_remove_pending,language_permission,language_remove_pending FROM ' + namespace.quoted('online_leaderboard') + ' WHERE id=1').fetchone()
+        if not row:
+            raise ValueError('identity_unavailable')
+        enabled = row[0] and not row[1] and row[2]
+        share_steam, steam_removal = bool(row[3]), bool(row[4])
+        share_language = row[5] == 1 and not row[6]
+    payload = {
+        'steam_id': verified_steam if share_steam and not steam_removal else None,
+        'language': language if share_language and language in _LANGUAGES else None,
+    }
+    if not enabled:
+        raise ValueError('event_consent_required')
+    response = _call('PUT', 'remote:metadata', payload, token, root=root)
+    if not isinstance(response, dict) or response.get('ok') is not True:
+        raise ValueError('character_sync_conflict')
+
+
+def _sync_impl():
+    with _LOCK:
+        from application import character_enriched_sync, character_recovery
+        namespace = active_namespace()
+        if not namespace.network_allowed:
+            _STATUS['state'] = 'not_configured'
+            return 'not_configured'
         enabled, ident, encrypted, pending, server = _settings()
         # An old or incomplete identity may still carry a pending operation.
         # Even without a readable token, a Store build must not treat that
@@ -599,6 +1024,26 @@ def _sync():
             if _steam_settings()[1]:
                 _STATUS['state'] = 'steam_remove_pending'
                 return 'steam_delete_failed'
+        # Rich-profile revocations use a separate generation token. Process
+        # them before a global deletion discards the installation credential.
+        try:
+            rich_pending = (character_enriched_sync.has_pending(init.database_user) if namespace.origin is None else
+                            character_enriched_sync.has_pending(init.database_user, namespace=namespace))
+            if rich_pending:
+                if not ident or not encrypted or not server:
+                    raise ValueError('enriched_withdrawal_origin_mismatch')
+                if namespace.origin is None:
+                    character_enriched_sync.withdraw_pending(
+                        init.database_user, server, ident, _stored_token(server),
+                        send=_call, decrypt=decrypt_value)
+                else:
+                    character_enriched_sync.withdraw_pending(
+                        init.database_user, server, ident, _stored_token(server),
+                        send=_call, decrypt=decrypt_value, namespace=namespace)
+        except Exception:
+            _STATUS['state'] = 'enriched_withdrawal_pending'
+            _STATUS['enriched_sync_state'] = 'withdrawal_pending'
+            return 'enriched_withdrawal_pending'
         if pending:
             try:
                 if encrypted:
@@ -606,10 +1051,14 @@ def _sync():
                     # configured server when its original destination is lost.
                     if not server:
                         raise RuntimeError('server_changed')
-                    _call('DELETE', '/api/v1/profile', token=_stored_token(server), root=server)
+                    _call('DELETE', 'remote:profile', token=_stored_token(server), root=server)
+                elif ident or server:
+                    # Never assume that an existing remote profile was deleted
+                    # when its credential is missing or unreadable.
+                    raise RuntimeError('delete_pending')
                 _clear_event_outbox()
                 with closing(_db()) as db, db:
-                    db.execute('UPDATE online_leaderboard SET uuid=NULL,token=NULL,rotation_token=NULL,recovery_payload=NULL,delete_pending=0,server_url=NULL,steam_permission=0,steam_remove_pending=0,language_remove_pending=0,steam_login_cancel_pending=0 WHERE id=1')
+                    db.execute('UPDATE ' + _table('online_leaderboard') + ' SET uuid=NULL,token=NULL,rotation_token=NULL,recovery_payload=NULL,delete_pending=0,server_url=NULL,steam_permission=0,steam_remove_pending=0,language_remove_pending=0,steam_login_cancel_pending=0 WHERE id=1')
                 _STATUS['state'] = 'deleted'
             except Exception:
                 _STATUS['state'] = 'delete_pending'
@@ -621,9 +1070,9 @@ def _sync():
                     if not server:
                         raise RuntimeError('server_changed')
                     token = _stored_token(server)
-                    _call('DELETE', '/api/v1/steam/login', token=token, root=server)
+                    _call('DELETE', 'remote:steam_login', token=token, root=server)
                 with closing(_db()) as db, db:
-                    db.execute('UPDATE online_leaderboard SET steam_login_cancel_pending=0 WHERE id=1')
+                    db.execute('UPDATE ' + _table('online_leaderboard') + ' SET steam_login_cancel_pending=0 WHERE id=1')
             except Exception:
                 _STATUS['state'] = 'steam_cancel_pending'
                 return 'steam_cancel_failed'
@@ -633,9 +1082,9 @@ def _sync():
                     if not server:
                         raise RuntimeError('server_changed')
                     token = _stored_token(server)
-                    _call('DELETE', '/api/v1/profile/language', token=token, root=server)
+                    _call('DELETE', 'remote:language', token=token, root=server)
                 with closing(_db()) as db, db:
-                    db.execute('UPDATE online_leaderboard SET language_remove_pending=0 WHERE id=1')
+                    db.execute('UPDATE ' + _table('online_leaderboard') + ' SET language_remove_pending=0 WHERE id=1')
             except Exception:
                 _STATUS['state'] = 'language_remove_pending'
                 return 'language_delete_failed'
@@ -646,12 +1095,15 @@ def _sync():
                     if not server:
                         raise RuntimeError('server_changed')
                     token = _stored_token(server)
-                    _call('DELETE', '/api/v1/profile/steam', token=token, root=server)
+                    _call('DELETE', 'remote:steam_unlink', token=token, root=server)
                 with closing(_db()) as db, db:
-                    db.execute('UPDATE online_leaderboard SET steam_remove_pending=0 WHERE id=1')
+                    db.execute('UPDATE ' + _table('online_leaderboard') + ' SET steam_remove_pending=0 WHERE id=1')
             except Exception:
                 _STATUS['state'] = 'steam_remove_pending'
                 return 'steam_delete_failed'
+        if character_recovery.startup_error():
+            _STATUS['state'] = 'character_recovery_error'
+            return 'character_recovery_error'
         if not enabled:
             _STATUS['state'] = 'disabled'
             return
@@ -671,32 +1123,138 @@ def _sync():
                 _STATUS['state'] = 'disabled' if not _settings()[0] else 'event_consent_required'
                 return
             _ensure_event_consent(root, token)
-            _ensure_baseline(root, token)
-            _send_events(root, token)
-            profile = _profile()
-            # Existing participants must separately approve the newly public language.
-            if _language_permission() != 1:
-                profile['language'] = None
-            profile['steam_id'] = steam_id if steam_allowed else None
-            # Consent can be withdrawn while the registration request is in flight.
-            if not _settings()[0]:
-                _STATUS['state'] = 'disabled'
+            # A staged character selection has its own frozen legacy baseline
+            # and per-character queues. Do not send it through the v1 profile
+            # path, which has only one score per installation.
+            from application import leaderboard_characters
+            with closing(sqlite3.connect(init.database_user, timeout=10)) as character_db:
+                character_protocol = (leaderboard_characters.state(character_db) if namespace.origin is None else
+                                      leaderboard_characters.state(character_db, namespace=namespace))
+            if character_protocol is None:
+                # A v1 profile has no individual permission. Preserve its
+                # old outbox, but do not publish it before binding a profile.
+                _STATUS['state'] = 'character_consent_required'
                 return
-            _call('PUT', '/api/v1/profile', profile, token, root=root)
-            _STATUS['state'] = 'success'
+            if character_protocol is not None:
+                from application import leaderboard_characters_sync
+                # Registration may have just created the installation ID.
+                current_settings = _settings()
+                ident, encrypted = current_settings[1:3]
+                if not ident or current_settings[4] != root:
+                    raise ValueError('character_sync_conflict')
+                status = _remote_steam_status(root, token)
+                if not status['connected'] or status.get('steam_id') != steam_id:
+                    raise ValueError('character_account_mismatch')
+                capabilities = status.get('capabilities') if isinstance(status, dict) else None
+                def still_allowed():
+                    current = _settings()
+                    return current[0] and not current[3] and _event_permission()
+                if namespace.origin is None:
+                    leaderboard_characters_sync.synchronize(
+                        init.database_user, root, ident, token, steam_id, capabilities,
+                        call=_call, allowed=still_allowed, ensure_legacy_baseline=_ensure_baseline,
+                        send_legacy_events=_send_events,
+                        ensure_deferred_baseline=lambda origin, auth: _ensure_baseline(
+                            origin, auth, baseline_route='remote:deferred_baseline',
+                            events_route='remote:deferred_events'),
+                        send_deferred_events=lambda origin, auth: _send_events(
+                            origin, auth, route='remote:deferred_events'),
+                        development=not STORE_BUILD,
+                        publish_metadata=_publish_character_metadata,
+                        character_avatar=_character_avatar_for_upload)
+                else:
+                    def ensure_deferred(origin, auth, *, namespace):
+                        return _ensure_baseline(origin, auth, baseline_route='remote:deferred_baseline',
+                                                events_route='remote:deferred_events', namespace=namespace)
+                    def send_deferred(origin, auth, *, namespace):
+                        return _send_events(origin, auth, route='remote:deferred_events', namespace=namespace)
+                    leaderboard_characters_sync.synchronize(
+                        init.database_user, root, ident, token, steam_id, capabilities,
+                        call=_call, allowed=still_allowed, ensure_legacy_baseline=_ensure_baseline,
+                        send_legacy_events=_send_events, ensure_deferred_baseline=ensure_deferred,
+                        send_deferred_events=send_deferred, development=not STORE_BUILD,
+                        publish_metadata=_publish_character_metadata,
+                        character_avatar=_character_avatar_for_upload, namespace=namespace)
+                try:
+                    rich_active = (character_enriched_sync.has_active(init.database_user) if namespace.origin is None else
+                                   character_enriched_sync.has_active(init.database_user, namespace=namespace))
+                    if rich_active:
+                        if not isinstance(capabilities, list) or 'character_enriched_profile_v1' not in capabilities:
+                            _STATUS['enriched_sync_state'] = 'server_update_required'
+                            _STATUS['enriched_confirmed'] = set()
+                        else:
+                            if namespace.origin is None:
+                                confirmed = character_enriched_sync.publish(
+                                    init.database_user, root, ident, token, capabilities,
+                                    send=_call, decrypt=decrypt_value, permitted=still_allowed)
+                            else:
+                                confirmed = character_enriched_sync.publish(
+                                    init.database_user, root, ident, token, capabilities,
+                                    send=_call, decrypt=decrypt_value, permitted=still_allowed, namespace=namespace)
+                            _STATUS['enriched_confirmed'] = set(confirmed)
+                            _STATUS['enriched_sync_state'] = 'synced' if confirmed else 'pending'
+                    else:
+                        _STATUS['enriched_sync_state'] = 'disabled'
+                        _STATUS['enriched_confirmed'] = set()
+                except Exception:
+                    # Keep the independent leaderboard sync usable; retry the
+                    # enriched snapshot on the next ordinary synchronization.
+                    _STATUS['enriched_sync_state'] = 'offline'
+                    _STATUS['enriched_confirmed'] = set()
+                _STATUS['state'] = 'success'
+                return
         except Exception as error:
+            try:
+                rich_active = (character_enriched_sync.has_active(init.database_user) if namespace.origin is None else
+                               character_enriched_sync.has_active(init.database_user, namespace=namespace))
+                if rich_active:
+                    _STATUS['enriched_sync_state'] = 'offline'
+                    _STATUS['enriched_confirmed'] = set()
+            except (OSError, sqlite3.Error, ValueError):
+                _STATUS['enriched_sync_state'] = 'offline'
             if isinstance(error, (HTTPError, URLError, OSError, sqlite3.Error)):
                 from application import error_reports
                 category = 'http' if isinstance(error, HTTPError) else ('storage' if isinstance(error, sqlite3.Error) else 'network')
                 error_reports.report('leaderboard', category, error, error.code if isinstance(error, HTTPError) else None)
-            _STATUS['state'] = str(error) if str(error) in ('not_configured', 'profile_required', 'invalid_statistics', 'server_changed', 'fresh_consent_required', 'pending_events', 'active_match', 'invalid_data', 'event_conflict', 'server_update_required', 'baseline_conflict', 'baseline_wait') else 'offline'
+            _STATUS['state'] = str(error) if str(error) in ('not_configured', 'profile_required', 'invalid_statistics', 'server_changed', 'fresh_consent_required', 'pending_events', 'active_match', 'invalid_data', 'event_conflict', 'server_update_required', 'baseline_conflict', 'baseline_wait', 'character_sync_conflict', 'character_account_mismatch', 'character_selection_required', 'character_consent_required', 'legacy_character_consent_required', 'legacy_remote_name_missing', 'legacy_remote_name_mismatch') else 'offline'
             if (ident and encrypted and getattr(error, 'tracker_replay_safe', False) and network_retry.transient(error)):
                 return ('retry_transient', network_retry.retry_after(error), ident, encrypted)
 
 
 @app.route('/online-leaderboard/settings', methods=['GET', 'POST'])
 def online_leaderboard_settings():
+    # Character association and participation changes span different SQLite
+    # databases. Serialize them so a concurrent opt-in cannot change whether
+    # the legacy profile needs explicit association during the selection.
+    if request.method != 'POST':
+        return _online_leaderboard_settings_impl()
+    if not _CHARACTER_SELECTION_LOCK.acquire(blocking=False):
+        return jsonify(error='busy'), 409
+    try:
+        return _online_leaderboard_settings_impl()
+    finally:
+        _CHARACTER_SELECTION_LOCK.release()
+
+
+def _character_consent_initialized():
+    """Never reinterpret a new global opt-in as an historical one."""
+    try:
+        uri = Path(init.database_user).resolve().as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+            namespace = active_namespace()
+            exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (namespace.table('leaderboard_character_consent_migration'),)).fetchone()
+            if not exists:
+                return False
+            row = db.execute('SELECT prior_global,applied FROM ' + namespace.quoted('leaderboard_character_consent_migration') + ' WHERE id=1').fetchone()
+            return bool(row and row[0] in (0, 1) and row[1] in (0, 1))
+    except (OSError, sqlite3.Error, TypeError, ValueError):
+        return False
+
+
+def _online_leaderboard_settings_impl():
     global _RECOVERY_GRANT, _AUTO_LOGIN_PROOF
+    namespace = active_namespace()
+    table = namespace.quoted('online_leaderboard')
     if request.method == 'POST':
         data = request.get_json(silent=True)
         if not isinstance(data, dict):
@@ -704,13 +1262,17 @@ def online_leaderboard_settings():
         enabled = data.get('enabled')
         if not isinstance(enabled, bool) or (enabled and data.get('consent') is not True) or (not enabled and data.get('remove') not in (True, False)):
             return jsonify(error='invalid_request'), 400
+        if not namespace.network_allowed:
+            return jsonify(error='not_configured'), 409
+        if namespace.origin is not None and enabled and _base_url() != namespace.origin:
+            return jsonify(error='server_changed'), 409
         # Do not transfer orphaned events from a prior, unbound installation
         # under a new server's consent. Lock both databases for the final check
         # and consent update; an old active monitor must first be stopped.
         tracking = None
         try:
             with closing(_db()) as db:
-                prior = db.execute('SELECT uuid,token,server_url,server_consent_url,legacy_unbound_guard FROM online_leaderboard WHERE id=1').fetchone()
+                prior = db.execute('SELECT uuid,token,server_url,server_consent_url,legacy_unbound_guard FROM ' + table + ' WHERE id=1').fetchone()
                 inspect_old_events = bool(FROZEN and enabled and not any(prior[:3]) and prior[3] != _DEFAULT_BASE_URL)
                 if inspect_old_events and prior[4]:
                     tracking = _tracking_module()
@@ -719,17 +1281,30 @@ def online_leaderboard_settings():
                         return jsonify(error='tracking_running'), 409
                     if tracking.run_monitor or tracking.fight:
                         return jsonify(error='tracking_running'), 409
-                if inspect_old_events:
+                attached_user = False
+                user_schema = 'tracker_user'
+                if inspect_old_events or not enabled:
                     path = Path(init.database_user)
                     if not path.is_file():
                         return jsonify(error='invalid_data'), 409
-                    db.execute('ATTACH DATABASE ? AS tracker_user', (path.absolute().as_uri() + '?mode=rw',))
+                    if namespace.origin is not None:
+                        # Settings and character state share the same user DB
+                        # in development, so never attach that file to itself.
+                        user_schema = 'main'
+                        attached_user = True
+                    elif path.is_file():
+                        db.execute('ATTACH DATABASE ? AS tracker_user', (path.absolute().as_uri() + '?mode=rw',))
+                        attached_user = True
                 with db:
                     db.execute('BEGIN IMMEDIATE')
-                    row = db.execute('SELECT delete_pending,steam_login_cancel_pending,server_transition_nonce,uuid,token,server_url,server_consent_url,legacy_unbound_guard FROM online_leaderboard WHERE id=1').fetchone()
+                    row = db.execute('SELECT delete_pending,steam_login_cancel_pending,server_transition_nonce,uuid,token,server_url,server_consent_url,legacy_unbound_guard FROM ' + table + ' WHERE id=1').fetchone()
                     pending, cancel_pending, transition_nonce = row[:3]
                     if enabled and (pending or cancel_pending):
                         return jsonify(error='delete_pending'), 409
+                    old_enabled = db.execute('SELECT enabled FROM ' + table + ' WHERE id=1').fetchone()
+                    if (enabled and namespace.origin is None and old_enabled and not old_enabled[0]
+                            and not _character_consent_initialized()):
+                        return jsonify(error='character_consent_initialization_required'), 409
                     supplied_nonce = data.get('transition_nonce')
                     if transition_nonce and (not isinstance(supplied_nonce, str) or not supplied_nonce.isascii()
                                              or not secrets.compare_digest(supplied_nonce, transition_nonce)):
@@ -742,9 +1317,11 @@ def online_leaderboard_settings():
                         if blocker:
                             return jsonify(error=blocker), 409
                     if enabled:
-                        db.execute('UPDATE online_leaderboard SET enabled=1,delete_pending=0,language_permission=?,event_permission=?,server_transition_nonce=NULL,server_consent_url=?,legacy_unbound_guard=0 WHERE id=1', (int(data.get('language_consent') is True), int(data.get('event_consent') is True), _base_url()))
+                        db.execute('UPDATE ' + table + ' SET enabled=1,delete_pending=0,language_permission=?,event_permission=?,server_transition_nonce=NULL,server_consent_url=?,legacy_unbound_guard=0 WHERE id=1', (int(data.get('language_consent') is True), int(data.get('event_consent') is True), _base_url()))
                     else:
-                        db.execute('UPDATE online_leaderboard SET enabled=0,delete_pending=?,steam_login_cancel_pending=? WHERE id=1', (int(data.get('remove') is True), int(data.get('remove') is False)))
+                        db.execute('UPDATE ' + table + ' SET enabled=0,delete_pending=?,steam_login_cancel_pending=? WHERE id=1', (int(data.get('remove') is True), int(data.get('remove') is False)))
+                        if attached_user and db.execute("SELECT 1 FROM " + user_schema + ".sqlite_master WHERE type='table' AND name=?", (namespace.table('character_rich_consent'),)).fetchone():
+                            db.execute('UPDATE ' + user_schema + '.' + namespace.quoted('character_rich_consent') + ' SET allowed=0,delete_pending=1 WHERE allowed=1')
         except (OSError, ValueError, sqlite3.Error):
             return jsonify(error='invalid_data'), 409
         finally:
@@ -758,13 +1335,33 @@ def online_leaderboard_settings():
     enabled, ident, token, pending, server = _settings()
     permission = _language_permission()
     with closing(_db()) as db:
-        event_value, transition_nonce, consent_url = db.execute('SELECT event_permission,server_transition_nonce,server_consent_url FROM online_leaderboard WHERE id=1').fetchone()
+        event_value, transition_nonce, consent_url = db.execute('SELECT event_permission,server_transition_nonce,server_consent_url FROM ' + table + ' WHERE id=1').fetchone()
         event_permission = bool(event_value)
-    migration_available = bool(FROZEN and ident and token and server and server != _DEFAULT_BASE_URL)
+    migration_available = bool(FROZEN and STORE_BUILD and ident and token and server and server != _DEFAULT_BASE_URL)
     server_consent_required = bool(FROZEN and enabled and not ident and not token and not server and consent_url != _DEFAULT_BASE_URL)
     partial_identity = bool(FROZEN and any((ident, token, server)) and not all((ident, token, server)))
     transition_blocked = bool(FROZEN and not any((ident, token, server)) and consent_url != _DEFAULT_BASE_URL and _unbound_events_pending())
-    return jsonify(enabled=enabled, configured=bool(_base_url()), language_consent_pending=enabled and permission == 0, event_consent_pending=enabled and not event_permission, language_shared=permission == 1, steam_status_observe=True, language_remove_pending=_language_remove_pending(), steam_consent=_steam_settings()[0], steam_remove_pending=_steam_settings()[1], state='delete_pending' if pending else _STATUS['state'], retry_after_ms=sync_cooldown_remaining_ms(), transition_nonce=transition_nonce, migration_available=migration_available, server_consent_required=server_consent_required, partial_identity=partial_identity, transition_blocked=transition_blocked)
+    from application import character_enriched_sync
+    try:
+        selected_rich = (character_enriched_sync.selected_active(init.database_user) if namespace.origin is None else
+                         character_enriched_sync.selected_active(init.database_user, namespace=namespace))
+        rich_pending = (character_enriched_sync.has_pending(init.database_user) if namespace.origin is None else
+                        character_enriched_sync.has_pending(init.database_user, namespace=namespace))
+        if rich_pending:
+            enriched_state = 'withdrawal_pending'
+        elif not selected_rich:
+            enriched_state = 'disabled'
+        else:
+            enriched_state = _STATUS.get('enriched_sync_state', 'pending')
+            if enriched_state == 'synced' and selected_rich not in _STATUS.get('enriched_confirmed', set()):
+                enriched_state = 'pending'
+    except (OSError, sqlite3.Error, ValueError):
+        enriched_state = 'offline'
+    observation_conflicts = 0
+    if not FROZEN and enabled and not pending and ident and server and server == _base_url():
+        from application import steam_observation_sync
+        observation_conflicts = steam_observation_sync.conflict_count((server, ident))
+    return jsonify(enabled=enabled, configured=bool(namespace.network_allowed and _base_url()), language_consent_pending=enabled and permission == 0, event_consent_pending=enabled and not event_permission, language_shared=permission == 1, steam_status_observe=True, language_remove_pending=_language_remove_pending(), steam_consent=_steam_settings()[0], steam_remove_pending=_steam_settings()[1], state='delete_pending' if pending else _STATUS['state'], enriched_sync_state=enriched_state, steam_observation_conflicts=observation_conflicts, retry_after_ms=sync_cooldown_remaining_ms(), transition_nonce=transition_nonce, migration_available=migration_available, server_consent_required=server_consent_required, partial_identity=partial_identity, transition_blocked=transition_blocked)
 
 
 def _tracking_module():
@@ -776,7 +1373,7 @@ def _tracking_module():
 @app.route('/online-leaderboard/migrate-server', methods=['POST'])
 def online_leaderboard_migrate_server():
     global _LAST_SYNC_START, _LAST_SYNC_FINISH, _LANGUAGE_SYNC_REQUIRED
-    if not FROZEN:
+    if not FROZEN or not STORE_BUILD:
         return jsonify(error='not_available'), 404
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or data.get('confirm') is not True:
@@ -830,10 +1427,10 @@ def online_leaderboard_event_consent():
         return jsonify(error='invalid_request'), 400
     with closing(_db()) as db, db:
         db.execute('BEGIN IMMEDIATE')
-        enabled, pending = db.execute('SELECT enabled,delete_pending FROM online_leaderboard WHERE id=1').fetchone()
+        enabled, pending = db.execute('SELECT enabled,delete_pending FROM ' + _table('online_leaderboard') + ' WHERE id=1').fetchone()
         if not enabled or pending:
             return jsonify(error='participation_disabled'), 409
-        db.execute('UPDATE online_leaderboard SET event_permission=1 WHERE id=1')
+        db.execute('UPDATE ' + _table('online_leaderboard') + ' SET event_permission=1 WHERE id=1')
     return jsonify(ok=True)
 
 
@@ -848,10 +1445,10 @@ def online_leaderboard_language_consent():
         return jsonify(error='invalid_request'), 400
     with closing(_db()) as db, db:
         db.execute('BEGIN IMMEDIATE')
-        enabled, pending = db.execute('SELECT enabled,delete_pending FROM online_leaderboard WHERE id=1').fetchone()
+        enabled, pending = db.execute('SELECT enabled,delete_pending FROM ' + _table('online_leaderboard') + ' WHERE id=1').fetchone()
         if not enabled or pending:
             return jsonify(error='participation_disabled'), 409
-        db.execute('UPDATE online_leaderboard SET language_permission=?, language_remove_pending=? WHERE id=1', (1 if consent else -1, 0 if consent else 1))
+        db.execute('UPDATE ' + _table('online_leaderboard') + ' SET language_permission=?, language_remove_pending=? WHERE id=1', (1 if consent else -1, 0 if consent else 1))
     # Also publish a null value when sharing is refused, removing any old flag.
     with _START_LOCK:
         _LANGUAGE_SYNC_REQUIRED = True
@@ -869,10 +1466,10 @@ def online_leaderboard_steam_consent():
         return jsonify(error='invalid_request'), 400
     with closing(_db()) as db, db:
         db.execute('BEGIN IMMEDIATE')
-        enabled, pending, token = db.execute('SELECT enabled,delete_pending,token FROM online_leaderboard WHERE id=1').fetchone()
+        enabled, pending, token = db.execute('SELECT enabled,delete_pending,token FROM ' + _table('online_leaderboard') + ' WHERE id=1').fetchone()
         if consent and (not enabled or pending):
             return jsonify(error='participation_disabled'), 409
-        db.execute('UPDATE online_leaderboard SET steam_permission=?,steam_remove_pending=? WHERE id=1',
+        db.execute('UPDATE ' + _table('online_leaderboard') + ' SET steam_permission=?,steam_remove_pending=? WHERE id=1',
                    (int(consent), int(not consent and (bool(token) or bool(enabled)) and not pending)))
     # The next normal synchronization verifies Steam before publishing.  Keep
     # this route local, even while a network request is already in progress.
@@ -898,10 +1495,10 @@ def online_leaderboard_steam_login():
                 # while a previous withdrawal or recovery remains pending.
                 with closing(_db()) as db, db:
                     db.execute('BEGIN IMMEDIATE')
-                    row = db.execute('SELECT enabled,delete_pending,server_url,token,rotation_token,recovery_payload,steam_remove_pending,language_remove_pending,steam_login_cancel_pending FROM online_leaderboard WHERE id=1').fetchone()
+                    row = db.execute('SELECT enabled,delete_pending,server_url,token,rotation_token,recovery_payload,steam_remove_pending,language_remove_pending,steam_login_cancel_pending FROM ' + _table('online_leaderboard') + ' WHERE id=1').fetchone()
                     if not row[0] or row[1] or row[2] != root or not row[3] or any(row[4:]):
                         raise
-                    db.execute('UPDATE online_leaderboard SET previous_token=COALESCE(previous_token,token),uuid=NULL,token=NULL,server_url=NULL,server_consent_url=? WHERE id=1', (root,))
+                    db.execute('UPDATE ' + _table('online_leaderboard') + ' SET previous_token=COALESCE(previous_token,token),uuid=NULL,token=NULL,server_url=NULL,server_consent_url=? WHERE id=1', (root,))
                 token = _credentials(root)
             if not _settings()[0]:
                 return jsonify(error='participation_disabled'), 409
@@ -911,16 +1508,16 @@ def online_leaderboard_steam_login():
             payload = {'language': selected, 'proof_challenge': hashlib.sha256(proof.encode('ascii')).hexdigest()}
             stage = 'login'
             try:
-                result = _call('POST', '/api/v1/steam/login', payload, token=token, root=root)
+                result = _call('POST', 'remote:steam_login', payload, token=token, root=root)
             except HTTPError as error:
                 if error.code != 401 or not _settings()[0] or _settings()[3]:
                     raise
                 # An abandoned unverified installation may have expired on the
                 # server. Re-register only when the user explicitly reconnects.
                 with closing(_db()) as db, db:
-                    db.execute('UPDATE online_leaderboard SET uuid=NULL,token=NULL,rotation_token=NULL,recovery_payload=NULL,server_url=NULL,server_consent_url=? WHERE id=1 AND enabled=1 AND delete_pending=0', (root,))
+                    db.execute('UPDATE ' + _table('online_leaderboard') + ' SET uuid=NULL,token=NULL,rotation_token=NULL,recovery_payload=NULL,server_url=NULL,server_consent_url=? WHERE id=1 AND enabled=1 AND delete_pending=0', (root,))
                 token = _credentials(root)
-                result = _call('POST', '/api/v1/steam/login', payload, token=token, root=root)
+                result = _call('POST', 'remote:steam_login', payload, token=token, root=root)
             url = result.get('url') if isinstance(result, dict) else None
             parsed = urlparse(url or '')
             if parsed.scheme != 'https' or parsed.netloc != 'steamcommunity.com' or parsed.path != '/openid/login' or not parsed.query or parsed.fragment:
@@ -947,7 +1544,7 @@ def online_leaderboard_steam_cancel():
             root = _base_url()
             if not root:
                 return jsonify(error='not_configured'), 503
-            _call('DELETE', '/api/v1/steam/login', token=_credentials(root), root=root)
+            _call('DELETE', 'remote:steam_login', token=_credentials(root), root=root)
         return jsonify(ok=True)
     except Exception:
         return jsonify(error='unavailable'), 503
@@ -985,7 +1582,7 @@ def online_leaderboard_steam_auto_confirm():
                 return jsonify(error='no_pending_login'), 409
             root = _base_url()
             token = _credentials(root)
-            result = _call('POST', '/api/v1/steam/confirm', {'proof': _AUTO_LOGIN_PROOF}, token, root=root)
+            result = _call('POST', 'remote:steam_confirm', {'proof': _AUTO_LOGIN_PROOF}, token, root=root)
             if not isinstance(result, dict) or result.get('connected') is not True:
                 raise ValueError('invalid_confirmation')
             grant = result.get('recovery_grant')
@@ -996,6 +1593,10 @@ def online_leaderboard_steam_auto_confirm():
             except Exception:
                 pass  # Pending rotation is retried before the next authenticated request.
         return jsonify(connected=True)
+    except ValueError as error:
+        if str(error) == 'steam_account_history_conflict':
+            return jsonify(error='steam_account_history_conflict'), 409
+        return _steam_failure('confirmation', error)
     except Exception as error:
         return _steam_failure('confirmation', error)
 
@@ -1022,7 +1623,7 @@ def online_leaderboard_steam_confirm():
             root = _base_url()
             if not root:
                 return jsonify(error='not_configured'), 503
-            result = _call('POST', '/api/v1/steam/confirm', {'code': code}, _credentials(root), root=root)
+            result = _call('POST', 'remote:steam_confirm', {'code': code}, _credentials(root), root=root)
             if not isinstance(result, dict) or result.get('connected') is not True:
                 return jsonify(error='invalid_code'), 400
             grant = result.get('recovery_grant')
@@ -1035,6 +1636,10 @@ def online_leaderboard_steam_confirm():
         return jsonify(connected=True)
     except HTTPError as error:
         return jsonify(error='invalid_code' if error.code == 422 else 'unavailable'), (400 if error.code == 422 else 503)
+    except ValueError as error:
+        if str(error) == 'steam_account_history_conflict':
+            return jsonify(error='steam_account_history_conflict'), 409
+        return jsonify(error='unavailable'), 503
     except Exception:
         return jsonify(error='unavailable'), 503
 
@@ -1050,7 +1655,7 @@ def online_leaderboard_steam_recovery():
                 return jsonify(error='not_configured'), 503
             token = _credentials(root)
             if request.method == 'GET':
-                result = _call('GET', '/api/v1/steam/recovery', token=token, root=root, extra_headers={'X-Steam-Recovery':_RECOVERY_GRANT})
+                result = _call('GET', 'remote:steam_recovery', token=token, root=root, extra_headers={'X-Steam-Recovery':_RECOVERY_GRANT})
                 if not isinstance(result, dict) or not isinstance(result.get('installations'), list):
                     raise ValueError('invalid_recovery_response')
                 return jsonify(installations=result['installations'])
@@ -1067,7 +1672,7 @@ def online_leaderboard_steam_recovery():
             payload = json.dumps({'uuid':uuid_value, 'new_token':secrets.token_hex(32), 'steam_id':identity, 'grant':_RECOVERY_GRANT}).encode('utf-8')
             protected = win32crypt.CryptProtectData(payload, 'Elden Ring PvP Tracker recovery', None, None, None, 0)
             with closing(_db()) as db, db:
-                db.execute('UPDATE online_leaderboard SET recovery_payload=? WHERE id=1', (protected,))
+                db.execute('UPDATE ' + _table('online_leaderboard') + ' SET recovery_payload=? WHERE id=1', (protected,))
             _complete_recovery(root, token, protected)
             return jsonify(ok=True)
     except HTTPError as error:
@@ -1170,6 +1775,11 @@ def _worker_impl():
         with _START_LOCK:
             _LANGUAGE_SYNC_REQUIRED = False
         result = _sync()
+        if result == 'character_recovery_error':
+            with _START_LOCK:
+                _RUNNING = False
+                _PERIODIC_WAKE.set()
+            return
         if _STATUS['state'] == 'baseline_wait' and _settings()[0]:
             # Wait locally while a fight prevents the first snapshot. Repeating
             # _sync here would contact Steam and resend consent every two seconds.
@@ -1185,10 +1795,10 @@ def _worker_impl():
         with _START_LOCK:
             # A withdrawal during upload must be handled even if no browser
             # remains open. Do not spin when the server is unavailable.
-            if _settings()[3] and result != 'delete_failed':
+            if _settings()[3] and result not in ('delete_failed', 'enriched_withdrawal_pending'):
                 _STATUS['state'] = 'syncing'
                 continue
-            if _login_cancel_pending() and result != 'steam_cancel_failed':
+            if _login_cancel_pending() and result not in ('steam_cancel_failed', 'enriched_withdrawal_pending'):
                 _STATUS['state'] = 'syncing'
                 continue
             if _LANGUAGE_SYNC_REQUIRED and (_settings()[0] or (_steam_settings()[1] and result != 'steam_delete_failed') or (_language_remove_pending() and result != 'language_delete_failed')):
@@ -1220,22 +1830,37 @@ def start_sync(rate_limit=False, *, periodic=False):
 def _start_sync_locked(rate_limit=False, *, periodic=False):
     """Apply synchronization gates while the caller holds _START_LOCK."""
     global _RUNNING, _LAST_SYNC_START, _SCHEDULED_RETRY, _RETRY_GENERATION
+    if not active_namespace().network_allowed:
+        _STATUS['state'] = 'not_configured'
+        return 'not_configured'
     enabled, _, _, pending, _ = _settings()
     steam_pending = _steam_settings()[1]
     language_pending = _language_remove_pending()
     cancel_pending = _login_cancel_pending()
-    if not enabled and not pending and not steam_pending and not language_pending and not cancel_pending:
+    from application import character_enriched_sync
+    try:
+        namespace = active_namespace()
+        enriched_pending = (character_enriched_sync.has_pending(init.database_user) if namespace.origin is None else
+                            character_enriched_sync.has_pending(init.database_user, namespace=namespace))
+    except (OSError, sqlite3.Error, ValueError):
+        # An unreadable queue cannot be treated as a completed withdrawal.
+        enriched_pending = True
+    from application import character_recovery
+    if character_recovery.startup_error() and not (pending or steam_pending or language_pending or cancel_pending or enriched_pending):
+        _STATUS['state'] = 'character_recovery_error'
+        return 'character_recovery_error'
+    if not enabled and not pending and not steam_pending and not language_pending and not cancel_pending and not enriched_pending:
         return 'disabled'
     if _RUNNING:
         return 'syncing'
     now = time.monotonic()
-    if not pending and not steam_pending and not language_pending and not cancel_pending and now < _SERVER_RETRY_UNTIL:
+    if not pending and not steam_pending and not language_pending and not cancel_pending and not enriched_pending and now < _SERVER_RETRY_UNTIL:
         return 'rate_limited'
     last_activity = max((stamp for stamp in (_LAST_SYNC_START, _LAST_SYNC_FINISH) if stamp is not None), default=None)
-    if rate_limit and not pending and not steam_pending and not language_pending and not cancel_pending and last_activity is not None and now - last_activity < _SYNC_INTERVAL_SECONDS:
+    if rate_limit and not pending and not steam_pending and not language_pending and not cancel_pending and not enriched_pending and last_activity is not None and now - last_activity < _SYNC_INTERVAL_SECONDS:
         return 'rate_limited'
     # A periodic tick must not shorten a previously scheduled retry's backoff.
-    if periodic and _SCHEDULED_RETRY is not None and not pending and not steam_pending and not language_pending and not cancel_pending:
+    if periodic and _SCHEDULED_RETRY is not None and not pending and not steam_pending and not language_pending and not cancel_pending and not enriched_pending:
         return 'retry_scheduled'
     previous_start = _LAST_SYNC_START
     previous_state = _STATUS['state']
@@ -1300,6 +1925,8 @@ def _periodic_worker():
 def start_periodic_sync():
     """Start once for this tracker process, even with no browser open."""
     global _PERIODIC_STARTED
+    if not active_namespace().network_allowed:
+        return
     with _PERIODIC_START_LOCK:
         if _PERIODIC_STARTED:
             return
@@ -1316,7 +1943,7 @@ def online_leaderboard_sync():
 
 @app.route('/online-leaderboard/status', methods=['GET'])
 def online_leaderboard_status():
-    return jsonify(state=_STATUS['state'])
+    return jsonify(state=_STATUS['state'], namespace_origin=_scope().origin)
 
 
 @app.route('/online-leaderboard/entries', methods=['GET'])
@@ -1339,6 +1966,6 @@ def online_leaderboard_entries():
         if len(search) > 80 or sort not in ('rank', 'language', 'name', 'level', 'score', 'victory', 'defeat', 'egality', 'ratio', 'combats') or direction not in ('asc', 'desc'):
             return jsonify(error='invalid_request'), 400
         query = urlencode({'mode': mode, 'per_page': per_page, 'page': page, 'search': search, 'sort': sort, 'direction': direction})
-        return jsonify(_call('GET', '/api/v1/leaderboards?' + query))
+        return jsonify(_call('GET', 'remote:ranking?' + query))
     except Exception:
         return jsonify(error='unavailable'), 503

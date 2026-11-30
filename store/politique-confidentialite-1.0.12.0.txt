@@ -1,0 +1,57 @@
+Politique de confidentialité de Elden PVP Tracker — version Microsoft Store 1.0.12.0 — texte préparé avant distribution
+
+Responsable et contact : Baiawai (Gaël Pitras), support@eldenringpvp.com.
+
+Quand vous activez le suivi, l’application capture l’écran pour reconnaître les messages du jeu. Les captures peuvent contenir d’autres éléments visibles à l’écran. L’application peut conserver localement des captures de résultats, les statistiques, les paramètres, l’historique, des noms de joueurs, des informations Steam et des adresses IP détectées. Elle utilise aussi l’adresse MAC d’une interface réseau et le nom de l’ordinateur pour identifier le profil local. Ces données servent au suivi des combats JcJ, à l’affichage des statistiques et de l’historique et aux fonctions de profil.
+
+Le classement utilise par défaut https://eldenringpvp.com, hébergé par o2switch. Le classement est public sur le site ; dans l’application, les profils des joueurs sont affichés après acceptation des conditions de participation. La participation est facultative et nécessite votre accord et une connexion Steam vérifiée. Si vous participez, le pseudo, le niveau, l’avatar, la langue de jeu et les événements de combat (début ou résultat, mode et date) sont transmis au serveur pour calculer et afficher le classement. Le serveur conserve un identifiant d’installation, le consentement et votre identifiant Steam vérifié. La publication d’un lien vers votre profil Steam est facultative. La connexion Steam dépend des services de Valve et de leur propre politique de confidentialité. Les requêtes réseau et l’hébergement peuvent aussi traiter des données techniques, notamment votre adresse IP.
+
+Pour les participants au classement, un signal d’activité distinct est associé au profil par une requête authentifiée lorsque l’interface du tracker est ouverte ou que le suivi fonctionne, au plus une fois toutes les cinq minutes. Le classement peut afficher publiquement que le tracker a été actif récemment si le dernier signal a été reçu il y a moins de dix minutes. Cette indication est une estimation ; elle ne signifie pas que le joueur est actuellement en jeu. Elle cesse d’être actualisée lorsque la participation est désactivée et disparaît après expiration de la fenêtre d’activité. La date du dernier signal est conservée avec le profil jusqu’à sa mise à jour ou à la suppression complète du profil.
+
+Si vous participez au classement et que l'option correspondante est activée, les SteamID des joueurs connectés détectés sont transmis au serveur du classement pour reconnaître les participants dont le compte Steam est vérifié. Cette indication peut être affichée aux autres participants même lorsque le partage public de votre profil Steam dans le classement est désactivé ; ce partage continue de contrôler la publication du lien vers votre profil. Vous pouvez désactiver la recherche dans Configuration → Overlay en jeu. Un résultat absent ne signifie pas que le joueur n'utilise pas le tracker.
+
+Indépendamment de la participation au classement, le tracker transmet au site un identifiant aléatoire créé sur l’appareil et un signal d’activité lorsque l’interface est ouverte ou que le suivi est actif. Le serveur conserve une empreinte de cet identifiant et les dates de première réception, dernière réception et dernière activité afin de compter les installations et d’estimer leur activité. Une réinstallation ou une suppression des données locales peut créer un nouvel identifiant. Ces données restent conservées jusqu’à leur purge par l’administrateur.
+
+Le tracker transmet également automatiquement des rapports d’erreurs techniques pour aider au diagnostic, indépendamment du classement. Ils peuvent contenir un identifiant aléatoire de rapport, la version et la langue, l’étape, la catégorie et le type d’erreur, un code HTTP, le nom d’un fichier de l’application, une ligne, ainsi qu’un message et une trace filtrés. Les filtres masquent les secrets, chemins et identifiants courants, mais ne garantissent pas l’absence de toutes les données personnelles inattendues. Les captures et variables locales ne sont pas envoyées dans ces rapports. Le serveur conserve les rapports pendant 90 jours. En cas d’indisponibilité du serveur, des rapports peuvent rester en attente sur l’appareil ; après sept jours, ils ne sont plus envoyés et sont supprimés lors de la prochaine vérification par l’application. Vous pouvez désactiver leur envoi dans Configuration → Diagnostic ; les rapports en attente sont alors supprimés de l’appareil.
+
+Vous pouvez arrêter le suivi, désactiver la détection Steam et mettre fin à votre participation au classement. Lors de la désactivation, vous pouvez demander le retrait de votre profil ; si le serveur est indisponible, la demande est réessayée. Vous pouvez aussi conserver les données publiées. Les données locales restent sur l’appareil jusqu’à leur suppression, sous réserve du fonctionnement de Windows, de la désinstallation et de vos sauvegardes. En dehors des durées précisées ci-dessus, aucune durée limite de conservation des données du service n’a encore été définie par le responsable. Les durées réellement appliquées aux journaux et sauvegardes par le prestataire ne sont pas encore déterminées. Pour toute question ou demande relative à vos données, contactez l’adresse ci-dessus.
+
+Des versions antérieures ont pu transmettre des données à un ancien serveur de classement auquel l’éditeur n’a plus accès ; leur éventuelle conservation ne peut pas être confirmée.
+
+Dernière mise à jour : 30 novembre 2026.
+
+
+Nouveautés de la version 1.0.12.0
+
+Le tracker lit une copie locale de la sauvegarde Elden Ring pour proposer le
+choix du personnage et afficher son nom, son niveau, sa classe de départ et son
+arme principale. Il ne modifie pas la sauvegarde du jeu. Les statistiques,
+captures et rencontres sont séparées par personnage. Une association ambiguë
+avec les anciennes données demande un choix explicite.
+
+La capture utilise Windows Graphics Capture lorsqu’il est disponible, avec
+repli sur la capture écran. Les traitements de reconnaissance et les images
+restent locaux. Les protections liées à la fenêtre réduite et à l’overlay Steam
+restent actives. Le lanceur automatique facultatif observe uniquement la
+présence du processus du jeu dans la session Windows ; il ne lit pas sa mémoire.
+
+La participation au classement est choisie par personnage. Un accord distinct,
+désactivé par défaut, permet de transmettre la classe de départ, le niveau,
+l’identifiant de l’équipement principal et le temps de jeu disponibles dans la
+copie de sauvegarde, avec la version et le type de compilation du tracker. Le
+serveur conserve le dernier instantané reçu sans le publier automatiquement.
+Le retrait arrête les nouveaux envois et conserve une demande de suppression
+à réessayer jusqu’à confirmation. La sauvegarde complète n’est pas envoyée.
+
+Les recherches d’utilisateurs du tracker réutilisent un cache local pendant
+24 heures, séparé par site, installation et personnage. Les pays des joueurs
+Steam sont des estimations lorsqu’ils sont disponibles ; un drapeau déduit
+d’une langue ne constitue pas une nationalité vérifiée.
+
+La version source ne transmet ces informations qu’à un site local explicitement
+configuré. Les signaux de présence et rapports au site public restent bloqués en
+développement. L’import des observations de rencontres Steam est réservé au
+développement local autorisé et n’est pas actif dans la distribution Store.
+
+Ce document prépare le package 1.0.12.0 ; il ne modifie pas à lui seul la politique
+publiée sur le site ou la fiche Microsoft Store.

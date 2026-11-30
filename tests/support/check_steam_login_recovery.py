@@ -35,10 +35,11 @@ with tempfile.TemporaryDirectory(prefix='tracker-steam-login-test-', ignore_clea
             browser = playwright.chromium.launch(executable_path=str(CHROME), headless=True)
             context = browser.new_context()
             context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url + '/') else route.abort())
-            state = {'login': 0, 'status': 0}
+            state = {'login': 0, 'status': 0, 'conflicts': 2, 'partial_identity': False}
             context.route('**/online-leaderboard/settings', lambda route: route.fulfill(json={
                 'enabled': True, 'configured': True, 'state': 'steam_login_required',
-                'steam_status_observe': True, 'steam_consent': False}))
+                'steam_status_observe': True, 'steam_consent': False,
+                'steam_observation_conflicts': state['conflicts'], 'partial_identity': state['partial_identity']}))
             def status(route):
                 state['status'] += 1
                 if state['login']:
@@ -51,14 +52,64 @@ with tempfile.TemporaryDirectory(prefix='tracker-steam-login-test-', ignore_clea
             context.route('**/online-leaderboard/steam-status?**', status)
             context.route('**/online-leaderboard/steam-login', login)
             page = context.new_page()
-            page.add_init_script("window.open = () => ({closed:false, close(){this.closed=true}, location:{href:''}})")
+            page.add_init_script("window.open = () => ({closed:false, close(){this.closed=true}, location:{href:''}}); const showDialog=HTMLDialogElement.prototype.showModal; HTMLDialogElement.prototype.showModal=function(){if(this.id!=='character-dialog') showDialog.call(this)}")
             page.goto(url, wait_until='load')
             page.wait_for_function("() => document.querySelector('#online_enabled') && document.querySelector('#online_steam_state').dataset.state === 'unavailable'", timeout=20000)
-            page.evaluate("() => document.querySelector('#online_enabled').dispatchEvent(new Event('change'))")
+            assert state['login'] == 0
+            page.evaluate("() => document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close())")
+            page.evaluate("() => { document.querySelector('.sprit').style.pointerEvents='none'; document.querySelector('#menu_button_settings').click(); document.querySelector('.online-ranking-tab').click(); }")
+            page.set_viewport_size({'width': 700, 'height': 850})
+            notice = page.locator('.online-observation-conflict')
+            assert notice.is_visible() and notice.get_attribute('role') == 'status'
+            assert notice.get_attribute('aria-live') == 'polite'
+            page.evaluate("() => launchLanguages('fra')")
+            assert 'Elles restent conservées localement' in notice.inner_text()
+            for language in page.evaluate('Object.keys(ELDEN_UI_PACKS)'):
+                page.evaluate('(language) => launchLanguages(language)', language)
+                expected = page.evaluate('ELDEN_UI_PACKS[uiCurrentLanguage()].modern.steam_observation_conflicts_notice')
+                assert notice.inner_text() == expected, language
+            page.set_viewport_size({'width': 320, 'height': 640})
+            notice.scroll_into_view_if_needed()
+            bounds = notice.bounding_box()
+            assert bounds['x'] >= 0 and bounds['x'] + bounds['width'] <= 321, bounds
+            assert notice.evaluate('(node) => node.scrollWidth <= node.clientWidth + 1')
+            page.set_viewport_size({'width': 700, 'height': 850})
+            state['conflicts'] = 0
+            page.reload(wait_until='load')
+            page.wait_for_function("() => document.querySelector('#online_enabled') && document.querySelector('#online_steam_state').dataset.state === 'unavailable'", timeout=20000)
+            assert notice.is_hidden()
+            state['conflicts'] = 2
+            state['partial_identity'] = True
+            page.reload(wait_until='load')
+            page.wait_for_function("() => document.querySelector('.online-observation-conflict') && !document.querySelector('.online-observation-conflict').hidden", timeout=20000)
+            assert page.locator('.online-main-status').text_content().strip()
+            state['partial_identity'] = False
+            page.reload(wait_until='load')
+            page.wait_for_function("() => document.querySelector('#online_enabled') && document.querySelector('#online_steam_state').dataset.state === 'unavailable'", timeout=20000)
+            page.evaluate("() => document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close())")
+            page.evaluate("() => { document.querySelector('.sprit').style.pointerEvents='none'; document.querySelector('#menu_button_settings').click(); document.querySelector('.online-ranking-tab').click(); }")
+            page.evaluate("() => launchLanguages('fra')")
+            print('Observation conflicts remain visible independently of priority states and are translated in 29 languages.')
+            button = page.locator('#online_steam_login_button')
+            row = page.locator('.online-steam-state-row')
+            assert button.is_visible() and button.is_enabled()
+            bounds, row_bounds = button.bounding_box(), row.bounding_box()
+            assert bounds['x'] >= 0 and bounds['x'] + bounds['width'] <= 700, bounds
+            assert bounds['y'] + bounds['height'] <= row_bounds['y'] + row_bounds['height'] + 1, (bounds, row_bounds)
+            page.locator('#online_steam_login_button').evaluate('(button) => button.click()')
             page.locator('dialog.online-dialog[open]').wait_for(state='visible')
-            page.locator('#online_accept').click()
             page.wait_for_function("() => document.querySelector('dialog.online-dialog').dataset.step === 'code'", timeout=10000)
             assert state['status'] >= 2 and state['login'] == 1, state
+            context.route('**/online-leaderboard/steam-confirm', lambda route: route.fulfill(status=409, json={'error':'steam_account_history_conflict'}))
+            page.locator('#online_steam_code').fill('12345678')
+            page.locator('#online_accept').click()
+            page.wait_for_function("() => document.querySelector('dialog.online-dialog').dataset.step === 'steam_account_history_conflict'")
+            page.evaluate("() => launchLanguages('fra')")
+            assert 'Les rencontres sont conservées' in page.locator('#online_dialog_text').inner_text()
+            for language in ('eng', 'deu', 'jap', 'ara'):
+                page.evaluate('(language) => launchLanguages(language)', language)
+                expected = page.evaluate("ELDEN_UI_PACKS[uiCurrentLanguage()].modern.steam_account_history_conflict")
+                assert page.locator('#online_dialog_text').inner_text() == expected
             print('Failed status check reaches explicit login and code confirmation.')
             context.close()
             # A modern server confirms the local proof without asking for a code.
@@ -80,16 +131,46 @@ with tempfile.TemporaryDirectory(prefix='tracker-steam-login-test-', ignore_clea
             context.route('**/online-leaderboard/steam-auto-confirm', auto_confirm)
             context.route('**/online-leaderboard/sync', lambda route: route.fulfill(json={'state':'success'}))
             page = context.new_page()
-            page.add_init_script("window.open = () => ({closed:false, close(){this.closed=true}, location:{href:''}})")
+            page.add_init_script("window.open = () => ({closed:false, close(){this.closed=true}, location:{href:''}}); const showDialog=HTMLDialogElement.prototype.showModal; HTMLDialogElement.prototype.showModal=function(){if(this.id!=='character-dialog') showDialog.call(this)}")
             page.goto(url, wait_until='load')
             page.wait_for_function("() => document.querySelector('#online_enabled') && document.querySelector('#online_steam_state').dataset.state === 'disconnected'", timeout=20000)
-            page.evaluate("() => document.querySelector('#online_enabled').dispatchEvent(new Event('change'))")
+            assert state['login'] == 0
+            page.evaluate("() => document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close())")
+            page.evaluate("() => { document.querySelector('.sprit').style.pointerEvents='none'; document.querySelector('#menu_button_settings').click(); document.querySelector('.online-ranking-tab').click(); }")
+            page.locator('#online_steam_login_button').evaluate('(button) => button.click()')
             page.locator('dialog.online-dialog[open]').wait_for(state='visible')
-            page.locator('#online_accept').click()
             page.wait_for_function("() => document.querySelector('dialog.online-dialog').dataset.step === 'success'", timeout=10000)
             assert state == {'login':1, 'confirm':1}, state
             assert page.locator('#online_steam_code').is_hidden()
+            assert page.locator('#online_steam_login_button').is_hidden()
             print('Automatic confirmation completes without a code.')
+            context.close()
+            # A verified Steam account already linked to encounter history must
+            # explain the conflict after automatic confirmation as well.
+            context = browser.new_context()
+            context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url + '/') else route.abort())
+            state = {'login':0}
+            context.route('**/online-leaderboard/settings', lambda route: route.fulfill(json={
+                'enabled':True, 'configured':True, 'state':'steam_login_required',
+                'steam_status_observe':True, 'steam_consent':False}))
+            context.route('**/online-leaderboard/steam-status?**', lambda route: route.fulfill(json={
+                'connected':False, 'confirmation_pending':bool(state['login'])}))
+            def conflict_login(route):
+                state['login'] += 1
+                route.fulfill(json={'url':'https://steamcommunity.com/openid/login?state=fixture', 'automatic':True})
+            context.route('**/online-leaderboard/steam-login', conflict_login)
+            context.route('**/online-leaderboard/steam-auto-confirm', lambda route: route.fulfill(status=409, json={'error':'steam_account_history_conflict'}))
+            page = context.new_page()
+            page.add_init_script("window.open = () => ({closed:false, close(){this.closed=true}, location:{href:''}}); const showDialog=HTMLDialogElement.prototype.showModal; HTMLDialogElement.prototype.showModal=function(){if(this.id!=='character-dialog') showDialog.call(this)}")
+            page.goto(url, wait_until='load')
+            page.wait_for_function("() => document.querySelector('#online_enabled') && document.querySelector('#online_steam_state').dataset.state === 'disconnected'", timeout=20000)
+            page.evaluate("() => document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close())")
+            page.evaluate("() => { document.querySelector('.sprit').style.pointerEvents='none'; document.querySelector('#menu_button_settings').click(); document.querySelector('.online-ranking-tab').click(); }")
+            page.locator('#online_steam_login_button').evaluate('(button) => button.click()')
+            page.wait_for_function("() => document.querySelector('dialog.online-dialog').dataset.step === 'steam_account_history_conflict'", timeout=10000)
+            page.evaluate("() => launchLanguages('fra')")
+            assert 'Les rencontres sont conservées' in page.locator('#online_dialog_text').inner_text()
+            print('Steam account conflict is explained for manual and automatic confirmation.')
             context.close()
             # Show the safe diagnostic returned by the tracker, in each language.
             context = browser.new_context()
@@ -101,11 +182,12 @@ with tempfile.TemporaryDirectory(prefix='tracker-steam-login-test-', ignore_clea
             context.route('**/online-leaderboard/steam-login', lambda route: route.fulfill(status=503, json={
                 'error':'unavailable', 'stage':'login', 'reason':'http', 'http_status':502, 'log_saved':True, 'diagnostic':'2026-11-16 - Steam connection: stage=login, reason=http, exception=HTTPError, http_status=502 <unsafe>'}))
             page = context.new_page()
-            page.add_init_script("window.open = () => ({closed:false, close(){this.closed=true}, location:{href:''}})")
+            page.add_init_script("window.open = () => ({closed:false, close(){this.closed=true}, location:{href:''}}); const showDialog=HTMLDialogElement.prototype.showModal; HTMLDialogElement.prototype.showModal=function(){if(this.id!=='character-dialog') showDialog.call(this)}")
             page.goto(url, wait_until='load')
             page.wait_for_function("() => document.querySelector('#online_enabled') && document.querySelector('#online_steam_state').dataset.state === 'unavailable'", timeout=20000)
-            page.evaluate("() => document.querySelector('#online_enabled').dispatchEvent(new Event('change'))")
-            page.locator('#online_accept').click()
+            page.evaluate("() => document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close())")
+            page.evaluate("() => { document.querySelector('.sprit').style.pointerEvents='none'; document.querySelector('#menu_button_settings').click(); document.querySelector('.online-ranking-tab').click(); }")
+            page.locator('#online_steam_login_button').evaluate('(button) => button.click()')
             page.wait_for_function("() => document.querySelector('dialog.online-dialog').dataset.step === 'offline'", timeout=10000)
             block = page.locator('#online_diagnostic')
             assert block.is_visible()

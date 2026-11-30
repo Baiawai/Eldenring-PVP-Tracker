@@ -57,6 +57,7 @@
     let autoLoadBlocked = false;
     let poller = null;
     let storage = null, mutationPending = false, storageRequest = 0;
+    let archiveView = null, scopeRevision = 0;
     const storageSize = document.getElementById('history_storage_size');
     const storageNote = document.getElementById('history_storage_note');
     const purge = document.getElementById('history_purge');
@@ -65,6 +66,164 @@
     const actionStatus = document.getElementById('history_action_status');
     const monitorNote = document.getElementById('history_monitor_note');
     const tr = (key, fallback) => window.uiT ? window.uiT(key, fallback) : fallback;
+    const dataScope = () => window.trackerDataScope && window.trackerDataScope.get() === 'unassigned' ? 'unassigned' : 'current';
+    // Upgrade the server-cached template too, without restarting a running tracker.
+    if (!list.closest('.history-journal')) {
+        const journal = element('div', 'history-journal');
+        const toolbar = element('div', 'history-toolbar');
+    const heading = panel.querySelector('.players-list-heading');
+        const filters = panel.querySelector('.history-controls');
+        list.before(journal);
+        journal.appendChild(toolbar);
+        if (heading) toolbar.appendChild(heading);
+        if (filters) toolbar.appendChild(filters);
+        journal.append(list, more);
+    }
+    // Build controls in JavaScript so a server-cached older template is upgraded too.
+    let filters = mode.closest('.history-controls');
+    if (!filters) {
+        filters = element('div', 'history-controls');
+        modeLabelNode.before(filters);
+        filters.append(modeLabelNode, mode);
+    }
+    const categoryFilter = element('div', 'history-filter');
+    modeLabelNode.before(categoryFilter);
+    categoryFilter.append(modeLabelNode, mode);
+    function filterControl(id, key, fallback, input) {
+        const group = element('div', 'history-filter');
+        const label = element('label', '', fallback);
+        label.htmlFor = id;
+        label.dataset.i18n = key;
+        label.dataset.i18nFr = fallback;
+        input.id = id;
+        group.append(label, input);
+        filters.appendChild(group);
+        return input;
+    }
+    const eventType = document.createElement('select');
+    [['all', 'history_type_all', 'Tous les types'], ['detection', 'history_type_detection', 'Détection'],
+        ['steam', 'history_type_steam', 'Rencontre Steam'], ['monitor', 'history_type_monitor', 'Suivi']]
+        .forEach(([value, key, fallback]) => {
+            const option = new Option(fallback, value);
+            option.dataset.i18n = key;
+            option.dataset.i18nFr = fallback;
+            eventType.add(option);
+        });
+    filterControl('history_type_filter', 'history_type', 'Type', eventType);
+    const search = document.createElement('input');
+    search.type = 'search';
+    search.maxLength = 200;
+    search.placeholder = 'Joueur ou événement';
+    search.dataset.i18nPlaceholder = 'history_search_placeholder';
+    filterControl('history_search', 'history_search', 'Rechercher', search);
+    const fromDate = document.createElement('input');
+    fromDate.type = 'date';
+    filterControl('history_from_date', 'history_from_date', 'Du', fromDate);
+    const toDate = document.createElement('input');
+    toDate.type = 'date';
+    filterControl('history_to_date', 'history_to_date', 'Au', toDate);
+    const resetFilters = element('button', 'history-filter-reset', 'Réinitialiser');
+    resetFilters.type = 'button';
+    resetFilters.dataset.i18n = 'history_filters_reset';
+    resetFilters.dataset.i18nFr = 'Réinitialiser';
+    filters.appendChild(resetFilters);
+    const filterStatus = element('p', 'history-filter-status');
+    filterStatus.id = 'history_filter_status';
+    filterStatus.setAttribute('role', 'status');
+    fromDate.setAttribute('aria-describedby', filterStatus.id);
+    toDate.setAttribute('aria-describedby', filterStatus.id);
+    filters.appendChild(filterStatus);
+    // Use the same right-hand modal drawer as the Players page. Move the
+    // existing controls rather than duplicating their state or listeners.
+    const filterButton = element('button', 'players-filter-toggle history-filter-toggle');
+    filterButton.type = 'button';
+    filterButton.setAttribute('aria-haspopup', 'dialog');
+    filterButton.setAttribute('aria-expanded', 'false');
+    filterButton.setAttribute('aria-controls', 'history-filter-dialog');
+    filterButton.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18l-7 8v5l-4 2v-7z"/></svg><span class="history-filter-toggle-label"></span><span class="players-filter-count" hidden></span>';
+    filters.before(filterButton);
+    const filterDialog = element('dialog', 'players-filter-dialog history-filter-dialog');
+    filterDialog.id = 'history-filter-dialog';
+    filterDialog.setAttribute('aria-labelledby', 'history-filter-title');
+    filterDialog.innerHTML = '<div class="players-filter-dialog-header"><h2 id="history-filter-title"></h2><button type="button" class="players-filter-dialog-close history-filter-dialog-close">×</button></div><p class="players-filter-dialog-hint"></p><div class="players-filter-dialog-content"></div>';
+    filterDialog.querySelector('.players-filter-dialog-content').appendChild(filters);
+    panel.appendChild(filterDialog);
+    const closeFilterDialog = () => { if (filterDialog.open) filterDialog.close(); };
+    filterButton.addEventListener('click', () => {
+        if (filterDialog.open) return;
+        filterDialog.showModal();
+        filterButton.setAttribute('aria-expanded', 'true');
+        filterDialog.querySelector('.history-filter-dialog-close').focus();
+    });
+    filterDialog.querySelector('.history-filter-dialog-close').addEventListener('click', closeFilterDialog);
+    filterDialog.addEventListener('close', () => {
+        filterButton.setAttribute('aria-expanded', 'false');
+        if (!panel.hidden) filterButton.focus({preventScroll:true});
+    });
+    filterDialog.addEventListener('click', event => {
+        if (event.target !== filterDialog) return;
+        const bounds = filterDialog.getBoundingClientRect();
+        if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeFilterDialog();
+    });
+    function updateFilterIndicator() {
+        const active = Number(mode.value !== 'all') + Number(eventType.value !== 'all') +
+            Number(Boolean(search.value.trim())) + Number(Boolean(fromDate.value)) + Number(Boolean(toDate.value));
+        const badge = filterButton.querySelector('.players-filter-count');
+        badge.textContent = active ? String(active) : '';
+        badge.hidden = !active;
+        filterButton.classList.toggle('has-active-filters', Boolean(active));
+    }
+    function translateFilters() {
+        filters.querySelectorAll('[data-i18n]').forEach(node => {
+            node.textContent = tr(node.dataset.i18n, node.dataset.i18nFr || node.textContent);
+        });
+        search.placeholder = tr('history_search_placeholder', 'Joueur ou événement');
+        const title = tr('history_filter_drawer', 'Filtre');
+        filterButton.querySelector('.history-filter-toggle-label').textContent = title;
+        filterDialog.querySelector('#history-filter-title').textContent = title;
+        filterDialog.querySelector('.history-filter-dialog-close').setAttribute('aria-label', tr('initialization_close', 'Fermer'));
+        filterDialog.querySelector('.players-filter-dialog-hint').textContent = tr('players_filters_immediate', 'Les filtres s’appliquent immédiatement.');
+    }
+    translateFilters();
+    let searchTimer = null;
+    const heading = panel.querySelector('.players-list-heading');
+    if (heading) {
+        heading.classList.add('history-list-heading');
+        const title = heading.querySelector('h2');
+        if (title) {
+            title.id = 'history_events_title';
+            list.setAttribute('aria-labelledby', title.id);
+        }
+    }
+    if (!more.closest('.history-footer')) {
+        const footer = element('div', 'history-footer');
+        more.before(footer);
+        footer.appendChild(more);
+    }
+    const table = element('table', 'history-table');
+    const tableHead = table.createTHead();
+    const headerRow = tableHead.insertRow();
+    const columns = [['date', 'Date'], ['history_event', 'Événement'], ['history_category', 'Catégorie'],
+        ['history_type', 'Type'], ['history_result', 'Résultat'], ['history_player', 'Joueur']];
+    columns.forEach(([key, fallback]) => {
+        const cell = element('th', '', tr(key, fallback));
+        cell.scope = 'col';
+        headerRow.appendChild(cell);
+    });
+    const tableBody = table.createTBody();
+    const rowSignatures = new WeakMap();
+    let emptyState = 'empty';
+    list.replaceChildren(table);
+    list.removeAttribute('aria-live');
+    list.setAttribute('role', 'region');
+    count.setAttribute('role', 'status');
+    const archiveBanner = element('div', 'history-archive-view');
+    const archiveLabel = element('span', 'history-archive-view-label');
+    const archiveReturn = element('button', 'players-filter');
+    archiveReturn.type = 'button';
+    archiveBanner.hidden = true;
+    archiveBanner.append(archiveLabel, archiveReturn);
+    list.before(archiveBanner);
     // Keep the journal scrollable without pushing the archive controls away.
     list.tabIndex = 0;
     const moreError = element('p', 'history-action-status');
@@ -85,7 +244,8 @@
     function historicalOpponent(line) {
         const templates = ['Vous remportez la victoire contre {opponent} !', 'Vous avez perdu contre {opponent}.', 'Le combat s’achève par une égalité avec {opponent}.'];
         Object.values(window.ELDEN_UI_PACKS || {}).forEach(function(pack) {
-            if (pack.modern) templates.push(pack.modern.victory_against, pack.modern.defeat_against, pack.modern.draw_against);
+            if (pack.modern) templates.push(pack.modern.victory_against, pack.modern.defeat_against, pack.modern.draw_against,
+                pack.modern.history_legacy_victory_against, pack.modern.history_legacy_defeat_against, pack.modern.history_legacy_draw_against);
         });
         for (const template of templates) {
             if (typeof template !== 'string' || !template.includes('{opponent}')) continue;
@@ -99,13 +259,54 @@
     // History stores the text as observed at the time. Translate only known
     // tracker templates; never guess at an arbitrary player name or OCR text.
     let recordedRolePrefixes = null;
+    function historyUnexpectedEnd(text, metadata) {
+        if (metadata && metadata.event_type === 'unexpected_end') return true;
+        const first = String(text || '').split('\n', 1)[0].trim();
+        const values = [
+            'Le combattant a quitté le combat', 'Tous les combattants ont quitté le combat',
+            'Une erreur de connexion est survenue', 'Erreur de suivi du combat', 'Fin du combat'
+        ];
+        Object.values(window.ELDEN_UI_PACKS || {}).forEach(function(pack) {
+            if (pack.backend) [0, 1, 3, 11, 13, 21].forEach(index => values.push(pack.backend[index]));
+        });
+        return !!first && values.some(value => typeof value === 'string' && value.split(/<br\s*\/?\s*>/i)[0].trim() === first);
+    }
+    function historyResultHasDuration(text, metadata) {
+        const first = String(text || '').split('\n', 1)[0].trim();
+        if (historyUnexpectedEnd(text, metadata)) return true;
+        if (historicalOpponent(first) || (metadata && metadata.outcome && ['victory', 'defeat', 'draw'].includes(metadata.outcome))) return true;
+        const fallback = ['Vous remportez la victoire !', 'Vous avez perdu', "Le combat s'achève par une égalité"];
+        const values = [...fallback];
+        Object.values(window.ELDEN_UI_PACKS || {}).forEach(function(pack) {
+            if (pack.backend) [10, 12, 20].forEach(index => values.push(pack.backend[index]));
+        });
+        return values.some(value => typeof value === 'string' && value.trim() === first);
+    }
+    // Older invasion-return events were recorded in the game language. The
+    // server identifies only complete catalog matches; never rewrite arbitrary
+    // OCR text or player names based on a guessed phrase.
+    const returnNoticeLabels = {
+        tracking_return_world: 'Retour dans votre monde…',
+        tracking_host_objective_return: 'L’Hôte des Doigts a accompli son objectif. Retour dans votre monde.',
+        tracking_host_objective_far_return: 'L’Hôte des Doigts a accompli son objectif à distance. Retour dans votre monde.'
+    };
+    function localizedReturnNotice(entry, text) {
+        const key = entry.return_notice_key;
+        return entry.kind === 'detection' && Object.prototype.hasOwnProperty.call(returnNoticeLabels, key)
+            ? tr(key, returnNoticeLabels[key]) : text;
+    }
     function localizedHistoryLine(line, metadata) {
-        const frenchBackend = {4:'En attente de joueur(s)', 8:'Tous les combattants sont rassemblés',
+        const frenchBackend = {4:'Veuillez attendre que tous les combattants soient rassemblés.', 8:'Tous les combattants sont rassemblés',
             9:'Début du combat', 10:'Vous remportez la victoire !', 12:'Vous avez perdu',
             20:'Le combat s\'achève par une égalité'};
         const packs = Object.values(window.ELDEN_UI_PACKS || {});
         for (const [index, french] of Object.entries(frenchBackend)) {
             const candidates = [french, ...packs.map(pack => pack.backend && pack.backend[Number(index)])];
+            // Older history entries retain the former waiting label in the
+            // language used when the event was recorded.
+            if (Number(index) === 4) {
+                candidates.push('En attente de joueur(s)', ...packs.map(pack => pack.modern && pack.modern.arena_waiting_legacy));
+            }
             if (candidates.some(value => typeof value === 'string' && !/<br\s*\/?\s*>/i.test(value) && value.trim() === line.trim())) {
                 const language = window.uiCurrentLanguage ? window.uiCurrentLanguage() : 'fra';
                 const target = window.ELDEN_UI_PACKS?.[language]?.backend?.[Number(index)] || french;
@@ -122,12 +323,27 @@
         for (const [key, french, placeholder] of templates) {
             const marker = '{' + placeholder + '}';
             const candidates = [french, ...packs.map(pack => pack.modern && pack.modern[key])];
+            // UI copy may evolve after events have been stored. Optional
+            // legacy templates retain recognition without changing user data.
+            candidates.push(...packs.map(pack => pack.modern && pack.modern['history_legacy_' + key]));
             for (const template of candidates) {
                 if (typeof template !== 'string' || !template.includes(marker)) continue;
                 const pieces = template.split(marker);
                 if (pieces.length !== 2 || !line.startsWith(pieces[0]) || !line.endsWith(pieces[1])) continue;
                 const name = line.slice(pieces[0].length, pieces[1] ? -pieces[1].length : undefined);
                 if (!name || (placeholder === 'opponent' && metadata.opponent && metadata.opponent !== name)) continue;
+                if (placeholder === 'opponent' && metadata.opponent === name) {
+                    // The player already has a dedicated column. Keep older
+                    // unstructured entries intact when that column is empty.
+                    const result = {
+                        victory_against: [10, 'Vous remportez la victoire !'],
+                        defeat_against: [12, 'Vous avez perdu'],
+                        draw_against: [20, "Le combat s'achève par une égalité"]
+                    }[key];
+                    const language = window.uiCurrentLanguage ? window.uiCurrentLanguage() : 'fra';
+                    return (window.ELDEN_UI_PACKS?.[language]?.backend?.[result[0]] || result[1])
+                        .replace(/<br\s*\/?\s*>/gi, ' ').trim();
+                }
                 return tr(key, french).replace(marker, () => name);
             }
         }
@@ -188,9 +404,10 @@
             storageNote.textContent = tr(storageNote.dataset.i18n, storageNote.dataset.i18nFr);
         }
         const stopped = !storage.monitor_running;
-        purge.disabled = archive.disabled = mutationPending || !stopped || storage.history.events === 0;
+        const readOnly = dataScope() === 'unassigned';
+        purge.disabled = archive.disabled = readOnly || mutationPending || !stopped || storage.history.events === 0;
         if (stopped) window.uiSetStatus(monitorNote);
-        else window.uiSetStatus(monitorNote, 'history_stop_required', 'Arrête le suivi pour archiver ou purger l’historique.');
+        else window.uiSetStatus(monitorNote, 'history_stop_required', 'Arrêtez le suivi pour archiver ou purger l’historique.');
         archiveList.replaceChildren();
         if (!storage.archives.length) {
             archiveList.appendChild(element('p', 'history-archives-empty', tr('history_archives_empty', 'Aucune archive pour le moment.')));
@@ -202,16 +419,29 @@
             const date = element('time', '', formatDate(item.created_at));
             date.dateTime = item.created_at.replace(' ', 'T');
             const summary = element('span', '', new Intl.NumberFormat(document.documentElement.lang || undefined).format(item.events) + ' ' + tr('history_archive_events', 'événements') + ' · ' + tr('history_archive_data', 'données chiffrées') + ' : ' + formatSize(item.bytes));
-            const restore = element('button', '', tr('history_restore', 'Restaurer'));
-            restore.type = 'button'; restore.disabled = mutationPending || !stopped;
-            restore.setAttribute('aria-label', tr('history_restore', 'Restaurer') + ' : ' + formatDate(item.created_at));
-            restore.addEventListener('click', () => mutate('/history-archives/' + item.id + '/restore', 'restore'));
-            const remove = element('button', '', tr('history_archive_delete', 'Supprimer'));
-            remove.type = 'button'; remove.disabled = mutationPending || !stopped;
-            remove.setAttribute('aria-label', tr('history_archive_delete', 'Supprimer') + ' : ' + formatDate(item.created_at));
-            remove.addEventListener('click', () => mutate('/history-archives/' + item.id + '/delete', 'delete'));
             const actions = element('div', 'history-archive-actions');
-            actions.append(restore, remove);
+            if (readOnly) {
+                const view = element('button', '', tr('history_archive_view', 'Consulter'));
+                view.type = 'button';
+                view.setAttribute('aria-label', tr('history_archive_view', 'Consulter') + ' : ' + formatDate(item.created_at));
+                view.addEventListener('click', function() {
+                    if (panel.hidden) button.click();
+                    archiveView = item;
+                    generation++; entries = []; hasMore = false; autoLoadBlocked = false;
+                    list.scrollTop = 0; render(); load('initial');
+                });
+                actions.appendChild(view);
+            } else {
+                const restore = element('button', '', tr('history_restore', 'Restaurer'));
+                restore.type = 'button'; restore.disabled = mutationPending || !stopped;
+                restore.setAttribute('aria-label', tr('history_restore', 'Restaurer') + ' : ' + formatDate(item.created_at));
+                restore.addEventListener('click', () => mutate('/history-archives/' + item.id + '/restore', 'restore'));
+                const remove = element('button', '', tr('history_archive_delete', 'Supprimer'));
+                remove.type = 'button'; remove.disabled = mutationPending || !stopped;
+                remove.setAttribute('aria-label', tr('history_archive_delete', 'Supprimer') + ' : ' + formatDate(item.created_at));
+                remove.addEventListener('click', () => mutate('/history-archives/' + item.id + '/delete', 'delete'));
+                actions.append(restore, remove);
+            }
             details.append(date, summary); row.append(details, actions); archiveList.appendChild(row);
         });
     }
@@ -219,7 +449,7 @@
         if (!storageSize) return;
         const version = ++storageRequest;
         try {
-            const response = await fetch('/history-storage', {cache:'no-store'});
+            const response = await fetch('/history-storage' + (dataScope() === 'unassigned' ? '?scope=unassigned' : ''), {cache:'no-store'});
             if (!response.ok) throw new Error('storage');
             const result = await response.json();
             if (result.request !== 'success') throw new Error('storage');
@@ -232,22 +462,27 @@
         }
     }
     async function mutate(url, kind) {
-        if (mutationPending) return;
+        if (mutationPending || dataScope() === 'unassigned' || !storage) return;
+        const revision = scopeRevision;
         const confirmation = kind === 'purge'
-            ? tr('history_purge_confirm', 'Supprimer définitivement tout l’historique actif, y compris les rencontres Steam ? Les archives, captures et statistiques sont conservées.')
+            ? tr('history_purge_scope_confirm', 'Supprimer définitivement l’historique actif affiché, y compris les rencontres Steam ? Les autres personnages, archives, captures et statistiques sont conservés.')
             : kind === 'archive'
-                ? tr('history_archive_confirm', 'Archiver tout l’historique actif et le retirer de la liste de l’historique ? Les rencontres Steam seront aussi archivées. Les captures et statistiques sont conservées.')
+                ? tr('history_archive_scope_confirm', 'Archiver l’historique actif affiché, y compris les rencontres Steam ? Les autres personnages, captures et statistiques sont conservés.')
                 : kind === 'delete'
-                    ? tr('history_archive_delete_confirm', 'Supprimer définitivement cette archive ? L’historique actif, les captures et les statistiques sont conservés.')
-                    : tr('history_restore_confirm', 'Restaurer les événements absents de cette archive dans l’historique actif ? L’archive sera conservée.');
+                    ? tr('history_archive_scope_delete_confirm', 'Supprimer les événements affichés dans cette archive ? Les autres personnages, l’historique actif, les captures et les statistiques sont conservés.')
+                    : tr('history_restore_scope_confirm', 'Restaurer les événements affichés de cette archive dans l’historique actif ? L’archive est conservée.');
         if (!window.confirm(confirmation)) return;
         mutationPending = true; renderStorage(); window.uiSetStatus(actionStatus);
         try {
-            const response = await fetch(url, {method:'POST'});
+            const query = new URLSearchParams();
+            if (Object.hasOwn(storage, 'character_id')) query.set('expected_character', storage.character_id || '');
+            const response = await fetch(url + (query.size ? '?' + query.toString() : ''), {method:'POST'});
             const result = await response.json();
+            if (revision !== scopeRevision) return;
             if (!response.ok || result.request !== 'success') {
                 if (result.reason === 'monitor_running') throw new Error('monitor_running');
                 if (result.reason === 'empty') throw new Error('empty');
+                if (result.reason === 'archive_id_conflict') throw new Error('archive_id_conflict');
                 throw new Error('request');
             }
             if (kind === 'purge') window.uiSetStatus(actionStatus, 'history_purge_done', 'Historique actif purgé.');
@@ -259,9 +494,10 @@
                 load('initial');
             }
         } catch (error) {
-            if (error.message === 'monitor_running') window.uiSetStatus(actionStatus, 'history_stop_required', 'Arrête le suivi pour archiver ou purger l’historique.');
+            if (error.message === 'monitor_running') window.uiSetStatus(actionStatus, 'history_stop_required', 'Arrêtez le suivi pour archiver ou purger l’historique.');
             else if (error.message === 'empty') window.uiSetStatus(actionStatus, 'history_archive_empty_error', 'Il n’y a aucun événement à archiver.');
-            else window.uiSetStatus(actionStatus, 'history_action_error', 'L’opération a échoué. Réessaie.');
+            else if (error.message === 'archive_id_conflict') window.uiSetStatus(actionStatus, 'history_archive_id_conflict', 'Impossible de restaurer cette archive : un autre événement utilise le même identifiant. L’archive et l’historique sont conservés.');
+            else window.uiSetStatus(actionStatus, 'history_action_error', 'L’opération a échoué. Réessayez.');
         } finally { mutationPending = false; await refreshStorage(); }
     }
     if (purge && archive) {
@@ -289,47 +525,80 @@
         updateStorageVisibility();
     }
     function render(preservePosition) {
-        const anchor = preservePosition && Array.from(list.querySelectorAll('.history-entry')).find(card => card.getBoundingClientRect().bottom > list.getBoundingClientRect().top);
+        archiveBanner.hidden = !archiveView;
+        archiveLabel.textContent = archiveView ? tr('history_archives_title', 'Archives') + ' · ' + formatDate(archiveView.created_at) : '';
+        archiveReturn.textContent = tr('history_archive_return', 'Historique actif');
+        columns.forEach(([key, fallback], index) => { headerRow.cells[index].textContent = tr(key, fallback); });
+        const anchor = preservePosition && Array.from(tableBody.querySelectorAll('.history-entry')).find(card => card.getBoundingClientRect().bottom > tableHead.getBoundingClientRect().bottom);
         const anchorId = anchor && anchor.dataset.historyId;
         const anchorOffset = anchor && anchor.getBoundingClientRect().top;
-        list.replaceChildren();
         count.textContent = window.uiCurrentLanguage && window.uiCurrentLanguage() !== 'fra' ? tr('events_shown', 'Événements affichés') + ' : ' + entries.length : entries.length + (entries.length === 1 ? ' événement affiché' : ' événements affichés');
         more.hidden = !hasMore;
         if (!entries.length) {
-            list.appendChild(element('div', 'history-empty tracker-frame', tr('history_category_empty', 'Aucun événement enregistré pour cette catégorie.')));
+            const labels = {
+                empty:['history_category_empty', 'Aucun événement enregistré pour cette catégorie.'],
+                invalid:['history_filter_dates_invalid', 'La date de début doit précéder la date de fin.'],
+                loading:['history_loading', 'Chargement de l’historique…'],
+                error:['history_error', 'Impossible de charger l’historique. Réessayez dans un instant.']
+            };
+            const row = element('tr');
+            const cell = element('td', 'history-empty', tr(...labels[emptyState]));
+            cell.colSpan = columns.length;
+            cell.setAttribute('role', 'status');
+            row.appendChild(cell);
+            tableBody.replaceChildren(row);
             return;
         }
-        const fragment = document.createDocumentFragment();
+        const existing = new Map(Array.from(tableBody.querySelectorAll('.history-entry')).map(row => [row.dataset.historyId, row]));
+        const ids = new Set(entries.map(entry => String(entry.id)));
+        Array.from(tableBody.children).forEach(row => { if (!ids.has(row.dataset.historyId)) row.remove(); });
+        let cursor = tableBody.firstElementChild;
         entries.forEach(function(entry) {
-            const card = element('article', 'history-entry tracker-frame');
+            const signature = JSON.stringify([window.uiCurrentLanguage ? window.uiCurrentLanguage() : 'fra', entry]);
+            const previous = existing.get(String(entry.id));
+            if (previous && rowSignatures.get(previous) === signature) {
+                if (previous !== cursor) tableBody.insertBefore(previous, cursor);
+                cursor = previous.nextElementSibling;
+                return;
+            }
+            const card = element('tr', 'history-entry');
             card.dataset.historyId = entry.id;
-            const time = element('time', '', formatDate(entry.date));
+            const date = element('td', 'history-date');
+            const time = element('time');
+            const dateParts = formatDate(entry.date).split(' · ');
+            time.appendChild(element('span', '', dateParts[0]));
+            if (dateParts[1]) time.appendChild(element('span', 'history-clock', dateParts[1]));
             time.dateTime = entry.date.replace(' ', 'T');
-            const message = element('div', 'history-message');
-            let text = entry.message;
+            date.appendChild(time);
+            const message = element('td', 'history-message');
+            let text = localizedReturnNotice(entry, entry.message);
             if (!window.uiCurrentLanguage || window.uiCurrentLanguage() === 'fra') text = text.replace(/^Coopérateur adverse(?= (?:arrivé|reparti|renvoyé|mort|observé))/,'Allié adverse');
             if (entry.kind === 'monitor_start') text = tr('monitor_started', 'Suivi démarré');
             if (entry.kind === 'monitor_stop') text = tr('history_monitor_stopped', 'Suivi arrêté');
             if (entry.kind === 'monitor_error') text = tr('history_monitor_error', 'Suivi arrêté à cause d’une erreur');
             if (entry.metadata && entry.kind && entry.kind.startsWith('steam_')) {
                 const label = entry.kind === 'steam_encounter' ? tr('steam_history_encounter', 'Joueur Steam rencontré') : null;
-                if (label) {
-                    text = label + ' : ' + (entry.metadata.name || entry.metadata.id);
-                    if (entry.mode === 'Arena' && entry.metadata.outcome) {
-                        const outcome = ({victory:tr('victory','Victoire'), defeat:tr('defeat','Défaite'), draw:tr('draw','Égalité')})[entry.metadata.outcome];
-                        if (outcome) text += ' · ' + outcome;
-                    }
+                if (label && (entry.metadata.name || entry.metadata.id)) {
+                    text = label;
                 }
             }
-            text = text.replace(/Time:/g, tr('time', 'Temps') + ':');
+            const durationLabels = {
+                Arena:['duration_arena', 'Durée de votre duel'],
+                Invasion:['duration_invasion', 'Durée de l’invasion'],
+                Defense:['duration_defense', 'Durée de présence de l’envahisseur']
+            };
+            const duration = entry.kind === 'detection' && historyResultHasDuration(text, entry.metadata) && durationLabels[entry.mode];
+            text = text.replace(/Time:/g, duration ? tr(duration[0], duration[1]) + ' :' : tr('time', 'Temps') + ':');
             text.split('\n').forEach(function(line, i) {
                 const metadata = entry.metadata || {};
+                const simplifiedResult = entry.kind === 'detection' && metadata.opponent && historicalOpponent(line) === metadata.opponent;
                 if (entry.kind === 'detection') line = localizedHistoryLine(line, metadata);
                 if (i) message.appendChild(document.createElement('br'));
                 const translatedWarnings = Object.values(window.ELDEN_UI_PACKS || {}).map(pack => pack.modern.inventory_warning);
                 const span = element('span', line.startsWith('Pensez à retirer') || translatedWarnings.includes(line) ? 'history-warning' : '');
                 const steamEvent = entry.kind && entry.kind.startsWith('steam_');
-                const name = i === 0 ? (steamEvent ? (metadata.name || metadata.id || '') : (metadata.opponent || historicalOpponent(line))) : '';
+                const simplifiedSteam = entry.kind === 'steam_encounter' && (metadata.name || metadata.id);
+                const name = i === 0 && !simplifiedResult && !simplifiedSteam ? (steamEvent ? (metadata.name || metadata.id || '') : (metadata.opponent || historicalOpponent(line))) : '';
                 appendPlayerName(span, line, name, steamEvent ? 'steam' : (metadata.opponent_source || ''), steamEvent ? String(metadata.id || '') : '');
                 message.appendChild(span);
             });
@@ -338,10 +607,35 @@
                 window.appendIpCountry(country, entry.metadata.country_code);
                 message.appendChild(country);
             }
-            card.append(time, message, element('span', 'history-mode', modeLabel(entry.mode)));
-            fragment.appendChild(card);
+            const category = element('td', 'history-category');
+            const badge = element('span', 'history-mode', modeLabel(entry.mode));
+            badge.dataset.mode = entry.mode;
+            category.appendChild(badge);
+            const type = element('td', 'history-event-type');
+            const eventTypeLabel = entry.kind === 'detection' ? tr('history_type_detection', 'Détection')
+                : entry.kind && entry.kind.startsWith('steam_') ? tr('history_type_steam', 'Rencontre Steam')
+                : entry.kind && entry.kind.startsWith('monitor_') ? tr('history_type_monitor', 'Suivi') : '—';
+            type.textContent = eventTypeLabel;
+            const metadata = entry.metadata && typeof entry.metadata === 'object' ? entry.metadata : {};
+            const resultLabel = ({victory:tr('victory', 'Victoire'), defeat:tr('defeat', 'Défaite'),
+                draw:tr('draw', 'Égalité')})[metadata.outcome] || '—';
+            const result = element('td', 'history-result', resultLabel);
+            const player = element('td', 'history-player');
+            const steamEvent = entry.kind && entry.kind.startsWith('steam_');
+            const playerName = steamEvent ? (metadata.name || metadata.id || '') : (metadata.opponent || '');
+            if (typeof playerName === 'string' && playerName) {
+                appendPlayerName(player, playerName, playerName, steamEvent ? 'steam' : (metadata.opponent_source || ''),
+                    steamEvent ? String(metadata.id || '') : '');
+            } else player.textContent = '—';
+            card.append(date, message, category, type, result, player);
+            rowSignatures.set(card, signature);
+            if (previous) {
+                if (previous === cursor) cursor = previous.nextElementSibling;
+                previous.remove();
+            }
+            tableBody.insertBefore(card, cursor);
+            cursor = card.nextElementSibling;
         });
-        list.appendChild(fragment);
         if (anchorId) {
             const replacement = Array.from(list.querySelectorAll('.history-entry')).find(card => card.dataset.historyId === anchorId);
             if (replacement) list.scrollTop += replacement.getBoundingClientRect().top - anchorOffset;
@@ -352,15 +646,23 @@
         if (list.scrollHeight - list.clientHeight - list.scrollTop <= 160) load('older');
     }
     async function load(kind) {
-        if (loading || panel.hidden) return;
+        if (loading || panel.hidden || (fromDate.value && toDate.value && fromDate.value > toDate.value)) return;
         if (kind !== 'refresh') moreError.hidden = true;
         const version = generation;
         const filter = mode.value;
         const before = kind === 'older' && entries.length ? entries[entries.length - 1].id : 0;
         loading = true;
         more.disabled = true;
+        list.setAttribute('aria-busy', 'true');
+        if (!entries.length && kind !== 'refresh') { emptyState = 'loading'; render(); }
         try {
             const query = new URLSearchParams({mode:filter});
+            if (eventType.value !== 'all') query.set('type', eventType.value);
+            if (search.value.trim()) query.set('q', search.value.trim());
+            if (fromDate.value) query.set('from_date', fromDate.value);
+            if (toDate.value) query.set('to_date', toDate.value);
+            if (dataScope() === 'unassigned') query.set('scope', 'unassigned');
+            if (archiveView) query.set('archive_id', String(archiveView.id));
             if (before) query.set('before', String(before));
             const response = await fetch('/detection-history?' + query.toString(), {cache:'no-store'});
             if (!response.ok) throw new Error('history request failed');
@@ -387,32 +689,35 @@
                 }
                 const fresh = new Map(refreshed.map(entry => [entry.id, entry]));
                 const added = refreshed.filter(entry => !known.has(entry.id));
-                if (!added.length && entries.every(entry => !fresh.has(entry.id) || JSON.stringify(entry) === JSON.stringify(fresh.get(entry.id)))) return;
+                if (!added.length && (entries.length || emptyState === 'empty') && entries.every(entry => !fresh.has(entry.id) || JSON.stringify(entry) === JSON.stringify(fresh.get(entry.id)))) return;
                 entries = added.concat(entries.map(entry => fresh.get(entry.id) || entry));
                 if (!entries.length || entries.length <= data.events.length) hasMore = data.has_more;
             } else {
                 entries = data.events;
                 hasMore = data.has_more;
             }
+            emptyState = 'empty';
             render(kind === 'older' || (kind === 'refresh' && list.scrollTop > 0));
         } catch (error) {
             if (version === generation && !panel.hidden && kind !== 'refresh') {
                 if (kind === 'older') {
                     autoLoadBlocked = true;
-                    moreError.textContent = tr('history_error', 'Impossible de charger l’historique. Réessaie dans un instant.');
+                    moreError.textContent = tr('history_error', 'Impossible de charger l’historique. Réessayez dans un instant.');
                     moreError.hidden = false;
                 }
-                else list.replaceChildren(element('div', 'history-empty tracker-frame', tr('history_error', 'Impossible de charger l’historique. Réessaie dans un instant.')));
+                else { emptyState = 'error'; render(); }
             }
         } finally {
             loading = false;
             more.disabled = false;
-            if (version !== generation && !panel.hidden) load('initial');
+            list.setAttribute('aria-busy', 'false');
+            if (version !== generation && !panel.hidden && !searchTimer) load('initial');
             else if (!panel.hidden && kind !== 'refresh') requestAnimationFrame(maybeLoadOlder);
         }
     }
     function closeHistory() {
         panel.hidden = true;
+        closeFilterDialog();
         button.classList.remove('active');
         generation++;
         if (poller) clearInterval(poller);
@@ -426,6 +731,7 @@
         });
         panel.hidden = false;
         button.classList.add('active');
+        archiveView = null;
         entries = [];
         hasMore = false;
         autoLoadBlocked = false;
@@ -437,20 +743,60 @@
     ['menu_button_captures', 'menu_button_multi', 'menu_button_settings', 'menu_button_players', 'menu_button_info', 'start'].forEach(function(id) {
         document.getElementById(id).addEventListener('click', closeHistory);
     });
-    mode.addEventListener('change', function() {
+    function filtersChanged() {
+        updateFilterIndicator();
+        clearTimeout(searchTimer);
+        searchTimer = null;
         generation++;
         entries = [];
         hasMore = false;
         autoLoadBlocked = false;
         list.scrollTop = 0;
+        const invalidDates = fromDate.value && toDate.value && fromDate.value > toDate.value;
+        filterStatus.textContent = invalidDates ? tr('history_filter_dates_invalid', 'La date de début doit précéder la date de fin.') : '';
+        emptyState = invalidDates ? 'invalid' : 'empty';
+        fromDate.setAttribute('aria-invalid', invalidDates ? 'true' : 'false');
+        toDate.setAttribute('aria-invalid', invalidDates ? 'true' : 'false');
         render();
-        load('initial');
+        if (!invalidDates) load('initial');
+    }
+    [mode, eventType, fromDate, toDate].forEach(control => control.addEventListener('change', filtersChanged));
+    search.addEventListener('input', function() {
+        updateFilterIndicator();
+        clearTimeout(searchTimer);
+        // Invalidate any in-flight request immediately; wait before sending the next search.
+        generation++;
+        searchTimer = setTimeout(() => { searchTimer = null; filtersChanged(); }, 300);
     });
+    resetFilters.addEventListener('click', function() {
+        mode.value = 'all'; eventType.value = 'all'; search.value = ''; fromDate.value = ''; toDate.value = '';
+        filtersChanged();
+    });
+    archiveReturn.addEventListener('click', function() {
+        archiveView = null;
+        generation++; entries = []; hasMore = false; autoLoadBlocked = false;
+        list.scrollTop = 0; render(); load('initial');
+    });
+    function dataScopeChanged() {
+        scopeRevision++; generation++; storageRequest++;
+        archiveView = null; entries = []; hasMore = false; autoLoadBlocked = false;
+        storage = null;
+        if (purge && archive) purge.disabled = archive.disabled = true;
+        if (archiveList) archiveList.replaceChildren();
+        list.scrollTop = 0; render();
+        if (!panel.hidden) load('initial');
+        if (dataSection && dataSection.getClientRects().length) refreshStorage();
+    }
+    window.addEventListener('tracker-data-scope-change', dataScopeChanged);
+    window.addEventListener('tracker-character-selection', dataScopeChanged);
     document.addEventListener('ui-language-change', function() {
+        translateFilters();
+        if (fromDate.value && toDate.value && fromDate.value > toDate.value)
+            filterStatus.textContent = tr('history_filter_dates_invalid', 'La date de début doit précéder la date de fin.');
         if (dataSection && dataSection.getClientRects().length) renderStorage();
         if (!panel.hidden) {
             render(true); renderStorage();
-            if (!moreError.hidden) moreError.textContent = tr('history_error', 'Impossible de charger l’historique. Réessaie dans un instant.');
+            if (!moreError.hidden) moreError.textContent = tr('history_error', 'Impossible de charger l’historique. Réessayez dans un instant.');
         }
     });
     list.addEventListener('scroll', maybeLoadOlder, {passive:true});

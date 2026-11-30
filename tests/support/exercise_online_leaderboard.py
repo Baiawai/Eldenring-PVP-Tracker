@@ -1,4 +1,7 @@
 """Exercise consent, synchronization, and retry using private APPDATA only."""
+from service_contract_fixture import contract_patch
+_service_contract_patch = contract_patch()
+_service_contract_patch.start()
 import unittest.mock
 from unittest.mock import patch
 import json
@@ -10,24 +13,248 @@ from application import error_reports
 error_reports.report = lambda *args, **kwargs: None
 error_reports.start = lambda: None
 from application import online_leaderboard as online
+# Never read the developer's optional project-local configuration in this
+# isolated harness; individual tests provide their own configuration paths.
+online._development_config_path = lambda: Path(online.data_dir()) / 'test-project-config-not-present.json'
 client = app.test_client()
+
+# A copied development environment must never contact an old production
+# origin, even for an explicitly stored pending withdrawal.
+with tempfile.TemporaryDirectory(prefix='local-test-config-') as directory:
+    path = Path(directory) / 'leaderboard-config.json'
+    with patch.dict(online.os.environ, {'ELDEN_TRACKER_LOCAL_TEST': '1'}), \
+         patch.object(online.local_test.sys, 'frozen', False, create=True), \
+         patch.object(online, 'FROZEN', False), patch.object(online, 'data_dir', return_value=Path(directory)), \
+         patch.object(online, 'build_opener') as opener:
+        assert online._base_url() is None
+        path.write_text(json.dumps({'environment': 'test', 'urls': {'test': 'https://eldenringpvp.com'}}), encoding='utf-8')
+        assert online._base_url() is None
+        path.write_text(json.dumps({'environment': 'test', 'urls': {'test': 'http://127.0.0.1:8000'}}), encoding='utf-8')
+        assert online._base_url() == 'http://127.0.0.1:8000'
+        for forbidden in ('https://eldenringpvp.com', 'http://127.0.0.1:9999'):
+            try:
+                online._call('DELETE', 'remote:profile', token='test-token', root=forbidden)
+            except RuntimeError as error:
+                assert str(error) == 'server_not_allowed'
+            else:
+                raise AssertionError('foreign origin was accepted')
+        opener.assert_not_called()
+        response = opener.return_value.open.return_value.__enter__.return_value
+        response.read.return_value = b'{}'
+        assert online._call('POST', 'remote:register', {'x': 1}, token='test-token') == {}
+        assert any(isinstance(handler, online.ProxyHandler) and handler.proxies == {}
+                   for handler in opener.call_args.args)
+
+# A local activity pulse reaches only the configured local leaderboard; the
+# separate public installation heartbeat must not create an ID or connect.
+from application import tracker_presence, character_recovery
+class StopPresenceWorker(BaseException):
+    pass
+
+with tempfile.TemporaryDirectory(prefix='local-presence-config-') as directory:
+    root = 'http://127.0.0.1:8000'
+    (Path(directory) / 'leaderboard-config.json').write_text(
+        json.dumps({'environment': 'test', 'urls': {'test': root}}), encoding='utf-8')
+    pulse = unittest.mock.MagicMock()
+    pulse.wait.side_effect = [True, StopPresenceWorker()]
+    with patch.dict(online.os.environ, {'ELDEN_TRACKER_LOCAL_TEST': '0'}), \
+         patch.object(online.local_test.sys, 'frozen', False, create=True), \
+         patch.object(online, 'FROZEN', False), patch.object(online, 'data_dir', return_value=Path(directory)), \
+         patch.object(online.local_test, 'public_transport_blocked', return_value=True), \
+         patch.object(online, '_settings', return_value=(True, 'fixture-id', b'encrypted', False, root)), \
+         patch.object(online, '_stored_token', return_value='fixture-token'), \
+         patch.object(online, '_login_cancel_pending', return_value=False), \
+         patch.object(online, '_activity_character_allowed', return_value=True), \
+         patch.object(character_recovery, 'startup_error', return_value=False), \
+         patch.object(tracker_presence, '_pulse', pulse), \
+         patch.object(tracker_presence, '_is_tracking', return_value=False), \
+         patch.object(tracker_presence, 'installation_id') as presence_id, \
+         patch.object(tracker_presence, 'build_opener') as public_opener, \
+         patch.object(online, 'build_opener') as local_opener:
+        local_opener.return_value.open.return_value.__enter__.return_value.read.return_value = b'{}'
+        try:
+            tracker_presence._run()
+        except StopPresenceWorker:
+            pass
+        else:
+            raise AssertionError('presence worker did not stop')
+        presence_id.assert_not_called()
+        public_opener.assert_not_called()
+        request = local_opener.return_value.open.call_args.args[0]
+        assert request.full_url == root + '/fixture/activity'
+        assert request.get_header('Authorization') == 'Bearer fixture-token'
+        assert any(isinstance(handler, online.ProxyHandler) and handler.proxies == {}
+                   for handler in local_opener.call_args.args)
+
+# A first global opt-in cannot race ahead of the durable historical marker.
+# All paths here use this harness's private APPDATA.
+with online.closing(online._db()) as db, db:
+    db.execute('UPDATE online_leaderboard SET enabled=0 WHERE id=1')
+with patch.object(online, '_character_consent_initialized', return_value=False):
+    blocked = client.post('/online-leaderboard/settings', json={'enabled':True, 'consent':True})
+    assert blocked.status_code == 409 and blocked.get_json()['error'] == 'character_consent_initialization_required'
+with online.closing(online._db()) as db:
+    assert db.execute('SELECT enabled FROM online_leaderboard WHERE id=1').fetchone()[0] == 0
+with tempfile.TemporaryDirectory(prefix='character-consent-marker-') as directory:
+    marker_path = str(Path(directory) / 'user.db')
+    with online.closing(online.sqlite3.connect(marker_path)) as db, db:
+        db.execute('CREATE TABLE leaderboard_character_consent_migration(id INTEGER PRIMARY KEY,prior_global INTEGER,applied INTEGER)')
+    with patch.object(online.init, 'database_user', marker_path):
+        assert online._character_consent_initialized() is False
+        with online.closing(online.sqlite3.connect(marker_path)) as db, db:
+            db.execute('INSERT INTO leaderboard_character_consent_migration VALUES(1,0,0)')
+        assert online._character_consent_initialized() is True
+        accepted = client.post('/online-leaderboard/settings', json={'enabled':True, 'consent':True})
+        assert accepted.status_code == 200 and accepted.get_json()['enabled'] is True
+with online.closing(online._db()) as db, db:
+    db.execute('UPDATE online_leaderboard SET enabled=0 WHERE id=1')
+# This pre-existing harness tests many settings paths independently of the
+# startup migration; targeted migration tests exercise the real marker below.
+online._character_consent_initialized = lambda: True
+
+# v2 character avatars use the exact same validation as the existing v1
+# profile, and an empty or unreadable image never clears a remote avatar.
+image_buffer = online.io.BytesIO()
+online.Image.new('RGB', (1030, 900), 'black').save(image_buffer, 'JPEG')
+image_b64 = online.base64.b64encode(image_buffer.getvalue()).decode('ascii')
+validated_image = online._avatar_for_upload(image_b64)
+assert validated_image.startswith('data:image/jpeg;base64,')
+with online.Image.open(online.io.BytesIO(online.base64.b64decode(validated_image.split(',', 1)[1]))) as thumbnail:
+    assert max(thumbnail.size) <= 1024
+assert online._avatar_for_upload('') is None
+assert online._avatar_for_upload('data:image/jpeg;base64,ZmFrZQ==') is None
+
+# Consent settings cannot race with explicit character association.
+assert online._CHARACTER_SELECTION_LOCK.acquire(blocking=False)
+try:
+    response = client.post('/online-leaderboard/settings', json={'enabled': True, 'consent': True})
+    assert response.status_code == 409 and response.get_json()['error'] == 'busy'
+finally:
+    online._CHARACTER_SELECTION_LOCK.release()
+
+from application import character_recovery
+character_recovery.begin_startup()
+try:
+    with patch.object(online, '_call') as blocked_call:
+        assert online.start_sync() == 'character_recovery_error'
+        assert online._sync_impl() == 'character_recovery_error'
+        assert online.send_tracker_activity() is False
+        blocked_call.assert_not_called()
+    character_recovery.finish_startup(success=False)
+    assert online.start_sync() == 'character_recovery_error'
+finally:
+    character_recovery.finish_startup(success=True)
+
+# Recovery failure must not prevent an explicit privacy withdrawal; local
+# pending data is retained if the remote deletion has not been acknowledged.
+character_recovery.finish_startup(success=False)
+try:
+    with patch.object(online, 'FROZEN', False), \
+            patch.object(online, '_settings', return_value=(False, 'id', b'token', True, 'https://example.invalid')), \
+            patch.object(online, '_stored_token', return_value='token'), \
+            patch.object(online, '_clear_event_outbox') as clear_pending, \
+            patch.object(online, '_call', side_effect=OSError('offline')) as withdrawal:
+        assert online._sync_impl() == 'delete_failed'
+        clear_pending.assert_not_called()
+        assert withdrawal.call_args.args[:2] == ('DELETE', 'remote:profile')
+    with patch.object(online, 'FROZEN', False), \
+            patch.object(online, '_settings', return_value=(False, 'id', b'token', True, 'https://example.invalid')), \
+            patch.object(online, '_stored_token', return_value='token'), \
+            patch.object(online, '_clear_event_outbox') as clear_pending, \
+            patch.object(online, '_call', return_value={'ok':True}) as withdrawal:
+        assert online._sync_impl() == 'deleted'
+        clear_pending.assert_called_once()
+        assert withdrawal.call_args.args[:2] == ('DELETE', 'remote:profile')
+finally:
+    character_recovery.finish_startup(success=True)
+
+# Deleting a remote profile never erases the identity needed to finish an
+# already-started local character match after a crash.
+with tempfile.TemporaryDirectory(prefix='character-delete-test-') as folder:
+    import sqlite3
+    from contextlib import closing
+    from application import leaderboard_characters
+    user_path = str(Path(folder) / 'user.db')
+    with closing(sqlite3.connect(user_path)) as db, db:
+        db.execute('CREATE TABLE leaderboard_event_state(mode TEXT,active_match TEXT,last_no_result TEXT)')
+        db.execute("INSERT INTO leaderboard_event_state VALUES('Arena','match',NULL)")
+        db.execute('CREATE TABLE leaderboard_character_matches(match_id TEXT,character_id TEXT,consented INTEGER)')
+        db.execute("INSERT INTO leaderboard_character_matches VALUES('match','character',1)")
+        db.execute('CREATE TABLE leaderboard_event_outbox(event_id TEXT)')
+        db.execute("INSERT INTO leaderboard_event_outbox VALUES('event')")
+    def reset_character_protocol(db):
+        db.execute('UPDATE leaderboard_character_matches SET consented=0')
+        return True
+    with patch.object(online.init, 'database_user', user_path), \
+            patch.object(leaderboard_characters, 'reset_after_remote_deletion', side_effect=reset_character_protocol):
+        online._clear_event_outbox()
+    with closing(sqlite3.connect(user_path)) as db:
+        assert db.execute('SELECT active_match FROM leaderboard_event_state').fetchone() == ('match',)
+        assert db.execute('SELECT consented FROM leaderboard_character_matches').fetchone() == (0,)
+        assert db.execute('SELECT count(*) FROM leaderboard_event_outbox').fetchone() == (0,)
+
+# The v2 metadata endpoint must honor the latest independent permissions.
+with patch.object(online, '_settings', return_value=(True, 'id', b'token', False, 'https://example.invalid')), \
+        patch.object(online, '_event_permission', return_value=True) as event_consent, \
+        patch.object(online, '_steam_settings', return_value=(True, False)) as steam_consent, \
+        patch.object(online, '_language_permission', return_value=1) as language_consent, \
+        patch.object(online, '_language_remove_pending', return_value=False), \
+        patch.object(online.init, 'get_selected_language', return_value='fra'), \
+        patch.object(online, '_call', return_value={'ok': True}) as metadata_call:
+    online._publish_character_metadata('https://example.invalid', 'token', 'steam')
+    assert metadata_call.call_args.args[2] == {'steam_id': 'steam', 'language': 'fra'}
+    steam_consent.return_value = (False, True)
+    language_consent.return_value = -1
+    online._publish_character_metadata('https://example.invalid', 'token', 'steam')
+    assert metadata_call.call_args.args[2] == {'steam_id': None, 'language': None}
+    event_consent.return_value = False
+    try:
+        online._publish_character_metadata('https://example.invalid', 'token', 'steam')
+        raise AssertionError('publishing requires current event consent')
+    except ValueError as error:
+        assert str(error) == 'event_consent_required'
+    assert metadata_call.call_count == 2
 
 # Presence uses only an existing account bound to the configured origin.
 # These checks use synthetic credentials and never contact the network.
+with tempfile.TemporaryDirectory(prefix='character-activity-') as directory:
+    activity_db = str(Path(directory) / 'user.db')
+    historical = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    current = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    with online.closing(online.sqlite3.connect(activity_db)) as db, db:
+        db.execute('CREATE TABLE tracker_character_selection(id INTEGER PRIMARY KEY,selected_id TEXT)')
+        db.execute('INSERT INTO tracker_character_selection VALUES (1,?)', (current,))
+        db.execute('CREATE TABLE leaderboard_character_protocol(id INTEGER PRIMARY KEY,legacy_character_id TEXT,phase TEXT,server TEXT,installation TEXT)')
+        db.execute("INSERT INTO leaderboard_character_protocol VALUES (1,?,'adopted',NULL,NULL)", (historical,))
+        db.execute('CREATE TABLE leaderboard_character_consent(character_id TEXT PRIMARY KEY,allowed INTEGER)')
+        db.executemany('INSERT INTO leaderboard_character_consent VALUES (?,?)', [(historical,1),(current,0)])
+    with patch.object(online.init, 'database_user', activity_db):
+        assert online._activity_character_allowed() is False
+        with online.closing(online.sqlite3.connect(activity_db)) as db, db:
+            db.execute('UPDATE leaderboard_character_consent SET allowed=1 WHERE character_id=?', (current,))
+        assert online._activity_character_allowed() is True
+        with online.closing(online.sqlite3.connect(activity_db)) as db, db:
+            db.execute('UPDATE leaderboard_character_consent SET allowed=0 WHERE character_id=?', (historical,))
+        assert online._activity_character_allowed() is False
 origin = 'https://example.invalid'
 with patch.object(online, '_base_url', return_value=origin), \
         patch.object(online, '_settings', return_value=(True, 'test-id', b'test', False, origin)) as settings, \
         patch.object(online, '_login_cancel_pending', return_value=False), \
+        patch.object(online, '_activity_character_allowed', return_value=True) as activity_permission, \
         patch.object(online, '_stored_token', return_value='synthetic-token') as stored, \
         patch.object(online, '_call') as activity_call:
     assert online.send_tracker_activity() is True
-    activity_call.assert_called_once_with('POST', '/api/v1/profile/activity', token='synthetic-token', root=origin)
+    activity_call.assert_called_once_with('POST', 'remote:activity', token='synthetic-token', root=origin)
     for state in [(False, 'test-id', b'test', False, origin), (True, None, b'test', False, origin),
                   (True, 'test-id', None, False, origin), (True, 'test-id', b'test', True, origin),
                   (True, 'test-id', b'test', False, 'https://other.invalid')]:
         settings.return_value = state
         assert online.send_tracker_activity() is False
     assert activity_call.call_count == 1 and stored.call_count == 1
+    settings.return_value = (True, 'test-id', b'test', False, origin)
+    activity_permission.return_value = False
+    assert online.send_tracker_activity() is False
+    assert activity_call.call_count == 1
 
 # Page sizes are relayed to the server while older cached front ends retain
 # their historical five-row default. No remote calls are made in these tests.
@@ -50,8 +277,8 @@ with patch.object(online, '_call', return_value={'entries': []}) as read_entries
 # In development, an explicit configuration remains authoritative.
 with tempfile.TemporaryDirectory(prefix='leaderboard-config-test-') as directory:
     config_path = Path(directory) / 'leaderboard-config.json'
-    with patch.object(online, 'data_dir', return_value=Path(directory)), patch.object(online, 'FROZEN', False):
-        assert online._base_url() == 'https://eldenringpvp.com'
+    with patch.object(online, 'data_dir', return_value=Path(directory)), patch.object(online, '_development_config_path', return_value=Path(directory) / 'project-config.json'), patch.object(online, 'FROZEN', False):
+        assert online._base_url() is None
         config_path.write_text(json.dumps({'environment':'development', 'urls':{'development':'http://127.0.0.1:8000'}}), encoding='utf-8')
         assert online._base_url() == 'http://127.0.0.1:8000'
         config_path.write_text(json.dumps({'environment':'production', 'urls':{'production':''}}), encoding='utf-8')
@@ -60,12 +287,72 @@ with tempfile.TemporaryDirectory(prefix='leaderboard-config-test-') as directory
         assert online._base_url() is None
         config_path.write_text(json.dumps({'environment':'production', 'urls':{'production':'http://example.com'}}), encoding='utf-8')
         assert online._base_url() is None
+        (Path(directory) / 'project-config.json').write_text(json.dumps({'environment':'development', 'urls':{'development':'http://127.0.0.1:8000'}}), encoding='utf-8')
+        assert online._base_url() == 'http://127.0.0.1:8000'
+        with patch.dict(online.os.environ, {'ELDEN_TRACKER_OFFLINE':'1'}), patch.object(online, 'build_opener') as opener:
+            assert online._base_url() is None
+            try:
+                online._call('POST', 'remote:legacy_events', token='fixture-token', root='http://127.0.0.1:8000')
+                raise AssertionError('an offline tracker sent a token')
+            except RuntimeError as error:
+                assert str(error) == 'not_configured'
+            opener.assert_not_called()
+        # A normal development process configured for loopback must not send
+        # pending public withdrawals or rotations to the previous server.
+        with patch.dict(online.os.environ, {'ELDEN_TRACKER_LOCAL_TEST':'0'}), patch.object(online, 'build_opener') as opener:
+            for old in ('https://eldenringpvp.com', 'http://127.0.0.1:9999'):
+                try:
+                    online._call('DELETE', 'remote:profile', token='fixture-token', root=old)
+                    raise AssertionError('an old server was contacted in local development mode')
+                except RuntimeError as error:
+                    assert str(error) == 'server_not_allowed'
+            opener.assert_not_called()
+            opener.return_value.open.return_value.__enter__.return_value.read.return_value = b'{}'
+            assert online._call('GET', 'remote:ranking') == {}
+            assert any(isinstance(handler, online.ProxyHandler) and handler.proxies == {}
+                       for handler in opener.call_args.args)
+        (Path(directory) / 'project-config.json').write_text('{invalid', encoding='utf-8')
+        with patch.dict(online.os.environ, {'ELDEN_TRACKER_LOCAL_TEST':'0'}), patch.object(online, 'build_opener') as opener:
+            try:
+                online._call('DELETE', 'remote:profile', token='fixture-token', root='https://eldenringpvp.com')
+                raise AssertionError('an invalid configuration allowed an old server')
+            except RuntimeError as error:
+                assert str(error) == 'not_configured'
+            opener.assert_not_called()
+        with patch.dict(online.os.environ, {'ELDEN_TRACKER_LOCAL_TEST':'0'}), \
+             patch.object(online, '_base_url', side_effect=['http://127.0.0.1:8000', 'http://127.0.0.1:8001']), \
+             patch.object(online, 'build_opener') as opener:
+            try:
+                online._call('DELETE', 'remote:profile', token='fixture-token', root='http://127.0.0.1:8000')
+                raise AssertionError('a switch to localhost must stop the pending public call')
+            except RuntimeError as error:
+                assert str(error) == 'server_not_allowed'
+            opener.assert_not_called()
 
 # Store builds must ignore even malformed or previously valid local overrides,
 # and may not contact an old server through an explicitly supplied root.
+with patch.object(online, 'FROZEN', False), patch.object(online, '_base_url', return_value=online._DEFAULT_BASE_URL), \
+     patch.object(online, 'build_opener') as opener:
+    try:
+        online._call('POST', 'remote:legacy_events', token='fixture-token')
+        raise AssertionError('development must reject a public configured origin')
+    except RuntimeError as error:
+        assert str(error) == 'server_not_allowed'
+    opener.assert_not_called()
+
+with patch.object(online, 'FROZEN', True), patch.object(online, 'STORE_BUILD', False), \
+     patch.object(online, 'build_opener') as opener:
+    assert online._base_url() is None
+    try:
+        online._call('POST', 'remote:legacy_events', token='fixture-token', root=online._DEFAULT_BASE_URL)
+        raise AssertionError('a frozen non-Store build must not contact production')
+    except RuntimeError as error:
+        assert str(error) == 'not_configured'
+    opener.assert_not_called()
+
 with tempfile.TemporaryDirectory(prefix='leaderboard-store-config-test-') as directory:
     config_path = Path(directory) / 'leaderboard-config.json'
-    with patch.object(online, 'data_dir', return_value=Path(directory)), patch.object(online, 'FROZEN', True):
+    with patch.object(online, 'data_dir', return_value=Path(directory)), patch.object(online, 'FROZEN', True), patch.object(online, 'STORE_BUILD', True):
         for config in (None, '{invalid json',
                        json.dumps({'environment':'development', 'urls':{'development':'http://127.0.0.1:8000'}}),
                        json.dumps({'environment':'production', 'urls':{'production':'https://other.example'}}),
@@ -77,13 +364,13 @@ with tempfile.TemporaryDirectory(prefix='leaderboard-store-config-test-') as dir
             for root in ('http://127.0.0.1:8000', 'https://other.example',
                          'https://eldenringpvp.com.attacker.example', 'http://eldenringpvp.com'):
                 try:
-                    online._call('DELETE', '/api/v1/profile', token='old-test-token', root=root)
+                    online._call('DELETE', 'remote:profile', token='old-test-token', root=root)
                     raise AssertionError('Store build must reject non-production origins')
                 except RuntimeError as error:
                     assert str(error) == 'server_not_allowed'
             opener.assert_not_called()
             opener.return_value.open.return_value.__enter__.return_value.read.return_value = b'{"ok":true}'
-            assert online._call('GET', '/api/v1/leaderboards', root='https://eldenringpvp.com') == {'ok':True}
+            assert online._call('GET', 'remote:ranking', root='https://eldenringpvp.com') == {'ok':True}
             opener.assert_called_once()
 
 # A previously configured development server cannot be contacted by a Store
@@ -92,7 +379,7 @@ with tempfile.TemporaryDirectory(prefix='leaderboard-store-config-test-') as dir
 with tempfile.TemporaryDirectory(prefix='leaderboard-store-pending-test-') as directory:
     database = str(Path(directory) / 'settings.db')
     local_token = online.win32crypt.CryptProtectData(b'local-test-token', 'test', None, None, None, 0)
-    with patch.object(online, '_database', return_value=database), patch.object(online, 'FROZEN', True), \
+    with patch.object(online, '_database', return_value=database), patch.object(online, 'FROZEN', True), patch.object(online, 'STORE_BUILD', True), \
          patch.object(online, 'build_opener') as opener, patch.object(online, '_clear_event_outbox') as clear_events:
         with online.closing(online._db()) as db, db:
             db.execute('UPDATE online_leaderboard SET uuid=?,token=?,server_url=? WHERE id=1',
@@ -158,7 +445,7 @@ with tempfile.TemporaryDirectory(prefix='leaderboard-store-transition-test-') as
     token = online.win32crypt.CryptProtectData(b'local-fixture-token', 'test', None, None, None, 0)
     tracking = SimpleNamespace(monitor_lock=threading.Lock(), run_monitor=False, fight=False)
     with patch.object(online, '_database', return_value=settings_path), \
-         patch.object(online.init, 'database_user', user_path), patch.object(online, 'FROZEN', True), \
+         patch.object(online.init, 'database_user', user_path), patch.object(online, 'FROZEN', True), patch.object(online, 'STORE_BUILD', True), \
          patch.object(online, '_tracking_module', return_value=tracking), \
          patch.object(online, '_RUNNING', False), patch.object(online, '_RECOVERY_GRANT', None), \
          patch.object(online, 'build_opener') as opener:
@@ -166,6 +453,9 @@ with tempfile.TemporaryDirectory(prefix='leaderboard-store-transition-test-') as
             db.execute('UPDATE online_leaderboard SET enabled=1,event_permission=1,uuid=?,token=?,server_url=? WHERE id=1',
                        ('local-fixture', token, 'http://127.0.0.1:8000'))
         assert client.get('/online-leaderboard/settings').json['migration_available'] is True
+        with patch.object(online, 'STORE_BUILD', False):
+            assert client.get('/online-leaderboard/settings').json['migration_available'] is False
+            assert client.post('/online-leaderboard/migrate-server', json={'confirm':True}).status_code == 404
         assert client.post('/online-leaderboard/migrate-server', json={}).status_code == 400
         with patch.object(online, 'FROZEN', False):
             assert client.post('/online-leaderboard/migrate-server', json={'confirm':True}).status_code == 404
@@ -188,6 +478,20 @@ with tempfile.TemporaryDirectory(prefix='leaderboard-store-transition-test-') as
         with patch.object(online, '_LOCK', threading.Lock()) as lock:
             with lock:
                 assert client.post('/online-leaderboard/migrate-server', json={'confirm':True}).json['error'] == 'busy'
+        # A clean outbox is not enough: per-character state can still belong
+        # to the old server and must not be stranded by the transition.
+        with online.closing(online.sqlite3.connect(user_path)) as db, db:
+            db.execute('CREATE TABLE leaderboard_character_protocol (fixture TEXT)')
+            db.execute('INSERT INTO leaderboard_character_protocol VALUES (?)', ('old-server',))
+        response = client.post('/online-leaderboard/migrate-server', json={'confirm':True})
+        assert response.status_code == 409 and response.json['error'] == 'pending_operations'
+        with online.closing(online._db()) as db:
+            assert db.execute('SELECT enabled,uuid,token,server_url FROM online_leaderboard WHERE id=1').fetchone() == (
+                1, 'local-fixture', token, 'http://127.0.0.1:8000')
+            assert not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='online_leaderboard_archived_identities'").fetchone()
+        with online.closing(online.sqlite3.connect(user_path)) as db, db:
+            assert db.execute('SELECT fixture FROM leaderboard_character_protocol').fetchone() == ('old-server',)
+            db.execute('DELETE FROM leaderboard_character_protocol')
         assert client.post('/online-leaderboard/migrate-server', json={'confirm':True}).json == {'ok':True}
         with online.closing(online._db()) as db:
             assert db.execute('SELECT server_url,uuid,token FROM online_leaderboard_archived_identities').fetchone() == (
@@ -214,7 +518,7 @@ with tempfile.TemporaryDirectory(prefix='leaderboard-store-unregistered-test-') 
         db.execute('INSERT INTO leaderboard_event_outbox VALUES (?)', ('orphan-event',))
         db.commit()
     tracking = SimpleNamespace(monitor_lock=threading.Lock(), run_monitor=False, fight=False)
-    with patch.object(online, '_database', return_value=settings_path), patch.object(online, 'FROZEN', True), \
+    with patch.object(online, '_database', return_value=settings_path), patch.object(online, 'FROZEN', True), patch.object(online, 'STORE_BUILD', True), \
          patch.object(online.init, 'database_user', user_path), patch.object(online, '_tracking_module', return_value=tracking):
         with online.closing(online._db()) as db, db:
             db.execute('UPDATE online_leaderboard SET enabled=1,event_permission=1,uuid=NULL,token=NULL,server_url=NULL,server_consent_url=NULL WHERE id=1')
@@ -281,7 +585,7 @@ with tempfile.TemporaryDirectory(prefix='leaderboard-store-unregistered-test-') 
             assert not worker.is_alive()
         assert result['response'].status_code == 200, result['response'].json
         def register(method, path, data=None, token=None, root=None):
-            assert (method, path, root) == ('POST', '/api/v1/installations', 'https://eldenringpvp.com')
+            assert (method, path, root) == ('POST', 'remote:register', 'https://eldenringpvp.com')
             return {'uuid':data['uuid'], 'token':'new-fixture-token'}
         with patch.object(online, '_call', side_effect=register):
             assert online._credentials('https://eldenringpvp.com') == 'new-fixture-token'
@@ -294,7 +598,7 @@ with tempfile.TemporaryDirectory(prefix='leaderboard-store-unregistered-test-') 
 with tempfile.TemporaryDirectory(prefix='leaderboard-store-existing-test-') as directory:
     settings_path = str(Path(directory) / 'settings.db')
     protected = online.win32crypt.CryptProtectData(b'production-fixture-token', 'test', None, None, None, 0)
-    with patch.object(online, '_database', return_value=settings_path), patch.object(online, 'FROZEN', True):
+    with patch.object(online, '_database', return_value=settings_path), patch.object(online, 'FROZEN', True), patch.object(online, 'STORE_BUILD', True):
         with online.closing(online._db()) as db, db:
             db.execute('UPDATE online_leaderboard SET enabled=1,uuid=?,token=?,server_url=?,server_consent_url=NULL WHERE id=1',
                        ('production-fixture', protected, 'https://eldenringpvp.com'))
@@ -331,7 +635,7 @@ with tempfile.TemporaryDirectory(prefix='leaderboard-development-existing-test-'
             db.execute('UPDATE online_leaderboard SET enabled=1,uuid=?,token=NULL,server_url=? WHERE id=1',
                        ('partial-fixture', 'http://127.0.0.1:8000'))
         def register_development(method, path, data=None, token=None, root=None):
-            assert (method, path, root) == ('POST', '/api/v1/installations', 'http://127.0.0.1:8000')
+            assert (method, path, root) == ('POST', 'remote:register', 'http://127.0.0.1:8000')
             return {'uuid':data['uuid'], 'token':'development-fixture-token'}
         with patch.object(online, '_call', side_effect=register_development):
             assert online._credentials('http://127.0.0.1:8000') == 'development-fixture-token'
@@ -341,7 +645,7 @@ with tempfile.TemporaryDirectory(prefix='leaderboard-development-existing-test-'
 # in again after an expired registration without losing that consent.
 with tempfile.TemporaryDirectory(prefix='leaderboard-store-new-test-') as directory:
     settings_path = str(Path(directory) / 'settings.db')
-    with patch.object(online, '_database', return_value=settings_path), patch.object(online, 'FROZEN', True):
+    with patch.object(online, '_database', return_value=settings_path), patch.object(online, 'FROZEN', True), patch.object(online, 'STORE_BUILD', True):
         assert client.get('/online-leaderboard/settings').json['transition_nonce'] is None
         assert client.post('/online-leaderboard/settings', json={
             'enabled':True, 'consent':True, 'event_consent':True, 'language_consent':True}).status_code == 200
@@ -356,11 +660,11 @@ with tempfile.TemporaryDirectory(prefix='leaderboard-store-new-test-') as direct
         def expired_registration(method, path, data=None, token=None, root=None, **kwargs):
             assert root == 'https://eldenringpvp.com'
             login_requests.append(path)
-            if path == '/api/v1/steam/login' and login_requests.count(path) == 1:
+            if path == 'remote:steam_login' and login_requests.count(path) == 1:
                 raise online.HTTPError(root + path, 401, 'expired', {}, None)
-            if path == '/api/v1/installations':
+            if path == 'remote:register':
                 return {'uuid':data['uuid'], 'token':'replacement-fixture-token'}
-            if path == '/api/v1/steam/login':
+            if path == 'remote:steam_login':
                 return {'url':'https://steamcommunity.com/openid/login?state=fixture'}
             raise AssertionError(path)
         with patch.object(online, '_call', side_effect=expired_registration):
@@ -380,7 +684,7 @@ online._ensure_event_consent = lambda root, token: None
 online._ensure_baseline = lambda root, token: None
 with patch.object(online, '_call', return_value={'ok':True}) as request_consent:
     real_event_consent('https://events.example', 'test-token')
-    assert request_consent.call_args.args[:3] == ('POST', '/api/v1/events/consent', {'consent':True, 'version':'events-1'})
+    assert request_consent.call_args.args[:3] == ('POST', 'remote:event_consent', {'consent':True, 'version':'events-1'})
 assert client.get('/online-leaderboard/settings').json['enabled'] is False
 assert client.get('/online-leaderboard/settings').json['steam_status_observe'] is True
 # Old browser tabs and in-flight requests cannot reactivate the newly switched
@@ -418,11 +722,14 @@ with patch.object(online, '_call', side_effect=api), patch.object(online, '_prof
     assert client.post('/online-leaderboard/settings', json={'enabled':True}).status_code == 400
     assert client.post('/online-leaderboard/settings', json={'enabled':True,'consent':True,'event_consent':True}).json['enabled']
     online._sync()
-    assert [c[0] for c in calls] == ['POST', 'PUT']
-    assert calls[1][3] == 'secret'
+    # Global permission permits registration, not publication of a legacy
+    # profile before a character has been bound and individually approved.
+    assert [c[0] for c in calls] == ['POST']
+    assert online._STATUS['state'] == 'character_consent_required'
+    assert not any(c[:2] == ('PUT', 'remote:profile') for c in calls)
     assert client.post('/online-leaderboard/settings', json={'enabled':False,'remove':False}).json['enabled'] is False
     online._sync()
-    assert calls[-1][:2] == ('DELETE', '/api/v1/steam/login')
+    assert calls[-1][:2] == ('DELETE', 'remote:steam_login')
     assert client.post('/online-leaderboard/settings', json={'enabled':True,'consent':True,'event_consent':True}).json['enabled']
     with patch.object(online, 'start_sync', return_value='syncing') as start:
         assert client.post('/online-leaderboard/settings', json={'enabled':False,'remove':True}).json['state'] == 'delete_pending'
@@ -437,30 +744,72 @@ with patch.object(online, '_call', side_effect=api), patch.object(online, '_prof
     assert online._STATUS['state'] == 'deleted'
 print('online leaderboard isolated checks passed')
 
-# A lost reply leaves the exact same event IDs queued for safe retry.
-from application import leaderboard_events
-with online.closing(online._db()) as db, db:
-    db.execute('UPDATE online_leaderboard SET enabled=1,event_permission=1,delete_pending=0 WHERE id=1')
-with online.closing(online.sqlite3.connect(online.init.database_user)) as db, db:
-    leaderboard_events.record_delta(db, 'Arena', (0,0,0,1,0,0,1,0,0), online._database())
-    leaderboard_events.record_delta(db, 'Arena', (1,0,0,0,0,0,0,0,0), online._database())
-sent_batches = []
-def event_api(method, path, data=None, token=None, root=None):
-    assert (method, path) == ('POST', '/api/v1/events')
-    sent_batches.append(data['events'])
-    if len(sent_batches) == 1:
-        raise OSError('acknowledgement lost')
-    return {'accepted':[event['event_id'] for event in data['events']]}
-with patch.object(online, '_call', side_effect=event_api):
-    try:
+def allow_legacy_queue(db, event_ids):
+    from application import leaderboard_characters, character_consent
+    ident = '20000000-0000-4000-8000-000000000099'
+    leaderboard_characters._schema(db)
+    character_consent._schema(db)
+    db.execute("INSERT OR REPLACE INTO leaderboard_character_protocol VALUES(1,?,'pending','fixture',X'00',NULL,NULL)", (ident,))
+    db.execute('INSERT OR REPLACE INTO leaderboard_character_consent VALUES (?,1)', (ident,))
+    db.executemany('INSERT OR IGNORE INTO leaderboard_character_legacy_events VALUES (?)', [(event_id,) for event_id in event_ids])
+
+# The original v1 outbox schema is unchanged. Character-tagged v2 events
+# must remain untouched while old events are drained through the v1 API.
+with tempfile.TemporaryDirectory(prefix='leaderboard-character-filter-') as directory:
+    test_user_db = str(Path(directory) / 'user.db')
+    from application import leaderboard_events
+    v1_id, v2_id = '00000000-0000-4000-8000-000000000011', '00000000-0000-4000-8000-000000000012'
+    match = '10000000-0000-4000-8000-000000000001'
+    with online.closing(online.sqlite3.connect(test_user_db)) as db, db:
+        leaderboard_events._schema(db)
+        for ident in (v1_id, v2_id):
+            db.execute('INSERT INTO leaderboard_event_outbox VALUES (?,?,?,?,?)',
+                       (ident, match, leaderboard_events.encrypt_value('Arena'), leaderboard_events.encrypt_value('start'),
+                        leaderboard_events.encrypt_value('2026-01-02T03:04:05Z')))
+        db.execute('INSERT INTO leaderboard_character_events VALUES (?,?)', (v2_id, '20000000-0000-4000-8000-000000000001'))
+        allow_legacy_queue(db, [v1_id])
+    received = []
+    def legacy_only_api(method, path, data=None, token=None, root=None):
+        received.extend(event['event_id'] for event in data['events'])
+        return {'accepted': [event['event_id'] for event in data['events']]}
+    with online.closing(online._db()) as db, db:
+        db.execute('UPDATE online_leaderboard SET enabled=1,event_permission=1,delete_pending=0 WHERE id=1')
+    with patch.object(online.init, 'database_user', test_user_db), patch.object(online, '_call', side_effect=legacy_only_api):
         online._send_events('https://events.example', 'test-token')
-        raise AssertionError('Lost response must leave events queued')
-    except OSError:
-        pass
-    online._send_events('https://events.example', 'test-token')
-    assert sent_batches[0] == sent_batches[1]
-    with online.closing(online.sqlite3.connect(online.init.database_user)) as db:
-        assert db.execute('SELECT COUNT(*) FROM leaderboard_event_outbox').fetchone()[0] == 0
+    assert received == [v1_id]
+    with online.closing(online.sqlite3.connect(test_user_db)) as db:
+        assert db.execute('SELECT event_id FROM leaderboard_event_outbox').fetchall() == [(v2_id,)]
+
+with tempfile.TemporaryDirectory(prefix='leaderboard-lost-reply-') as directory, \
+     patch.object(online.init, 'database_user', str(Path(directory) / 'user.db')):
+    # A lost reply leaves the exact same event IDs queued for safe retry.
+    from application import leaderboard_events
+    with online.closing(online._db()) as db, db:
+        db.execute('UPDATE online_leaderboard SET enabled=1,event_permission=1,delete_pending=0 WHERE id=1')
+    with online.closing(online.sqlite3.connect(online.init.database_user)) as db, db:
+        # A legacy queue is retained and can be drained after explicit adoption.
+        # New unbound matches are no longer queued by the tracker.
+        leaderboard_events._schema(db)
+        for kind in ('start', 'victory'):
+            leaderboard_events._append(db, '10000000-0000-4000-8000-000000000099', 'Arena', kind)
+        allow_legacy_queue(db, [row[0] for row in db.execute('SELECT event_id FROM leaderboard_event_outbox')])
+    sent_batches = []
+    def event_api(method, path, data=None, token=None, root=None):
+        assert (method, path) == ('POST', 'remote:legacy_events')
+        sent_batches.append(data['events'])
+        if len(sent_batches) == 1:
+            raise OSError('acknowledgement lost')
+        return {'accepted':[event['event_id'] for event in data['events']]}
+    with patch.object(online, '_call', side_effect=event_api):
+        try:
+            online._send_events('https://events.example', 'test-token')
+            raise AssertionError('Lost response must leave events queued')
+        except OSError:
+            pass
+        online._send_events('https://events.example', 'test-token')
+        assert sent_batches[0] == sent_batches[1]
+        with online.closing(online.sqlite3.connect(online.init.database_user)) as db:
+            assert db.execute('SELECT COUNT(*) FROM leaderboard_event_outbox').fetchone()[0] == 0
 
 # A server must explicitly support extra Defense victories before an ordered
 # batch containing one can be sent.  An old/malformed/temporarily unavailable
@@ -480,6 +829,7 @@ with tempfile.TemporaryDirectory(prefix='leaderboard-defense-extra-test-') as di
                        (event_id, match_id, leaderboard_events.encrypt_value('Defense'), leaderboard_events.encrypt_value(kind),
                         leaderboard_events.encrypt_value('2026-01-02T03:04:05Z')))
             db.execute('INSERT INTO leaderboard_baseline_events VALUES (?)', (event_id,))
+        allow_legacy_queue(db, [event[0] for event in fixture_events])
     with patch.object(online.init, 'database_user', test_user_db):
         for malformed in (None, [], {}, {'capabilities': None}, {'capabilities': 'defense_extra_victory'}, {'capabilities': []}):
             with patch.object(online, '_remote_steam_status', return_value=malformed), patch.object(online, '_call') as send:
@@ -506,7 +856,7 @@ with tempfile.TemporaryDirectory(prefix='leaderboard-defense-extra-test-') as di
 
         batches = []
         def capable_api(method, path, data=None, token=None, root=None):
-            assert (method, path) == ('POST', '/api/v1/events')
+            assert (method, path) == ('POST', 'remote:legacy_events')
             batches.append(data['events'])
             if len(batches) == 1:
                 raise OSError('acknowledgement lost')
@@ -536,7 +886,7 @@ new_token = None
 def rotation_api(method, path, data=None, token=None, root=None):
     global new_token
     rotation_calls.append((method, path, token))
-    if path.endswith('/rotate-token'):
+    if path == 'remote:rotate_token':
         if new_token is None:
             new_token = data['new_token']
             raise OSError('response lost after commit')
@@ -544,10 +894,10 @@ def rotation_api(method, path, data=None, token=None, root=None):
             raise HTTPError(root + path, 401, 'unauthorized', {}, None)
         assert token == new_token
         return {'ok':True}
-    if path == '/api/v1/profile' and method == 'DELETE':
+    if path == 'remote:profile' and method == 'DELETE':
         assert token == new_token
         return None
-    if path in ('/api/v1/steam/login', '/api/v1/profile/steam') and method == 'DELETE':
+    if path in ('remote:steam_login', 'remote:steam_unlink') and method == 'DELETE':
         assert token == new_token
         return None
     raise AssertionError((method, path))
@@ -563,7 +913,7 @@ with patch.object(online, '_call', side_effect=rotation_api):
     with online.closing(online._db()) as db, db:
         db.execute('UPDATE online_leaderboard SET enabled=0,delete_pending=1 WHERE id=1')
     assert online._sync() == 'deleted'
-    assert rotation_calls[-1] == ('DELETE', '/api/v1/profile', new_token)
+    assert rotation_calls[-1] == ('DELETE', 'remote:profile', new_token)
 new_token = None
 rotation_calls.clear()
 with online.closing(online._db()) as db, db:
@@ -577,7 +927,7 @@ with patch.object(online, '_call', side_effect=rotation_api):
     with online.closing(online._db()) as db, db:
         db.execute('UPDATE online_leaderboard SET enabled=0,steam_login_cancel_pending=1,steam_remove_pending=1 WHERE id=1')
     online._sync()
-    assert rotation_calls[-2:] == [('DELETE', '/api/v1/steam/login', new_token), ('DELETE', '/api/v1/profile/steam', new_token)]
+    assert rotation_calls[-2:] == [('DELETE', 'remote:steam_login', new_token), ('DELETE', 'remote:steam_unlink', new_token)]
 with online.closing(online._db()) as db, db:
     db.execute('UPDATE online_leaderboard SET token=NULL,rotation_token=NULL,server_url=NULL,uuid=NULL WHERE id=1')
 
@@ -592,11 +942,11 @@ with online.closing(online._db()) as db, db:
 recovery_calls = []
 def expired_recovery_api(method, path, data=None, token=None, root=None, extra_headers=None):
     recovery_calls.append((method, path, token))
-    if path == '/api/v1/steam/recovery':
+    if path == 'remote:steam_recovery':
         raise HTTPError(root + path, 401, 'expired', {}, None)
-    if path == '/api/v1/steam/status' and token == recovery_data['new_token']:
+    if path == 'remote:steam_status' and token == recovery_data['new_token']:
         return {'connected':True, 'steam_id':recovery_data['steam_id']}
-    if path == '/api/v1/profile' and method == 'DELETE':
+    if path == 'remote:profile' and method == 'DELETE':
         assert token == recovery_data['new_token']
         return None
     raise AssertionError((method, path, token))
@@ -604,7 +954,7 @@ with patch.object(online, '_call', side_effect=expired_recovery_api):
     with online.closing(online._db()) as db, db:
         db.execute('UPDATE online_leaderboard SET enabled=0,delete_pending=1 WHERE id=1')
     assert online._sync() == 'deleted'
-    assert recovery_calls[-1] == ('DELETE', '/api/v1/profile', recovery_data['new_token'])
+    assert recovery_calls[-1] == ('DELETE', 'remote:profile', recovery_data['new_token'])
 
 # A rejected recovery leaves the current installation usable for another try.
 with online.closing(online._db()) as db, db:
@@ -625,9 +975,9 @@ with online.closing(online._db()) as db, db:
 with online.closing(online._db()) as db, db:
     db.execute('UPDATE online_leaderboard SET enabled=1,uuid=?,token=?,server_url=?,delete_pending=0,rotation_token=NULL,recovery_payload=NULL,steam_remove_pending=0,language_remove_pending=0,steam_login_cancel_pending=0,previous_token=NULL WHERE id=1', ('423e4567-e89b-42d3-a456-426614174000', b'foreign-dpapi-token', 'https://restored.example'))
 def restored_login_api(method, path, data=None, token=None, root=None):
-    if path == '/api/v1/installations':
+    if path == 'remote:register':
         return {'uuid':data['uuid'], 'token':'c'*64}
-    if path == '/api/v1/steam/login':
+    if path == 'remote:steam_login':
         assert token == 'c'*64
         return {'url':'https://steamcommunity.com/openid/login?state=fixture'}
     raise AssertionError((method, path))
@@ -658,7 +1008,14 @@ def slow_api(method, path, data=None, token=None, root=None):
         assert release.wait(5)
     if method == 'DELETE': finished.set()
     return None
-with patch.object(online, '_call', side_effect=slow_api), patch.object(online, '_profile', return_value={'name':'test'}), patch.object(online, '_base_url', return_value='https://test.example'):
+from application import leaderboard_characters, leaderboard_characters_sync
+def slow_character_sync(path, root, ident, token, steam_id, capabilities, *, call, allowed, **kwargs):
+    assert allowed()
+    call('PUT', 'remote:character/00000000-0000-4000-8000-000000000001', {}, token, root=root)
+with patch.object(online, '_call', side_effect=slow_api), patch.object(online, '_base_url', return_value='https://test.example'), \
+     patch.object(leaderboard_characters, 'state', side_effect=[{'phase':'adopted'}, None]), \
+     patch.object(leaderboard_characters_sync, 'synchronize', side_effect=slow_character_sync), \
+     patch.object(online, '_remote_steam_status', return_value={'connected':True, 'steam_id':'76561198000000000'}):
     assert client.post('/online-leaderboard/settings', json={'enabled':True,'consent':True,'event_consent':True}).status_code == 200
     online.start_sync()
     assert started.wait(5)
@@ -1022,11 +1379,19 @@ with patch.object(online, '_settings', return_value=(False, None, None, False, N
 language_calls = []
 def language_api(method, path, data=None, token=None, root=None):
     if method == 'POST': return {'uuid': data['uuid'], 'token': 'language-secret'}
-    if method == 'PUT': language_calls.append(dict(data))
+    if method == 'PUT':
+        language_calls.append(dict(data))
+        return {'ok':True}
     return None
+def language_character_sync(path, root, ident, token, steam_id, capabilities, *, publish_metadata, **kwargs):
+    publish_metadata(root, token, steam_id)
 with patch.object(online, '_call', side_effect=language_api), \
         patch.object(online, '_profile', side_effect=lambda: {'name': 'test', 'language': 'fra'}), \
         patch.object(online, '_base_url', return_value='https://language.example'), \
+        patch.object(online.init, 'get_selected_language', return_value='fra'), \
+        patch.object(leaderboard_characters, 'state', return_value={'phase':'adopted'}), \
+        patch.object(leaderboard_characters_sync, 'synchronize', side_effect=language_character_sync), \
+        patch.object(online, '_remote_steam_status', return_value={'connected':True, 'steam_id':'76561198000000000'}), \
         patch.object(online, 'start_sync', return_value='syncing'):
     with online.closing(online._db()) as db, db:
         db.execute('UPDATE online_leaderboard SET enabled=0,uuid=NULL,token=NULL,server_url=NULL,delete_pending=0,language_permission=0 WHERE id=1')
@@ -1085,10 +1450,15 @@ def concurrent_language_api(method, path, data=None, token=None, root=None):
             assert finish_upload.wait(5)
         else:
             second_upload.set()
+        return {'ok':True}
     return None
 with patch.object(online, '_call', side_effect=concurrent_language_api), \
         patch.object(online, '_profile', side_effect=lambda: {'name':'test','language':'fra'}), \
-        patch.object(online, '_base_url', return_value='https://race.example'):
+        patch.object(online, '_base_url', return_value='https://race.example'), \
+        patch.object(online.init, 'get_selected_language', return_value='fra'), \
+        patch.object(leaderboard_characters, 'state', return_value={'phase':'adopted'}), \
+        patch.object(leaderboard_characters_sync, 'synchronize', side_effect=language_character_sync), \
+        patch.object(online, '_remote_steam_status', return_value={'connected':True, 'steam_id':'76561198000000000'}):
     with online.closing(online._db()) as db, db:
         db.execute('UPDATE online_leaderboard SET enabled=1,uuid=NULL,token=NULL,server_url=NULL,delete_pending=0,language_permission=0 WHERE id=1')
     online._RUNNING = False
@@ -1109,10 +1479,14 @@ steam_calls = []
 def steam_api(method, path, data=None, token=None, root=None):
     steam_calls.append((method, path, dict(data) if data else None))
     if method == 'POST': return {'uuid': data['uuid'], 'token': 'steam-secret'}
+    if method == 'PUT': return {'ok':True}
     return None
 with patch.object(online, '_call', side_effect=steam_api), \
         patch.object(online, '_profile', side_effect=lambda: {'name':'test', 'language':'fra'}), \
         patch.object(online, '_base_url', return_value='https://steam-test.example'), \
+        patch.object(leaderboard_characters, 'state', return_value={'phase':'adopted'}), \
+        patch.object(leaderboard_characters_sync, 'synchronize', side_effect=language_character_sync), \
+        patch.object(online, '_remote_steam_status', return_value={'connected':True, 'steam_id':'76561198000000000'}), \
         patch.object(online, 'start_sync', return_value='syncing') as start, \
         patch.object(online, '_active_steam_id', return_value='76561198000000000'):
     with online.closing(online._db()) as db, db:
@@ -1138,7 +1512,7 @@ with patch.object(online, '_call', side_effect=steam_api), \
         assert online._sync() == 'steam_delete_failed'
         assert online._steam_settings() == (False, True)
     online._sync()
-    assert steam_calls[-1][:2] == ('DELETE', '/api/v1/profile/steam')
+    assert steam_calls[-1][:2] == ('DELETE', 'remote:steam_unlink')
     assert online._steam_settings() == (False, False)
     assert client.post('/online-leaderboard/steam-consent', json={'consent':True}).status_code == 409
     client.post('/online-leaderboard/settings', json={'enabled':True, 'consent':True, 'event_consent':True})
@@ -1158,11 +1532,15 @@ def racing_steam_api(method, path, data=None, token=None, root=None):
     if method == 'PUT' and data.get('steam_id'):
         steam_started.set()
         assert steam_release.wait(5)
-    if method == 'DELETE' and path == '/api/v1/profile/steam': steam_deleted.set()
+    if method == 'PUT': return {'ok':True}
+    if method == 'DELETE' and path == 'remote:steam_unlink': steam_deleted.set()
     return None
 with patch.object(online, '_call', side_effect=racing_steam_api), \
         patch.object(online, '_profile', side_effect=lambda: {'name':'test','language':'fra'}), \
         patch.object(online, '_base_url', return_value='https://steam-race.example'), \
+        patch.object(leaderboard_characters, 'state', return_value={'phase':'adopted'}), \
+        patch.object(leaderboard_characters_sync, 'synchronize', side_effect=language_character_sync), \
+        patch.object(online, '_remote_steam_status', return_value={'connected':True, 'steam_id':'76561198000000000'}), \
         patch.object(online, '_active_steam_id', return_value='76561198000000000'):
     with online.closing(online._db()) as db, db:
         db.execute('UPDATE online_leaderboard SET enabled=1,uuid=NULL,token=NULL,server_url=NULL,delete_pending=0,steam_permission=1,steam_remove_pending=0 WHERE id=1')
@@ -1178,7 +1556,7 @@ with patch.object(online, '_call', side_effect=racing_steam_api), \
     online._sync()
     assert steam_deleted.is_set(), steam_sequence
     assert online._steam_settings() == (False, False)
-    assert steam_sequence.index(('PUT', '/api/v1/profile')) < steam_sequence.index(('DELETE', '/api/v1/profile/steam'))
+    assert steam_sequence.index(('PUT', 'remote:metadata')) < steam_sequence.index(('DELETE', 'remote:steam_unlink'))
 
 # A missing original server must not send a saved credential to the current
 # configuration when retrying a deletion.
@@ -1207,15 +1585,15 @@ with online.closing(online._db()) as db, db:
 unverified_calls = []
 def unverified_api(method, path, data=None, token=None, root=None):
     unverified_calls.append((method, path))
-    if path == '/api/v1/installations':
+    if path == 'remote:register':
         return {'uuid': data['uuid'], 'token': 'test-token'}
-    if path == '/api/v1/steam/status':
+    if path == 'remote:steam_status':
         return {'connected': False}
     raise AssertionError('unexpected call')
 with patch.object(online, '_verified_steam', side_effect=verified_steam), patch.object(online, '_call', side_effect=unverified_api), patch.object(online, '_base_url', return_value='https://test.example'):
     online._sync()
     assert online._STATUS['state'] == 'steam_login_required'
-    assert unverified_calls == [('POST', '/api/v1/installations'), ('GET', '/api/v1/steam/status')]
+    assert unverified_calls == [('POST', 'remote:register'), ('GET', 'remote:steam_status')]
 
 # A rejected upload must not lose a language withdrawal; it is retried even
 # if participation is then disabled while published data is retained.
@@ -1223,7 +1601,7 @@ with patch.object(online, 'start_sync', return_value='syncing'):
     assert client.post('/online-leaderboard/language-consent', json={'consent':False}).status_code == 200
     assert client.post('/online-leaderboard/settings', json={'enabled':False, 'remove':False}).status_code == 200
 def cancel_then_offline(method, path, **kwargs):
-    if path == '/api/v1/steam/login':
+    if path == 'remote:steam_login':
         return None
     raise OSError('offline')
 with patch.object(online, '_call', side_effect=cancel_then_offline):
@@ -1231,7 +1609,7 @@ with patch.object(online, '_call', side_effect=cancel_then_offline):
     assert online._language_remove_pending()
 with patch.object(online, '_call', return_value=None) as remote:
     online._sync()
-    assert remote.call_args.args[:2] == ('DELETE', '/api/v1/profile/language')
+    assert remote.call_args.args[:2] == ('DELETE', 'remote:language')
     assert not online._language_remove_pending()
 
 # Disabling while the login link is being issued cancels it instead of
@@ -1240,13 +1618,13 @@ login_started, login_release = threading.Event(), threading.Event()
 login_calls, login_result = [], []
 def delayed_login_api(method, path, data=None, token=None, root=None):
     login_calls.append((method, path))
-    if path == '/api/v1/installations':
+    if path == 'remote:register':
         return {'uuid': data['uuid'], 'token': 'test-token'}
-    if method == 'POST' and path == '/api/v1/steam/login':
+    if method == 'POST' and path == 'remote:steam_login':
         login_started.set()
         assert login_release.wait(5)
         return {'url':'https://steamcommunity.com/openid/login?test=1'}
-    if method == 'DELETE' and path == '/api/v1/steam/login':
+    if method == 'DELETE' and path == 'remote:steam_login':
         return None
     raise AssertionError((method, path))
 with online.closing(online._db()) as db, db:
@@ -1264,7 +1642,7 @@ with patch.object(online, '_call', side_effect=delayed_login_api), patch.object(
     assert online._login_cancel_pending()
     online._sync()
     assert not online._login_cancel_pending()
-    assert login_calls[-1] == ('DELETE', '/api/v1/steam/login')
+    assert login_calls[-1] == ('DELETE', 'remote:steam_login')
 
 # Concurrent first requests must not race while adding the settings columns.
 from concurrent.futures import ThreadPoolExecutor
@@ -1318,9 +1696,9 @@ with patch.object(online, '_base_url', return_value='https://test.example'), \
     sent = []
     def remote_auto(method, path, data=None, token=None, root=None, **kwargs):
         sent.append((path, data))
-        if path == '/api/v1/steam/login':
+        if path == 'remote:steam_login':
             return {'url':'https://steamcommunity.com/openid/login?state=fixture', 'confirmation_method':'proof'}
-        if path == '/api/v1/steam/confirm':
+        if path == 'remote:steam_confirm':
             assert online.hashlib.sha256(data['proof'].encode('ascii')).hexdigest() == sent[0][1]['proof_challenge']
             return {'connected':True, 'recovery_grant':'a'*64}
         raise AssertionError(path)
@@ -1597,13 +1975,14 @@ with patch.object(online, '_settings', return_value=(True, 'fixture-id', b'fixtu
     assert online._STATUS['state'] == 'offline'
 
 # Replay-safe API calls retry on transient failures; registration never replays.
-with patch.object(online, 'build_opener') as make_opener, \
+with patch.object(online, 'FROZEN', True), patch.object(online, 'STORE_BUILD', True), \
+     patch.object(online, 'build_opener') as make_opener, \
      patch.object(online.network_retry.time, 'sleep') as retry_sleep, \
      patch.object(online.network_retry.random, 'uniform', return_value=1.0):
     opener = make_opener.return_value
     opener.open.side_effect = online.HTTPError('https://example.invalid', 503, 'error', {}, None)
     try:
-        online._call('POST', '/api/v1/installations', {'uuid':'fixture'}, root=online._DEFAULT_BASE_URL)
+        online._call('POST', 'remote:register', {'uuid':'fixture'}, root=online._DEFAULT_BASE_URL)
         raise AssertionError('Registration unexpectedly succeeded')
     except online.HTTPError:
         pass
@@ -1613,5 +1992,34 @@ with patch.object(online, 'build_opener') as make_opener, \
     reply = unittest.mock.MagicMock()
     reply.__enter__.return_value.read.return_value = b'{"accepted": []}'
     opener.open.side_effect = [online.HTTPError('https://example.invalid', 503, 'error', {}, None), reply]
-    assert online._call('POST', '/api/v1/events', {'events':[]}, root=online._DEFAULT_BASE_URL) == {'accepted': []}
+    assert online._call('POST', 'remote:legacy_events', {'events':[]}, root=online._DEFAULT_BASE_URL) == {'accepted': []}
     assert opener.open.call_count == 2
+
+# Disabling the ranking queues every rich-profile withdrawal in the same
+# transaction, retaining the generation token until a server acknowledgement.
+from application import character_rich_consent, character_enriched_sync
+fixture_character = '923e4567-e89b-42d3-a456-426614174000'
+with sqlite3.connect(online.init.database_user) as user_db:
+    character_rich_consent._schema(user_db)
+    user_db.execute('INSERT OR REPLACE INTO character_rich_consent '
+                    '(character_id,allowed,version,server,installation,token,delete_pending) '
+                    'VALUES(?,1,?,?,?,?,0)',
+                    (fixture_character, character_rich_consent.VERSION,
+                     'http://127.0.0.1:8000', 'fixture-installation', b'encrypted-fixture'))
+with patch.object(online, 'start_sync') as start:
+    response = client.post('/online-leaderboard/settings', json={'enabled':False,'remove':True})
+    assert response.status_code == 200
+    start.assert_called_once()
+with sqlite3.connect(online.init.database_user) as user_db:
+    assert user_db.execute('SELECT allowed,delete_pending,token FROM character_rich_consent WHERE character_id=?',
+                           (fixture_character,)).fetchone() == (0, 1, b'encrypted-fixture')
+
+# A failed rich-profile withdrawal must stop the global profile deletion; the
+# installation credential is still needed for the next retry.
+with patch.object(online, '_settings', return_value=(False, 'fixture-installation', b'fixture-token', True, 'http://127.0.0.1:8000')), \
+     patch.object(online, '_stored_token', return_value='fixture-bearer'), \
+     patch.object(character_enriched_sync, 'has_pending', return_value=True), \
+     patch.object(character_enriched_sync, 'withdraw_pending', side_effect=OSError('offline')), \
+     patch.object(online, '_call') as send:
+    assert online._sync_impl() == 'enriched_withdrawal_pending'
+    send.assert_not_called()

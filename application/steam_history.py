@@ -2,13 +2,17 @@
 import logging
 import queue
 import threading
+from datetime import datetime, timezone
 from application.detection_history import record_detection, update_detection
 from application import steam_avatar_store
+from application.leaderboard_namespaces import active_namespace
 
 _lock = threading.Lock()
 _known = {}
 _arena = None
 _pvp_encounter = None
+# No participant can be established until a reliable Steam observation exists.
+_observation_available = False
 _avatar_queue = queue.Queue(maxsize=32)
 _avatar_worker_lock = threading.Lock()
 _avatar_worker_started = False
@@ -50,14 +54,30 @@ def _queue_avatar(sid, event_id, revision, image, on_changed):
 
 def clear_history_transaction(operation):
     """Serialize clearing history with Steam observations and forget stale IDs."""
-    global _arena, _pvp_encounter
+    global _arena, _pvp_encounter, _observation_available
     with _lock:
         result = operation()
         if result:
             _known.clear()
             _arena = None
             _pvp_encounter = None
+            _observation_available = False
         return result
+
+
+def character_changed():
+    """Forget live peer associations after a confirmed character switch.
+
+    Persisted events and queued avatar writes remain intact. A peer still
+    connected at the next observation becomes a new encounter for the newly
+    selected character, rather than modifying an earlier character's event.
+    """
+    global _arena, _pvp_encounter, _observation_available
+    with _lock:
+        _known.clear()
+        _arena = None
+        _pvp_encounter = None
+        _observation_available = False
 
 def _clean(peer):
     sid = str(peer.get('id', ''))
@@ -69,7 +89,43 @@ def _clean(peer):
         item['steam_friend'] = peer['steam_friend']
     return item
 
-def observe(status, peers, mode='Unknown'):
+
+def _directory_character():
+    try:
+        from application import steam_observation_sync
+        return steam_observation_sync.capture_character()
+    except Exception:
+        return False
+
+
+def _directory_metadata(namespace):
+    if namespace is None:
+        return {'_directory_character': _directory_character()}
+    try:
+        from application import steam_observation_sync
+        candidate = steam_observation_sync.capture_provenance(namespace)
+        if candidate:
+            return {'_directory_character': candidate['character_id'], '_directory_origin': candidate['origin_key']}
+    except Exception:
+        pass
+    return {'_directory_character': False, '_directory_origin': False}
+
+
+def _namespace(namespace):
+    namespace = active_namespace() if namespace is None else namespace
+    return None if namespace.origin is None else namespace
+
+
+def _record_peer(item, mode, namespace):
+    message = 'Joueur Steam rencontré : ' + item['name']
+    if namespace is None:
+        return record_detection(message, mode, 'steam_encounter', item)
+    return record_detection(message, mode, 'steam_encounter', item, namespace=namespace)
+
+
+def observe(status, peers, mode='Unknown', *, namespace=None):
+    global _observation_available
+    namespace = _namespace(namespace)
     if status not in ('active', 'game_closed', 'disabled', 'steam_unavailable'):
         return 0
     current = {}
@@ -81,12 +137,33 @@ def observe(status, peers, mode='Unknown'):
                     current[item['id']] = item
     changed = 0
     with _lock:
+        candidate = _directory_metadata(namespace) if namespace is not None and current else None
+        _observation_available = status == 'active'
+        # Losing or disabling peer detection during an active encounter leaves
+        # a blind interval: additional participants may have joined unseen.
+        # Keep that uncertainty even if detection resumes before the result.
+        # A reported game closure is itself a final result, not a blind period.
+        if status in ('steam_unavailable', 'disabled'):
+            if _arena is not None and not _arena.get('sealed'):
+                _arena['ambiguous'] = True
+                _arena['observation_gap'] = True
+            if _pvp_encounter is not None:
+                _pvp_encounter['ambiguous'] = True
+                _pvp_encounter['observation_gap'] = True
         for sid, current_item in current.items():
             state = _known.get(sid)
+            if state and state.get('namespace') != namespace:
+                state = None
+            if state and candidate is not None and any(
+                    state['steam'].get(key) != candidate[key]
+                    for key in ('_directory_character', '_directory_origin')):
+                # A new authorization or installation starts a new observation;
+                # never attach it to an event created under a different binding.
+                state = None
             previous = state['steam'] if state else None
             item = dict(current_item)
             if previous:
-                for field in ('outcome', 'match_date', 'steam_friend'):
+                for field in ('outcome', 'tracker_outcome', 'tracker_outcome_scope', 'match_date', 'match_at_utc', 'result_scope', 'steam_friend', '_directory_character', '_directory_origin'):
                     if field in previous and field not in item:
                         item[field] = previous[field]
             if previous and not item['country_code']:
@@ -95,8 +172,9 @@ def observe(status, peers, mode='Unknown'):
                 item['name'] = previous['name']
             known_mode = mode if mode in ('Arena', 'Invasion', 'Defense') else 'Unknown'
             if state is None:
-                event_id = record_detection('Joueur Steam rencontré : ' + item['name'], known_mode, 'steam_encounter', item)
-                _known[sid] = {'steam':item, 'id':event_id, 'mode':known_mode}
+                item.update(candidate if candidate is not None else _directory_metadata(namespace))
+                event_id = _record_peer(item, known_mode, namespace)
+                _known[sid] = {'steam':item, 'id':event_id, 'mode':known_mode, 'namespace':namespace}
                 changed += 1
             else:
                 updated_mode = known_mode if state['mode'] == 'Unknown' else state['mode']
@@ -110,12 +188,15 @@ def observe(status, peers, mode='Unknown'):
             _arena.setdefault('departed', set()).update(set(_arena['participants']) - set(current))
             if status == 'active':
                 for sid, state in _known.items():
+                    state['fight_seen'] = True
                     _arena['participants'][sid] = state
                 if len(_arena['participants']) > 1:
                     _arena['ambiguous'] = True
         if _pvp_encounter is not None and status == 'active':
             for sid in current:
-                _pvp_encounter['participants'][sid] = dict(_known[sid]['steam'])
+                state = _known[sid]
+                state['fight_seen'] = True
+                _pvp_encounter['participants'][sid] = state
             if len(_pvp_encounter['participants']) > 1:
                 _pvp_encounter['ambiguous'] = True
         for sid in list(_known):
@@ -148,21 +229,35 @@ def persist_avatars(status, peers, avatar_provider, on_changed=None):
     return queued
 
 
-def begin_arena():
+def _fight_state(sid, state, mode, namespace=None):
+    """Start a fresh observation when a connected peer was used by an earlier fight."""
+    candidate = _directory_metadata(namespace) if namespace is not None else None
+    changed = candidate is not None and any(state['steam'].get(key) != candidate[key]
+                                            for key in ('_directory_character', '_directory_origin'))
+    if state.get('fight_seen') or state['mode'] not in ('Unknown', mode) or state.get('namespace') != namespace or changed:
+        item = {key:value for key,value in state['steam'].items()
+                if key not in ('outcome', 'tracker_outcome', 'tracker_outcome_scope', 'match_date', 'match_at_utc', 'result_scope')}
+        item.update(candidate if candidate is not None else _directory_metadata(namespace))
+        ident = _record_peer(item, mode, namespace)
+        state = {'steam':item, 'id':ident, 'mode':mode, 'namespace':namespace}
+        _known[sid] = state
+    state['fight_seen'] = True
+    return state
+
+
+def begin_arena(*, namespace=None):
     """Remember all peers seen during the duel, even if one disconnects early."""
     global _arena
+    namespace = _namespace(namespace)
     with _lock:
         participants = {}
         for sid, state in _known.items():
-            # If the same peer stays connected across two duels, create a
-            # separate encounter rather than overwriting the previous result.
-            if state['steam'].get('outcome'):
-                item = {key:value for key,value in state['steam'].items() if key not in ('outcome', 'match_date')}
-                ident = record_detection('Joueur Steam rencontré : ' + item['name'], 'Arena', 'steam_encounter', item)
-                state = {'steam':item, 'id':ident, 'mode':'Arena'}
-                _known[sid] = state
-            participants[sid] = state
-        _arena = {'participants':participants, 'ambiguous':len(participants) > 1, 'sealed':False}
+            participants[sid] = _fight_state(sid, state, 'Arena', namespace)
+        _arena = {'participants':participants,
+                  'ambiguous':len(participants) > 1 or not _observation_available,
+                  'observation_gap':not _observation_available,
+                  'namespace':namespace, 'provenance':_directory_metadata(namespace),
+                  'sealed':False}
 
 
 def seal_arena_participant():
@@ -172,7 +267,8 @@ def seal_arena_participant():
             return ''
         if not _arena.get('sealed'):
             _arena['participants'] = {
-                sid: {'steam':dict(state['steam']), 'id':state['id'], 'mode':state['mode']}
+                sid: {'steam':dict(state['steam']), 'id':state['id'], 'mode':state['mode'],
+                      'namespace':state.get('namespace')}
                 for sid, state in _arena['participants'].items()
             }
             _arena['sealed'] = True
@@ -210,18 +306,59 @@ def active_arena_participant_id():
         return ident
 
 
+_OUTCOMES = frozenset(('victory', 'defeat', 'draw', 'no_result', 'opponent_left',
+                       'abandon', 'connection_error', 'game_closed'))
+
+
+def _record_shared_tracker_result(session, outcome, match_date, mode):
+    """Record only the tracker's outcome for peers observed in this fight.
+
+    Multiple peers do not establish any peer's team, role or personal result.
+    Do not guess through an observation gap or overwrite an earlier result.
+    """
+    if not session or session.get('observation_gap'):
+        return False
+    # An invasion's initial no-result can later be corrected to a connection
+    # error. The correction currently addresses only one Steam event.
+    if mode == 'Invasion' and outcome == 'no_result':
+        return False
+    changed = False
+    provenance = session.get('provenance') or {}
+    timestamp = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    for state in session.get('participants', {}).values():
+        steam = state.get('steam') or {}
+        if (state.get('mode') not in ('Unknown', mode) or state.get('namespace') != session.get('namespace') or
+                any(steam.get(key) != value for key, value in provenance.items()) or
+                steam.get('outcome') or steam.get('tracker_outcome')):
+            continue
+        item = dict(steam, tracker_outcome=outcome, tracker_outcome_scope='observed_during_fight_v1',
+                    match_date=match_date, match_at_utc=timestamp)
+        if not update_detection(state.get('id'), 'Joueur Steam rencontré : ' + item['name'], mode, item):
+            continue
+        state.update(steam=item, mode=mode)
+        current = _known.get(item['id'])
+        if current and current['id'] == state['id']:
+            current.update(steam=item, mode=mode)
+        changed = True
+    return changed
+
+
 def finish_arena(outcome, match_date):
     global _arena
-    if outcome not in ('victory', 'defeat', 'draw'):
+    if outcome not in _OUTCOMES:
         raise ValueError('Invalid arena result')
     with _lock:
         session, _arena = _arena, None
-        if not session or session['ambiguous'] or len(session['participants']) != 1:
+        if not session:
             return False
+        if session['ambiguous'] or len(session['participants']) != 1:
+            return _record_shared_tracker_result(session, outcome, match_date, 'Arena')
         state = next(iter(session['participants'].values()))
         if state['mode'] not in ('Unknown', 'Arena'):
             return False
-        item = dict(state['steam'], outcome=outcome, match_date=match_date)
+        item = dict(state['steam'], outcome=outcome, match_date=match_date,
+                    match_at_utc=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                    result_scope='tracker_encounter_v1')
         if not update_detection(state['id'], 'Joueur Steam rencontré : ' + item['name'], 'Arena', item):
             return False
         state.update(steam=item, mode='Arena')
@@ -237,12 +374,26 @@ def cancel_arena():
         _arena = None
 
 
-def begin_pvp_encounter():
+def begin_pvp_encounter(mode='Unknown', *, namespace=None):
     """Remember Steam peers seen during an invasion or defense, without assigning roles."""
     global _pvp_encounter
+    namespace = _namespace(namespace)
     with _lock:
-        participants = {sid:dict(state['steam']) for sid, state in _known.items()}
-        _pvp_encounter = {'participants':participants, 'ambiguous':len(participants) > 1}
+        participants = {sid:_fight_state(sid, state, mode, namespace) for sid, state in list(_known.items())}
+        _pvp_encounter = {'participants':participants,
+                          'ambiguous':len(participants) > 1 or not _observation_available,
+                          'observation_gap':not _observation_available,
+                          'namespace':namespace, 'provenance':_directory_metadata(namespace)}
+
+
+def pvp_participant_name():
+    """Return a single observed peer's name without finishing the fight."""
+    with _lock:
+        if not _pvp_encounter or _pvp_encounter['ambiguous'] or len(_pvp_encounter['participants']) != 1:
+            return ''
+        steam = next(iter(_pvp_encounter['participants'].values()))['steam']
+        name, ident = steam.get('name', '').strip(), steam.get('id', '')
+        return name if name and name != ident else ''
 
 
 def seal_pvp_participant():
@@ -252,9 +403,55 @@ def seal_pvp_participant():
         session, _pvp_encounter = _pvp_encounter, None
         if not session or session['ambiguous'] or len(session['participants']) != 1:
             return ''
-        steam = next(iter(session['participants'].values()))
+        steam = next(iter(session['participants'].values()))['steam']
         name, ident = steam.get('name', '').strip(), steam.get('id', '')
         return name if name and name != ident else ''
+
+
+def finish_pvp_encounter(outcome, match_date, mode):
+    """Attach the tracker's fight result only to one unambiguous observed peer.
+
+    This says the peer was seen during the fight; it does not assert their
+    role, team, or that their own result is the inverse of the tracker's.
+    """
+    global _pvp_encounter
+    if outcome not in _OUTCOMES or outcome == 'draw' or mode not in ('Invasion', 'Defense'):
+        raise ValueError('Invalid PvP result')
+    with _lock:
+        session, _pvp_encounter = _pvp_encounter, None
+        if not session:
+            return '', None, None
+        if session['ambiguous'] or len(session['participants']) != 1:
+            _record_shared_tracker_result(session, outcome, match_date, mode)
+            return '', None, None
+        state = next(iter(session['participants'].values()))
+        if state['mode'] not in ('Unknown', mode):
+            return '', None, None
+        item = dict(state['steam'], outcome=outcome, match_date=match_date,
+                    match_at_utc=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                    result_scope='tracker_encounter_v1')
+        if not update_detection(state['id'], 'Joueur Steam rencontré : ' + item['name'], mode, item):
+            return '', None, None
+        state.update(steam=item, mode=mode)
+        current = _known.get(item['id'])
+        if current and current['id'] == state['id']:
+            current.update(steam=item, mode=mode)
+        name, ident = item.get('name', '').strip(), item.get('id', '')
+        return (name if name and name != ident else ''), state['id'], item
+
+
+def correct_pvp_no_result(event_id, steam, mode):
+    """Apply a later recognized connection error to the same observation."""
+    if not event_id or not isinstance(steam, dict) or steam.get('outcome') != 'no_result' or mode != 'Invasion':
+        return False
+    with _lock:
+        item = dict(steam, outcome='connection_error')
+        if not update_detection(event_id, 'Joueur Steam rencontré : ' + item['name'], mode, item):
+            return False
+        current = _known.get(item.get('id'))
+        if current and current['id'] == event_id:
+            current.update(steam=item, mode=mode)
+        return True
 
 
 def cancel_pvp_encounter():

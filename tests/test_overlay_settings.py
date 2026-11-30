@@ -36,6 +36,7 @@ class OverlaySettingsTests(unittest.TestCase):
             values = dict(module.DEFAULT_OPTIONS)
             values.update({key: not value for key, value in values.items() if isinstance(value, bool)})
             values.update({'position':'bottom_left', 'visibility_mode':'always', 'font_size':22,
+                           'event_style':'minimal',
                            'width_percent':72, 'background_opacity':30, 'text_opacity':70,
                            'border_radius':12, 'avatar_size':64, 'card_size':100, 'card_spacing':16,
                            'background_color':'#123456', 'text_color':'#234567', 'border_color':'#345678',
@@ -64,10 +65,24 @@ class OverlaySettingsTests(unittest.TestCase):
                 'show_avatars': True, 'show_player_name': True, 'show_role': True, 'show_tracker_user': True, 'show_steam_id': False, 'show_country': True, 'show_ping': True,
                 'show_ping_average': True, 'show_jitter': False, 'show_quality': False, 'show_duration': True,
                 'show_player_count': False, 'show_rank': True, 'show_player_stats': True, 'show_player_tags': True, 'show_player_favourite': True,
-                'text_color': '#c7c7c7', 'text_opacity': 50, 'visibility_mode': 'game_visible',
+                'text_color': '#c7c7c7', 'text_opacity': 50, 'visibility_mode': 'capture', 'event_style': 'styled',
             }
             self.assertTrue(module.enabled())
             self.assertEqual(module.options(), expected)
+
+    def test_event_style_defaults_persists_and_rejects_invalid_without_changing_other_options(self):
+        with tempfile.TemporaryDirectory() as temp:
+            database = Path(temp) / 'settings.db'
+            module = load_module(database)
+            self.assertEqual(module.options()['event_style'], 'styled')
+            module.set_options({'event_style': 'minimal', 'show_mode': False})
+            loaded = load_module(database)
+            self.assertEqual(loaded.options()['event_style'], 'minimal')
+            for invalid in ('', 'other', True, None, 1):
+                with self.subTest(value=invalid), self.assertRaises(ValueError):
+                    loaded.set_options({'event_style': invalid, 'show_mode': True})
+                self.assertEqual(loaded.options()['event_style'], 'minimal')
+                self.assertFalse(loaded.options()['show_mode'])
 
     def test_saved_preferences_remain_prioritized_over_new_defaults(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -235,7 +250,7 @@ class OverlaySettingsTests(unittest.TestCase):
             module = load_module(database)
             module.set_enabled(False)
             module.set_options({'position': 'bottom_left', 'show_mode': False})
-            self.assertEqual(module.options()['visibility_mode'], 'game_visible')
+            self.assertEqual(module.options()['visibility_mode'], 'capture')
             for mode in ('always', 'game_visible', 'capture'):
                 module.set_options({'visibility_mode': mode})
                 saved = load_module(database)
@@ -256,7 +271,7 @@ class OverlaySettingsTests(unittest.TestCase):
             module.set_options({'show_event': False})
             with closing(sqlite3.connect(database)) as con, con:
                 con.execute('INSERT INTO overlay_options VALUES (?, ?)', ('visibility_mode', '"invalid"'))
-            self.assertEqual(module.options()['visibility_mode'], 'game_visible')
+            self.assertEqual(module.options()['visibility_mode'], 'capture')
             self.assertFalse(module.options()['show_event'])
             with closing(sqlite3.connect(database)) as con:
                 self.assertEqual(con.execute('SELECT value FROM overlay_options WHERE name=?',

@@ -2,6 +2,7 @@ import hashlib
 import errno
 import hmac
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -15,9 +16,174 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from application import data_protection as protection
 from application import runtime_paths
+from application import secur
+from application.leaderboard_namespaces import LeaderboardNamespace
 
 
 class DataProtectionTests(unittest.TestCase):
+    def test_namespaced_ranking_fields_are_reencrypted_for_each_origin(self):
+        with tempfile.TemporaryDirectory(prefix='tracker-origin-key-') as temporary:
+            path = Path(temporary) / 'copy.db'
+            legacy = Fernet(protection.LEGACY_KEY)
+            key = Fernet.generate_key()
+            namespaces = [LeaderboardNamespace.development('http://127.0.0.1:8000'),
+                          LeaderboardNamespace.development('http://127.0.0.1:8001')]
+            with closing(sqlite3.connect(path)) as db, db:
+                for ns in namespaces:
+                    events = ns.quoted('leaderboard_event_outbox')
+                    consent = ns.quoted('character_rich_consent')
+                    queue = ns.quoted('character_rich_upload_state')
+                    db.execute(f'CREATE TABLE {events} (mode BLOB, kind BLOB, occurred_at BLOB)')
+                    db.execute(f'INSERT INTO {events} VALUES (?,?,?)',
+                               tuple(legacy.encrypt(v) for v in (b'Arena', b'victory', b'time')))
+                    db.execute(f'CREATE TABLE {consent} (token BLOB)')
+                    db.execute(f'INSERT INTO {consent} VALUES (?)', (legacy.encrypt(b'token'),))
+                    db.execute(f'CREATE TABLE {queue} (pending_payload BLOB)')
+                    db.execute(f'INSERT INTO {queue} VALUES (?)', (legacy.encrypt(b'payload'),))
+            protection._migrate_db(path, key)
+            with closing(sqlite3.connect(path)) as db:
+                for ns in namespaces:
+                    row = db.execute(f'SELECT mode,kind,occurred_at FROM {ns.quoted("leaderboard_event_outbox")}').fetchone()
+                    self.assertEqual([Fernet(key).decrypt(v[3:]) for v in row], [b'Arena', b'victory', b'time'])
+                    token = db.execute(f'SELECT token FROM {ns.quoted("character_rich_consent")}').fetchone()[0]
+                    payload = db.execute(f'SELECT pending_payload FROM {ns.quoted("character_rich_upload_state")}').fetchone()[0]
+                    self.assertEqual(Fernet(key).decrypt(token[3:]), b'token')
+                    self.assertEqual(Fernet(key).decrypt(payload[3:]), b'payload')
+
+    def test_enriched_profile_secrets_survive_protected_copy_without_touching_dpapi(self):
+        with tempfile.TemporaryDirectory(prefix='tracker-enriched-key-') as temporary:
+            root = Path(temporary)
+            source = root / 'original'
+            source.mkdir()
+            destination = root / 'protected'
+            legacy = Fernet(protection.LEGACY_KEY)
+            token_a = legacy.encrypt(b'a' * 64)
+            token_b = legacy.encrypt(b'b' * 64).decode('ascii')
+            payload_a = legacy.encrypt(b'{"revision":1,"level":100}')
+            payload_b = legacy.encrypt(b'{"revision":2,"level":101}').decode('ascii')
+            # Installation tokens use Windows DPAPI, not the application's
+            # Fernet key, and must be copied byte-for-byte.
+            dpapi_token = protection.win32crypt.CryptProtectData(b'synthetic-installation-token', 'test', None, None, None, 0)
+            with closing(sqlite3.connect(source / 'database_user.db')) as db, db:
+                db.execute('CREATE TABLE character_rich_consent (character_id TEXT PRIMARY KEY, token BLOB, allowed INTEGER, server TEXT)')
+                db.executemany('INSERT INTO character_rich_consent VALUES (?,?,?,?)', [
+                    ('first', token_a, 1, 'http://127.0.0.1:8000'),
+                    ('second', token_b, 0, 'https://example.invalid'),
+                    ('empty', None, 0, None),
+                ])
+                db.execute('CREATE TABLE character_rich_upload_state (character_id TEXT PRIMARY KEY, pending_payload BLOB, revision INTEGER, pending_digest TEXT)')
+                db.executemany('INSERT INTO character_rich_upload_state VALUES (?,?,?,?)', [
+                    ('first', payload_a, 1, 'digest-a'),
+                    ('second', payload_b, 2, 'digest-b'),
+                    ('empty', None, 0, None),
+                ])
+            with closing(sqlite3.connect(source / 'database_setting.db')) as db, db:
+                db.execute('CREATE TABLE online_leaderboard (id INTEGER PRIMARY KEY, token BLOB, rotation_token BLOB, recovery_payload BLOB)')
+                db.execute('INSERT INTO online_leaderboard VALUES (1,?,?,?)', (dpapi_token, dpapi_token, dpapi_token))
+            with patch.object(protection, '_tracker_running', return_value=False):
+                protection.prepare_copy(source, destination, 'mot de passe robuste')
+            key = protection.recover_key((destination / protection.RECOVERY_FILE).read_bytes(), 'mot de passe robuste')
+            with closing(sqlite3.connect(destination / 'database_user.db')) as db:
+                consents = db.execute('SELECT character_id,token,allowed,server FROM character_rich_consent ORDER BY character_id').fetchall()
+                uploads = db.execute('SELECT character_id,pending_payload,revision,pending_digest FROM character_rich_upload_state ORDER BY character_id').fetchall()
+            self.assertEqual(consents[0], ('empty', None, 0, None))
+            self.assertEqual(uploads[0], ('empty', None, 0, None))
+            with patch.object(secur, 'active_data_key', return_value=key):
+                self.assertEqual(secur.decrypt_value(consents[1][1]), b'a' * 64)
+                self.assertEqual(secur.decrypt_value(consents[2][1]), b'b' * 64)
+                self.assertEqual(secur.decrypt_value(uploads[1][1]), b'{"revision":1,"level":100}')
+                self.assertEqual(secur.decrypt_value(uploads[2][1]), b'{"revision":2,"level":101}')
+            self.assertEqual([(r[0], r[2], r[3]) for r in consents[1:]], [
+                ('first', 1, 'http://127.0.0.1:8000'), ('second', 0, 'https://example.invalid')])
+            self.assertEqual([(r[0], r[2], r[3]) for r in uploads[1:]], [('first', 1, 'digest-a'), ('second', 2, 'digest-b')])
+            with closing(sqlite3.connect(destination / 'database_setting.db')) as db:
+                self.assertEqual(db.execute('SELECT token,rotation_token,recovery_payload FROM online_leaderboard').fetchone(), (dpapi_token,) * 3)
+            self.assertEqual(protection.win32crypt.CryptUnprotectData(dpapi_token, None, None, None, 0)[1], b'synthetic-installation-token')
+            with closing(sqlite3.connect(source / 'database_user.db')) as db:
+                self.assertEqual(db.execute('SELECT token FROM character_rich_consent WHERE character_id=?', ('first',)).fetchone()[0], token_a)
+                self.assertEqual(db.execute('SELECT token FROM character_rich_consent WHERE character_id=?', ('second',)).fetchone()[0], token_b)
+                self.assertEqual(db.execute('SELECT pending_payload FROM character_rich_upload_state WHERE character_id=?', ('first',)).fetchone()[0], payload_a)
+                self.assertEqual(db.execute('SELECT pending_payload FROM character_rich_upload_state WHERE character_id=?', ('second',)).fetchone()[0], payload_b)
+
+    def test_enriched_profile_corrupt_ciphertext_fails_without_changing_source(self):
+        with tempfile.TemporaryDirectory(prefix='tracker-enriched-invalid-') as temporary:
+            source = Path(temporary) / 'original'
+            source.mkdir()
+            destination = Path(temporary) / 'protected'
+            original = Fernet(protection.LEGACY_KEY).encrypt(b'synthetic-token')
+            with closing(sqlite3.connect(source / 'database_user.db')) as db, db:
+                db.execute('CREATE TABLE character_rich_consent (character_id TEXT PRIMARY KEY, token BLOB)')
+                db.execute('INSERT INTO character_rich_consent VALUES (?,?)', ('first', original))
+                db.execute('CREATE TABLE character_rich_upload_state (character_id TEXT PRIMARY KEY, pending_payload BLOB)')
+                db.execute('INSERT INTO character_rich_upload_state VALUES (?,?)', ('first', b'gAAAA-corrupt'))
+            with patch.object(protection, '_tracker_running', return_value=False):
+                with self.assertRaisesRegex(ValueError, 'character_rich_upload_state'):
+                    protection.prepare_copy(source, destination, 'mot de passe robuste')
+            self.assertTrue((destination / protection.INCOMPLETE_FILE).exists())
+            with closing(sqlite3.connect(source / 'database_user.db')) as db:
+                self.assertEqual(db.execute('SELECT token FROM character_rich_consent').fetchone()[0], original)
+                self.assertEqual(db.execute('SELECT pending_payload FROM character_rich_upload_state').fetchone()[0], b'gAAAA-corrupt')
+
+    def test_character_profiles_are_reencrypted_on_a_copy(self):
+        with tempfile.TemporaryDirectory(prefix='tracker-character-key-') as temporary:
+            original = Path(temporary) / 'original.db'
+            migrated = Path(temporary) / 'migrated.db'
+            legacy = Fernet(protection.LEGACY_KEY)
+            original_payload = legacy.encrypt(b'{"name":"Synthetic character"}')
+            with closing(sqlite3.connect(original)) as db, db:
+                db.execute('CREATE TABLE tracker_characters (id TEXT PRIMARY KEY, payload BLOB NOT NULL)')
+                db.execute('INSERT INTO tracker_characters VALUES (?, ?)', ('synthetic-id', original_payload))
+            shutil.copy2(original, migrated)
+            new_key = Fernet.generate_key()
+            protection._migrate_db(migrated, new_key)
+            with closing(sqlite3.connect(migrated)) as db:
+                value = db.execute('SELECT payload FROM tracker_characters').fetchone()[0]
+            self.assertTrue(value.startswith(b'v2:'))
+            self.assertEqual(Fernet(new_key).decrypt(value[3:]), b'{"name":"Synthetic character"}')
+            with closing(sqlite3.connect(original)) as db:
+                self.assertEqual(db.execute('SELECT payload FROM tracker_characters').fetchone()[0], original_payload)
+
+    def test_legacy_rename_proof_is_reencrypted_without_changing_source(self):
+        with tempfile.TemporaryDirectory(prefix='tracker-rename-key-') as temporary:
+            original = Path(temporary) / 'original.db'
+            migrated = Path(temporary) / 'migrated.db'
+            proof = Fernet(protection.LEGACY_KEY).encrypt(b'{"legacy_name":"Synthetic"}')
+            with closing(sqlite3.connect(original)) as db, db:
+                db.execute('CREATE TABLE tracker_character_legacy_renames (character_id TEXT PRIMARY KEY, proof BLOB NOT NULL)')
+                db.execute('INSERT INTO tracker_character_legacy_renames VALUES (?,?)', ('synthetic-id', proof))
+            shutil.copy2(original, migrated)
+            key = Fernet.generate_key()
+            protection._migrate_db(migrated, key)
+            with closing(sqlite3.connect(migrated)) as db:
+                encrypted = db.execute('SELECT proof FROM tracker_character_legacy_renames').fetchone()[0]
+                self.assertTrue(encrypted.startswith(b'v2:'))
+                self.assertEqual(Fernet(key).decrypt(encrypted[3:]), b'{"legacy_name":"Synthetic"}')
+            with closing(sqlite3.connect(original)) as db:
+                self.assertEqual(db.execute('SELECT proof FROM tracker_character_legacy_renames').fetchone()[0], proof)
+
+    def test_leaderboard_baselines_are_reencrypted_without_changing_source(self):
+        with tempfile.TemporaryDirectory(prefix='tracker-baseline-key-') as temporary:
+            original = Path(temporary) / 'original.db'
+            migrated = Path(temporary) / 'migrated.db'
+            tables = ('leaderboard_baseline_state', 'leaderboard_character_protocol',
+                      'leaderboard_character_baselines')
+            proof = Fernet(protection.LEGACY_KEY).encrypt(b'{"modes":{"Arena":{}}}')
+            with closing(sqlite3.connect(original)) as db, db:
+                for table in tables:
+                    db.execute('CREATE TABLE ' + table + ' (id INTEGER PRIMARY KEY, payload BLOB NOT NULL)')
+                    db.execute('INSERT INTO ' + table + ' VALUES (1,?)', (proof,))
+            shutil.copy2(original, migrated)
+            key = Fernet.generate_key()
+            protection._migrate_db(migrated, key)
+            with closing(sqlite3.connect(migrated)) as db:
+                for table in tables:
+                    value = db.execute('SELECT payload FROM ' + table).fetchone()[0]
+                    self.assertTrue(value.startswith(b'v2:'))
+                    self.assertEqual(Fernet(key).decrypt(value[3:]), b'{"modes":{"Arena":{}}}')
+            with closing(sqlite3.connect(original)) as db:
+                for table in tables:
+                    self.assertEqual(db.execute('SELECT payload FROM ' + table).fetchone()[0], proof)
+
     def test_private_profile_key_and_active_folder_protection(self):
         with tempfile.TemporaryDirectory() as temp, \
              patch.dict('os.environ', {'APPDATA': str(Path(temp) / 'roaming'), 'LOCALAPPDATA': str(Path(temp) / 'local')}), \

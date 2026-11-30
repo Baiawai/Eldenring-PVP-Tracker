@@ -9,6 +9,7 @@ import logging
 import json
 import sys
 import threading
+import time
 import unicodedata
 import uuid
 import re
@@ -33,6 +34,7 @@ _MARGIN = 12
 _MAX_LINES = 22
 _INDICATOR_SIZE = 10
 _INDICATOR_GAP = 8
+_EVENT_PAGE_SECONDS = 6.0
 _DEFAULT_OPTIONS = {'background_opacity': 50, 'background_color': '#1a1a1a',
                     'text_color': '#c7c7c7', 'text_opacity': 50, 'font_size': 15, 'show_status': True,
                     'position': 'top_right', 'border_radius': 4, 'border_color': '#cab486',
@@ -106,6 +108,7 @@ def _options(value):
 def _scene_options(value):
     source = value if isinstance(value, dict) else {}
     result = _options(source)
+    result['event_style'] = source.get('event_style') if source.get('event_style') in ('styled', 'minimal') else 'styled'
     for key in _SCENE_BOOL:
         result[key] = source[key] if isinstance(source.get(key), bool) else key not in _SCENE_FALSE_DEFAULTS
     for key, (low, high, default) in _SCENE_NUMBERS.items():
@@ -278,13 +281,13 @@ def _measure_text(value, font_size):
             win32gui.ReleaseDC(0, dc)
 
 
-def _wrap_measured(value, width, font_size, first_width=None):
+def _wrap_measured(value, width, font_size, first_width=None, max_lines=4):
     """Break long labels at word boundaries, falling back to characters for CJK."""
     value = ' '.join(str(value).split())
     if not value:
         return []
     result = []
-    while value and len(result) < 4:
+    while value and (max_lines is None or len(result) < max_lines):
         available = first_width if not result and first_width is not None else width
         if _measure_text(value, font_size) <= available:
             result.append(value)
@@ -303,9 +306,63 @@ def _wrap_measured(value, width, font_size, first_width=None):
             cut = boundary
         result.append(value[:cut].strip())
         value = value[cut:].strip()
-    if value and len(result) == 4:
+    if value and max_lines is not None and len(result) == max_lines:
         result[-1] = _ellipsize(result[-1], width, font_size)
     return result
+
+
+def _wrap_event(value, width, font_size, opponent=''):
+    """Preserve event lines and keep a known opponent with final punctuation."""
+    lines = []
+    for paragraph in str(value).splitlines():
+        normalized = ' '.join(paragraph.split())
+        # Only use the structured opponent when it occurs immediately before
+        # the closing punctuation. Do not guess names from translated text.
+        match = None
+        if opponent and isinstance(opponent, str):
+            match = re.search(re.escape(opponent) + r'''\s*[.!?…。！？]+[»”’"')\]]*$''', normalized)
+        if match and _measure_text(match.group(), font_size) <= width:
+            prefix = normalized[:match.start()]
+            wrapped = _wrap_measured(prefix, width, font_size, max_lines=None)
+            tail = match.group()
+            separator = ' ' if prefix and prefix[-1].isspace() else ''
+            if wrapped and _measure_text(wrapped[-1] + separator + tail, font_size) <= width:
+                wrapped[-1] += separator + tail
+            else:
+                wrapped.append(tail)
+        else:
+            wrapped = _wrap_measured(normalized, width, font_size, max_lines=None)
+            # An exceptionally long name must still be split to fit. When
+            # possible, keep at least its last glyph with a trailing mark.
+            if match and len(wrapped) > 1 and re.fullmatch(r'''[.!?…。！？]+[»”’"')\]]*''', wrapped[-1]):
+                previous, punctuation = wrapped[-2:]
+                mark = re.search(r'''(\s*)([.!?…。！？]+[»”’"')\]]*)$''', match.group())
+                separator = ' ' if mark and mark.group(1) else ''
+                word = previous.rsplit(' ', 1)[-1]
+                suffix = word
+                while suffix and _measure_text(suffix + separator + punctuation, font_size) > width:
+                    suffix = suffix[1:]
+                if suffix:
+                    remainder = previous[:-len(suffix)].rstrip()
+                    wrapped[-2:] = ([remainder] if remainder else []) + [suffix + separator + punctuation]
+        lines.extend(wrapped or [''])
+    return lines
+
+
+# Colors and surface opacities mirror the banners in static/event-banners.css
+# and the generic .simple / .simple_egality styles in static/style.css.
+_EVENT_STYLES = {
+    'victory': {'text': '#c5d3a2', 'surface': (87, 99, 61), 'surface_alpha': 68,
+                'edge': (158, 173, 115), 'edge_center': (158, 173, 115)},
+    'defeat':  {'text': '#c46b59', 'surface': (87, 30, 32), 'surface_alpha': 85,
+                'edge': (166, 85, 64), 'edge_center': (216, 154, 131)},
+    'unexpected': {'text': '#df9b59', 'surface': (111, 62, 26), 'surface_alpha': 85,
+                   'edge': (182, 109, 46), 'edge_center': (241, 187, 123)},
+    'draw':    {'text': None, 'surface': (255, 255, 255), 'surface_alpha': 13,
+                'edge': (255, 255, 255), 'edge_center': (255, 255, 255)},
+    'default': {'text': None, 'surface': (255, 255, 255), 'surface_alpha': 13,
+                'edge': (255, 255, 255), 'edge_center': (255, 255, 255)},
+}
 
 
 def _ellipsize(value, width, font_size):
@@ -352,7 +409,7 @@ def _tag_row(tags, width, font, fallback_color):
     return items
 
 
-def _scene_plan(view, options, monitor):
+def _scene_plan(view, options, monitor, event_page=0):
     """Build bounded cards with only data and fields supplied by the tracker."""
     labels = view.get('labels') if isinstance(view.get('labels'), dict) else {}
     label = lambda key, fallback: str(labels.get(key) or fallback)
@@ -366,15 +423,21 @@ def _scene_plan(view, options, monitor):
     entries, card_shapes, quality_indicators, badges, stars = [], [], [], [], []
     y = _MARGIN
 
-    def text(value, x1, y1, x2, color=None):
-        value = ' '.join(str(value or '').split())[:160]
+    def text(value, x1, y1, x2, color=None, *, unlimited=False):
+        value = ' '.join(str(value or '').split())
+        if not unlimited:
+            value = value[:160]
         if value and y1 + line <= max_height:
             entries.append((value, (x1, y1, max(x1 + 1, x2), y1 + line), color or options['text_color']))
 
     if options['show_status']:
         status_lines = _wrap_measured(str(view.get('status') or '—'), max(1, right - left - 18), font)
+        # Normal tracking states use the same gold as the main feed's
+        # system notices; paused/error and minimal mode keep user text color.
+        status_color = ('#e9cb82' if options.get('event_style', 'styled') != 'minimal'
+                        and view.get('status_kind') in ('tracking', 'stopped') else None)
         for value in status_lines:
-            text(value, left + 18, y, right)
+            text(value, left + 18, y, right, status_color)
             y += line
         status_y = y - len(status_lines) * line + (line - _INDICATOR_SIZE) // 2
     else:
@@ -390,17 +453,49 @@ def _scene_plan(view, options, monitor):
             text(value, left, y, right)
             y += line
     raw_event = str(view.get('event') or label('no_event', '—')) if options['show_event'] else ''
-    event_lines = _wrap_measured(raw_event, max(1, right - left), font) if raw_event else []
-    if len(event_lines) > 2:
-        event_lines = event_lines[:2]
-        event_lines[-1] = _ellipsize(event_lines[-1], max(1, right - left), font)
+    event_kind = view.get('event_kind', 'default')
+    event_style = _EVENT_STYLES.get(event_kind, _EVENT_STYLES['default'])
+    styled_event = options.get('event_style', 'styled') != 'minimal'
+    event_padding = max(6, font // 2) if styled_event else 0
+    event_text_left, event_text_right = left + event_padding, max(left + event_padding + 1, right - event_padding)
+    opponent = view.get('event_opponent', '') if event_kind in ('victory', 'defeat', 'draw') else ''
+    event_lines = _wrap_event(raw_event, event_text_right - event_text_left, font, opponent) if raw_event else []
     # Give the divider breathing room on both sides when it separates content.
     divider_spacing = 8 if y > _MARGIN and (options['show_peers'] or event_lines) else 0
     header_y = y + divider_spacing
     y = header_y + divider_spacing + (1 if divider_spacing else 0)
-    footer_height = len(event_lines) * line + (_MARGIN if event_lines else 0)
     cards = view.get('cards') if options['show_peers'] and isinstance(view.get('cards'), list) else []
     cards = cards[:16]
+    # A non-interactive overlay cannot scroll beyond the physical monitor.
+    # Reserve a line for the peer summary and prefer the event to player cards.
+    event_capacity = max(0, (max_height - y - _MARGIN - 4 - 2 * event_padding -
+                             (line if options['show_peers'] else 0)) // line)
+    event_only = False
+    if event_lines and not event_capacity and max_height >= line + 4:
+        # On a very short monitor, temporarily give the event the space used
+        # by the header and peer summary, rather than silently hiding it.
+        entries.clear()
+        status_y, header_y, y = None, 0, 0
+        event_padding = 0
+        event_text_left, event_text_right = left, right
+        event_lines = _wrap_event(raw_event, event_text_right - event_text_left, font, opponent)
+        event_capacity = (max_height - 4) // line
+        cards = []
+        event_only = True
+    event_page_count, event_page_number = 1, 0
+    show_page_indicator = False
+    if event_lines and event_capacity and len(event_lines) > event_capacity:
+        # Use one line for a page indicator whenever at least one line remains
+        # for the message. Extremely small screens still cycle message lines.
+        show_page_indicator = event_capacity > 1
+        page_capacity = event_capacity - int(show_page_indicator)
+        event_page_count = math.ceil(len(event_lines) / page_capacity)
+        event_page_number = max(0, int(event_page)) % event_page_count
+        start = event_page_number * page_capacity
+        event_lines = event_lines[start:start + page_capacity]
+        # Keep the window's height stable when the last page is shorter.
+        event_lines.extend([''] * (page_capacity - len(event_lines)))
+    footer_height = (len(event_lines) + int(show_page_indicator)) * line + (2 * event_padding + _MARGIN if event_lines else 0)
     card_rows = []
     for card in cards:
         if not isinstance(card, dict):
@@ -512,7 +607,7 @@ def _scene_plan(view, options, monitor):
                           country_name, show_country, content_height, country_gap, country_height, tag_items, tag_height, star_size, star_space))
 
     spacing = options['card_spacing']
-    if options['show_peers'] and not cards:
+    if options['show_peers'] and not cards and not event_only:
         text(view.get('peer_status') or '—', left, y, right)
         y += line
     total = len(card_rows)
@@ -575,16 +670,33 @@ def _scene_plan(view, options, monitor):
     if hidden:
         text('… (+' + str(hidden) + ')', left, y, right)
         y += line
+    event_banner = None
     if event_lines:
         y += 4
+        top = y
+        y += event_padding
         for value in event_lines:
-            text(value, left, y, right)
+            # The legacy minimal presentation is left-aligned and uses the
+            # configured text color; banners mirror the main notification feed.
+            measured = min(_measure_text(value, font), event_text_right - event_text_left)
+            x = event_text_left + max(0, (event_text_right - event_text_left - measured) // 2) if styled_event else event_text_left
+            text(value, x, y, event_text_right, event_style['text'] if styled_event else None, unlimited=True)
             y += line
+        if show_page_indicator:
+            indicator = str(event_page_number + 1) + ' / ' + str(event_page_count)
+            measured = min(_measure_text(indicator, font), event_text_right - event_text_left)
+            centered = event_text_left + max(0, (event_text_right - event_text_left - measured) // 2)
+            text(indicator, centered, y, event_text_right, event_style['text'] if styled_event else None)
+            y += line
+        y += event_padding
+        if styled_event:
+            event_banner = ((left, top, right, min(y, max_height)), event_kind if event_kind in _EVENT_STYLES else 'default')
     height = min(max_height, max(1, y + _MARGIN - (spacing if displayed and not hidden and not event_lines else 0)))
     bounds = _position(monitor, width, height, options['position'])
     return {'bounds': bounds, 'entries': entries, 'cards': card_shapes, 'quality_indicators': quality_indicators, 'badges':badges, 'stars':stars,
             'status_y': status_y, 'header_y': header_y, 'visible_cards': displayed,
-            'hidden_cards': hidden}
+            'hidden_cards': hidden, 'event_banner': event_banner,
+            'event_page_count': event_page_count, 'event_page': event_page_number}
 
 
 def _draw_entries(dc, width, height, entries, options):
@@ -603,6 +715,37 @@ def _draw_entries(dc, width, height, entries, options):
         if old:
             win32gui.SelectObject(dc, old)
         win32gui.DeleteObject(handle)
+
+
+def _draw_event_banner(image, banner, options):
+    """Paint the same fading horizontal surfaces as the session-feed banners."""
+    rect, kind = banner
+    left, top, right, bottom = rect
+    left, right = max(0, left), min(image.width, right)
+    top, bottom = max(0, top), min(image.height, bottom)
+    if right <= left or bottom <= top:
+        return
+    style = _EVENT_STYLES.get(kind, _EVENT_STYLES['default'])
+    surface_alpha = round(style['surface_alpha'] * options['background_opacity'] / 100)
+    # The generic event has a subtle white border; result banners use the
+    # colored lines from the matching main-page component.
+    edge_alpha = round(255 * (.13 if kind == 'draw' else .05 if kind == 'default' else 1))
+    surface = Image.new('RGBA', image.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(surface)
+    width = right - left
+    for x in range(left, right):
+        position = (x - left + .5) / width
+        strength = 1 - abs(2 * position - 1)
+        surface_opacity = round(surface_alpha * strength)
+        if surface_opacity:
+            draw.line((x, top, x, bottom - 1), fill=style['surface'] + (surface_opacity,))
+        color = tuple(round(a * (1 - strength) + b * strength)
+                      for a, b in zip(style['edge'], style['edge_center']))
+        edge_opacity = round(edge_alpha * strength)
+        if edge_opacity:
+            draw.line((x, top, x, min(top + 1, bottom - 1)), fill=color + (edge_opacity,))
+            draw.line((x, max(top, bottom - 2), x, bottom - 1), fill=color + (edge_opacity,))
+    image.alpha_composite(surface)
 
 
 def _scene_base(plan, options, capture_active):
@@ -664,6 +807,8 @@ def _scene_base(plan, options, capture_active):
             draw.ellipse((x + size * .17, y + size * .50, x + size * .83, y + size * .95), fill=color)
         if flag is not None:
             image.alpha_composite(*flag)
+    if plan.get('event_banner'):
+        _draw_event_banner(image, plan['event_banner'], options)
     if plan.get('quality_indicators'):
         markers = Image.new('RGBA', image.size, (0, 0, 0, 0))
         marker_draw = ImageDraw.Draw(markers)
@@ -924,6 +1069,9 @@ class OverlayWindow:
                 return
             previous_bounds = None
             planned_scene = planned_options = planned_monitor = plan = None
+            event_identity = None
+            event_page = 0
+            event_page_started = time.monotonic()
             visible = False
             while not stop.is_set():
                 win32gui.PumpWaitingMessages()
@@ -935,10 +1083,20 @@ class OverlayWindow:
                     monitor = _monitor_rect(self._game_window)
                     scene = provider_value.get('view') if isinstance(provider_value, dict) else None
                     scene = scene if content and isinstance(scene, dict) else None
+                    page_changed = False
                     if scene is not None:
                         options = _scene_options(provider_value.get('options'))
-                        if plan is None or scene != planned_scene or options != planned_options or monitor != planned_monitor:
-                            plan = _scene_plan(scene, options, monitor)
+                        identity = (scene.get('event'), scene.get('event_kind'), options['show_event'], options['event_style'])
+                        now = time.monotonic()
+                        if identity != event_identity:
+                            event_identity, event_page, event_page_started = identity, 0, now
+                            page_changed = True
+                        elif plan is not None and plan.get('event_page_count', 1) > 1 and now - event_page_started >= _EVENT_PAGE_SECONDS:
+                            event_page = (event_page + 1) % plan['event_page_count']
+                            event_page_started = now
+                            page_changed = True
+                        if plan is None or scene != planned_scene or options != planned_options or monitor != planned_monitor or page_changed:
+                            plan = _scene_plan(scene, options, monitor, event_page)
                             planned_scene, planned_options, planned_monitor = scene, options, monitor
                         bounds = plan['bounds']
                     else:
@@ -956,7 +1114,7 @@ class OverlayWindow:
                         win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
                         visible = False
                 else:
-                    if (bounds != previous_bounds or not visible or content != self._content or
+                    if (bounds != previous_bounds or not visible or page_changed or content != self._content or
                             capture_active != self._capture_active or options != self._options or scene != self._scene):
                         if scene is None:
                             _render_layer(hwnd, bounds, content, capture_active, options)

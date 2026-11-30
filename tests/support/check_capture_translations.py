@@ -42,6 +42,12 @@ def check_captions(page, code):
 def check(browser, url, viewport):
     context = browser.new_context(viewport=viewport)
     context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url + '/') else route.abort())
+    # This fixture contains synthetic, unassigned captures. Keep the picker
+    # idle so its unrelated first-run modal cannot intercept viewer clicks.
+    context.route('**/characters/status', lambda route: route.fulfill(json={
+        'state': 'ready', 'requires_selection': False, 'legacy_association_required': False,
+        'selected': None, 'characters': []}))
+    context.route('**/character-data-scope-status', lambda route: route.fulfill(json={'supported': False}))
     # A running tracker can serve an old template without the viewer arrows.
     def cached_template(route):
         response = route.fetch()
@@ -112,7 +118,7 @@ def check(browser, url, viewport):
         page.locator('#capture_result').select_option('all')
         page.wait_for_function("() => document.querySelectorAll('.capture-scroll .para_capture').length === 72")
         page.evaluate("launchLanguages('fra')")
-        page.route('**/capture', lambda route: route.fulfill(json={'request':'success', 'datas':'aW1hZ2U=', 'mode':'Defense', 'opponent':'Example', 'date':'01/01/2025'}))
+        page.route('**/capture', lambda route: route.fulfill(json={'request':'success', 'datas':'aW1hZ2U=', 'mode':'Defense', 'opponent':'Example', 'date':'01/01/2025', 'capture_id':73}))
         page.evaluate("getCapture('Victory', '<br> Temps: 17 s')")
         page.wait_for_function("() => document.querySelectorAll('.capture-scroll .para_capture').length === 73")
         live = page.locator('.capture-scroll .para_capture').first
@@ -133,7 +139,7 @@ def main():
         port = sock.getsockname()[1]
     with tempfile.TemporaryDirectory(prefix='tracker-capture-translations-', ignore_cleanup_errors=True) as directory:
         env = os.environ.copy()
-        env.update(APPDATA=directory, LOCALAPPDATA=directory, TRACKER_TEST_PORT=str(port))
+        env.update(APPDATA=directory, LOCALAPPDATA=directory, TRACKER_TEST_PORT=str(port), TRACKER_TEST_NO_STEAM='1')
         seed = '''from flask import Flask
 app=Flask(__name__)
 from application.init import create_tables, add_capture

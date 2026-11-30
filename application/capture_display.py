@@ -1,10 +1,62 @@
 """Detect the game display and capture in virtual-desktop coordinates."""
 from io import BytesIO
+import ctypes
+from contextlib import contextmanager
 
 import win32api
 import win32con
 import win32gui
+import win32process
 from PIL import Image, ImageGrab
+
+
+@contextmanager
+def physical_coordinates():
+    setter = ctypes.windll.user32.SetThreadDpiAwarenessContext
+    setter.argtypes = [ctypes.c_void_p]
+    setter.restype = ctypes.c_void_p
+    previous = setter(ctypes.c_void_p(-4))
+    try:
+        yield
+    finally:
+        if previous:
+            setter(previous)
+
+
+def window_state(hwnd):
+    """Physical client bounds and owner, without reading the game process."""
+    try:
+        if not hwnd or not win32gui.IsWindow(hwnd) or win32gui.IsIconic(hwnd) or not win32gui.IsWindowVisible(hwnd):
+            return None
+        with physical_coordinates():
+            left, top, right, bottom = win32gui.GetClientRect(hwnd)
+            if right <= left or bottom <= top:
+                return None
+            start = win32gui.ClientToScreen(hwnd, (left, top))
+            end = win32gui.ClientToScreen(hwnd, (right, bottom))
+        return {'pid': win32process.GetWindowThreadProcessId(hwnd)[1], 'client': [*start, *end]}
+    except (OSError, win32gui.error):
+        return None
+
+
+def overlay_blocks(hwnd):
+    from application import steam_overlay
+    try:
+        foreground = win32gui.GetForegroundWindow()
+        return bool((foreground == hwnd and steam_overlay.has_overlay_indicators(hwnd)) or
+                    steam_overlay.is_steam_overlay_window(foreground, hwnd))
+    except (OSError, win32gui.error):
+        return True
+
+
+def foreground_game(hwnd):
+    from application import steam_overlay
+    try:
+        return bool(window_state(hwnd) and win32gui.GetForegroundWindow() == hwnd and
+                    win32gui.GetWindowText(hwnd) == 'ELDEN RING™' and
+                    not steam_overlay.has_overlay_indicators(hwnd))
+    except (OSError, win32gui.error):
+        return False
 
 
 def steam_detection_region(width, height):

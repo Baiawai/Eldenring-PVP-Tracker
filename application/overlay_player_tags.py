@@ -14,11 +14,16 @@ _CACHE_SECONDS = 10
 
 def _preferences():
     global _preferences_cache
+    from application import character_data_scope
+    try:
+        owner = character_data_scope.current_character()
+    except character_data_scope.ScopeUnavailable:
+        return {}, []
     now, revision = time.monotonic(), player_tags.revision()
     with _lock:
         if (_preferences_cache is None or _preferences_cache[0] != revision or
-                now - _preferences_cache[1] >= _CACHE_SECONDS):
-            _preferences_cache = (revision, now, player_tags.read_preferences(), player_tags.categories())
+                now - _preferences_cache[1] >= _CACHE_SECONDS or _preferences_cache[4] != owner):
+            _preferences_cache = (revision, now, player_tags.read_preferences(owner), player_tags.categories(), owner)
         return _preferences_cache[2], _preferences_cache[3]
 
 

@@ -1,3 +1,105 @@
+import atexit
+import sys
+import os
+
+# OCR helpers load no tracker state and never initialize personal databases.
+if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == '--ocr-worker':
+    from application.ocr_worker import run
+    raise SystemExit(run(sys.argv[2:]))
+
+# Graphics helpers must exit before singleton, settings and database startup.
+if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == '--wgc-worker':
+    from application.wgc_worker import run
+    raise SystemExit(run(sys.argv[2:]))
+
+_GAME_AUTO_LAUNCH = '--game-auto-launch' in sys.argv
+_LOCAL_TEST = os.environ.get('ELDEN_TRACKER_LOCAL_TEST') == '1'
+
+# Steam's wrapper must start the original game even when tracker settings,
+# databases, the local server, or the tracker singleton are unavailable.
+if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == '--steam-wrapper':
+    if _LOCAL_TEST:
+        raise SystemExit('Le lancement Steam est indisponible en mode de test local.')
+    from application.steam_launch_wrapper import relay
+    try:
+        raise SystemExit(relay(sys.argv[2:]))
+    except (OSError, ValueError):
+        raise SystemExit(1)
+
+if _LOCAL_TEST and __name__ == '__main__':
+    # Fail before initialization touches databases or an existing tracker.
+    import socket
+    from pathlib import Path
+    if getattr(sys, 'frozen', False):
+        raise SystemExit('Le mode de test local est réservé à la version de développement.')
+    marker = Path(os.environ.get('APPDATA', '')) / 'Elden Ring PvP Tracker' / 'local-test-isolated.marker'
+    if not os.environ.get('APPDATA') or not marker.is_file():
+        raise SystemExit('Copie de test isolée introuvable : démarrage annulé.')
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            probe.bind(('127.0.0.1', 5000))
+    except OSError:
+        raise SystemExit('Le port 5000 est occupé : fermez le tracker avant le test.')
+
+# Reserve the process before any database initialization, also for simultaneous launches.
+if __name__ == '__main__' and '--distribution-smoke-test' not in sys.argv:
+    from application.game_launcher import acquire_tracker_instance, automatic_launch_allowed
+    if _GAME_AUTO_LAUNCH and not automatic_launch_allowed():
+        raise SystemExit(0)
+    if not acquire_tracker_instance(_GAME_AUTO_LAUNCH):
+        raise SystemExit(0)
+
+# Bind the process before any module initializes the tracker databases. A
+# local identity from an older unscoped build is never silently reused.
+_LEADERBOARD_STARTUP_STATUS = None
+_LEADERBOARD_NAMESPACE = None
+if __name__ == '__main__':
+    from pathlib import Path
+    from application.runtime_paths import data_dir, database_path
+    from application.leaderboard_namespaces import LeaderboardNamespace, activate
+    from application.leaderboard_startup import namespace_for_runtime, legacy_local_migration_pending
+    _frozen = bool(getattr(sys, 'frozen', False))
+    _LEADERBOARD_NAMESPACE = namespace_for_runtime(Path(__file__).resolve().parent, data_dir(),
+                                                   frozen=_frozen, isolated=_LOCAL_TEST)
+    if not _frozen:
+        try:
+            if legacy_local_migration_pending(database_path('database_setting.db'),
+                                              database_path('database_user.db')):
+                _LEADERBOARD_STARTUP_STATUS = 'legacy_local_migration_pending'
+                _LEADERBOARD_NAMESPACE = LeaderboardNamespace.offline()
+        except (OSError, ValueError):
+            # An unreadable legacy identity cannot safely be attributed to a
+            # server. Keep the existing data and allow local-only tracking.
+            _LEADERBOARD_STARTUP_STATUS = 'legacy_local_migration_unverifiable'
+            _LEADERBOARD_NAMESPACE = LeaderboardNamespace.offline()
+    activate(_LEADERBOARD_NAMESPACE)
+
+# Give visual feedback before importing Flask and initializing local data.
+# The native indicator is optional and must never prevent the tracker opening.
+_startup_notification = None
+if __name__ == '__main__' and not _GAME_AUTO_LAUNCH:
+    try:
+        from application.startup_notification import start_if_needed
+        _startup_notification = start_if_needed()
+    except Exception:
+        pass
+
+
+def _close_startup_notification():
+    global _startup_notification
+    notice, _startup_notification = _startup_notification, None
+    if notice is not None:
+        try:
+            notice.close()
+        except Exception:
+            pass
+
+
+if __name__ == '__main__':
+    atexit.register(_close_startup_notification)
+
 import threading
 from flask import Flask, abort, jsonify, redirect, render_template, request
 import webbrowser
@@ -12,7 +114,6 @@ from application.local_security import is_allowed_request
 from application import store_update
 import threading
 from waitress import serve, create_server
-import sys
 import traceback
 
 os.environ['TESSDATA_PREFIX'] = str(RESOURCE_DIR / 'locales' / 'tessdata')
@@ -39,6 +140,8 @@ _LOCAL_COOKIE = 'tracker_session'
 @app.before_request
 def restrict_local_requests():
     if request.path == '/preference-migration':
+        if _LOCAL_TEST:
+            abort(403)
         if (request.method != 'GET' or request.host.lower() != 'localhost:5000' or
                 request.headers.get('Sec-Fetch-Dest') != 'iframe'):
             abort(403)
@@ -108,8 +211,51 @@ try:
     from application.init import get_selected_language
     from application.ui_localization import packs
 except Exception:
+    _close_startup_notification()
     first_run.report_fatal(traceback.format_exc())
     raise
+
+
+# Register the local character endpoints without reading a save or starting a
+# thread at import time. The actual startup copy is scheduled only by the
+# running tracker, after interrupted-match recovery and before any listener.
+from application import character_service
+
+
+def _character_selection_status(status):
+    try:
+        usage_metrics.set_confirmed_status(status)
+    finally:
+        selected = status.get('selected') if isinstance(status, dict) else None
+        if (isinstance(status, dict) and status.get('state') == 'ready' and isinstance(selected, dict) and
+                isinstance(selected.get('id'), str)):
+            try:
+                from application.capture_ownership import migrate_legacy
+                migrate_legacy(init.database_capture, init.database_user)
+            except Exception:
+                app.logger.exception('Unable to assign legacy captures after character selection')
+            try:
+                from contextlib import closing
+                from application import detection_history
+                # Resolve pending historical events before the Steam counters
+                # or the selected character's pages read their cached state.
+                with closing(detection_history._connect()):
+                    pass
+                functions.steam_encounter_counts.invalidate()
+            except Exception:
+                app.logger.exception('Unable to assign legacy history after character selection')
+            functions.refresh_session_character(expected=selected['id'])
+
+
+character_service_instance = character_service.CharacterService(
+    init.database_user, functions, online_leaderboard, on_selection_status=_character_selection_status,
+    namespace=_LEADERBOARD_NAMESPACE)
+character_service.register_routes(app, character_service_instance)
+
+
+@app.route('/local-migration-status', methods=['GET'])
+def local_migration_status():
+    return jsonify(state=_LEADERBOARD_STARTUP_STATUS)
 
 
 # Report uncaught local request failures without transmitting requests or messages.
@@ -130,7 +276,7 @@ current_folder = os.path.dirname(os.path.abspath(__file__))
 static_folder = os.path.join(current_folder, "static")
 icon_path = os.path.join(static_folder, "tracker-eye-ornament.ico")
 image = Image.open(icon_path)
-interface_url = 'http://localhost:5000/'
+interface_url = 'http://elden-tracker-test.localhost:5000/' if _LOCAL_TEST else 'http://localhost:5000/'
 tray_navigation = Navigation(lambda url: interface_mode.open_interface(url), base_url=lambda: interface_url)
 
 
@@ -353,7 +499,7 @@ if getattr(sys, 'frozen', False) and len(sys.argv) == 3 and sys.argv[1] == '--di
                 result['production_ignores_local_config'] = online_leaderboard._base_url() == 'https://eldenringpvp.com'
                 with patch.object(online_leaderboard, 'build_opener') as opener:
                     try:
-                        online_leaderboard._call('GET', '/api/v1/leaderboards', root='http://127.0.0.1:8000')
+                        online_leaderboard._call('GET', 'remote:ranking', root='http://127.0.0.1:8000')
                     except RuntimeError as error:
                         result['other_origin_blocked'] = str(error) == 'server_not_allowed' and not opener.called
                     else:
@@ -372,8 +518,10 @@ app_started = False
 print("Initialization. . .")
 if is_port_in_use(5000):
     print("app already launched")
-    url = 'http://localhost:5000/'
-    webbrowser.open_new(url)
+    _close_startup_notification()
+    if not _LOCAL_TEST and not _GAME_AUTO_LAUNCH:
+        url = 'http://localhost:5000/'
+        webbrowser.open_new(url)
     app_started = False
 else: 
     app_started = True
@@ -394,14 +542,23 @@ def start_flask():
 
 def open_initial_browser():
     # A previously open tab can reconnect once the server is listening.
-    if not tray_navigation.wait_for_tab(6):
-        interface_mode.open_interface(interface_url)
+    try:
+        if not globals().get('_GAME_AUTO_LAUNCH', False) and not tray_navigation.wait_for_tab(6):
+            interface_mode.open_interface(interface_url)
+    finally:
+        _close_startup_notification()
     
 
 
 def stop_flask(icon):
     print("Exit")
+    from application.game_launcher import suppress_current_game
+    suppress_current_game()
     functions.flush_notification_sample()
+    try:
+        usage_metrics.finish()
+    except Exception:
+        app.logger.exception('Unable to finish local usage metrics')
     icon.stop()
     os._exit(0)
     
@@ -415,11 +572,54 @@ def exit():
 def store_update_status():
     return jsonify(store_update.get_version_status())
 
+
+@app.route('/store-update-install-status', methods=['GET'])
+def store_update_install_status():
+    return jsonify(store_update.get_install_status())
+
+
+@app.route('/store-update-install', methods=['POST'])
+def store_update_install():
+    if not store_update.start_install():
+        return jsonify(store_update.get_install_status()), 409
+    return jsonify(store_update.get_install_status()), 202
+
+
+@app.route('/store-update-confirmation', methods=['GET', 'POST'])
+def store_update_confirmation_route():
+    from application import store_update_confirmation
+    if request.method == 'GET':
+        return jsonify(notice=store_update_confirmation.get_notice())
+    data = request.get_json(silent=True)
+    version = data.get('version') if isinstance(data, dict) else None
+    return jsonify(acknowledged=store_update_confirmation.acknowledge(version))
+
     
 flask_thread = threading.Thread(target=start_flask)     
 if __name__ == '__main__' and app_started == True:
+    from application.game_launcher import resume_if_enabled
+    threading.Thread(target=resume_if_enabled, name='game-launcher-resume', daemon=True).start()
+    from application import store_restart
+    store_restart.install_shutdown_handlers(icon, store_update.install_active, lambda: stop_flask(icon))
+    if not store_update.is_required():
+        from application import character_bootstrap
+        recovered = character_bootstrap.recover_before_workers(
+                functions, online_leaderboard, init.database_user, init.database_setting, init.load_user,
+                recover_all_origins=not bool(getattr(sys, 'frozen', False)),
+                reject_historical_active=_LEADERBOARD_STARTUP_STATUS in (
+                    'legacy_local_migration_pending', 'legacy_local_migration_unverifiable'))
+        if not recovered:
+            app.logger.error('Unable to recover the interrupted character match')
+        # functions.start() uses this same instance to enforce the choice for
+        # manual, tray and automatic starts. Construction above is inert in
+        # tests and packaging smoke tests.
+        functions.character_service = character_service_instance
+        if recovered:
+            character_service_instance.startup()
     alias_socket = None
     try:
+        if _LOCAL_TEST:
+            raise OSError('Local test uses only port 5000')
         alias_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         alias_socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         alias_socket.bind(('127.0.0.1', 80))
@@ -430,7 +630,7 @@ if __name__ == '__main__' and app_started == True:
     except OSError:
         if alias_socket is not None:
             alias_socket.close()
-        interface_url = 'http://elden-tracker.localhost:5000/'
+        interface_url = 'http://elden-tracker-test.localhost:5000/' if _LOCAL_TEST else 'http://elden-tracker.localhost:5000/'
     if not store_update.is_required():
         try:
             from contextlib import closing
@@ -461,15 +661,26 @@ if __name__ == '__main__' and app_started == True:
             steam_avatar_backfill.start()
         except Exception:
             app.logger.exception('Unable to start historical Steam avatar recovery')
-        online_leaderboard.start_sync()
-        online_leaderboard.start_periodic_sync()
-        auto_tracking.start_worker(app, functions)
-        steam_log_auto.start_worker(peer_tracking.enabled)
-        try:
-            from application import tracker_overlay
-            tracker_overlay.start(functions)
-        except Exception:
-            app.logger.exception('Unable to start tracker overlay')
+        if recovered:
+            online_leaderboard.start_sync()
+            online_leaderboard.start_periodic_sync()
+            try:
+                from application import player_tracker_members
+                player_tracker_members.start()
+            except Exception:
+                app.logger.exception('Unable to start player membership refresh')
+            try:
+                from application import steam_observation_sync
+                steam_observation_sync.start()
+            except Exception:
+                app.logger.exception('Unable to start local Steam observation sync')
+            auto_tracking.start_worker(app, functions)
+            steam_log_auto.start_worker(peer_tracking.enabled)
+            try:
+                from application import tracker_overlay
+                tracker_overlay.start(functions)
+            except Exception:
+                app.logger.exception('Unable to start tracker overlay')
         store_update.start_periodic_check(
             prepare_block=lambda: tray_controls.prepare_store_update(app, functions))
     flask_thread.start()

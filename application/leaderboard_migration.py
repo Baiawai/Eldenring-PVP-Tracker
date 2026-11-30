@@ -54,6 +54,18 @@ def migrate(settings_path, user_path, target):
                 raise MigrationError('pending_events')
             if 'leaderboard_event_state' in tables and db.execute('SELECT 1 FROM tracker_user.leaderboard_event_state WHERE active_match IS NOT NULL OR last_no_result IS NOT NULL LIMIT 1').fetchone():
                 raise MigrationError('active_match')
+            # V2 character state and legacy baselines are bound to the old
+            # installation. Archiving only its credential would strand them
+            # and could make the next server adoption conflict after a new
+            # identity was already created. Keep the transition fail-closed
+            # until all network state can be scoped per origin together.
+            scoped = {name for name in tables if name.startswith('leaderboard_character_')}
+            scoped.update({'leaderboard_baseline_state', 'leaderboard_baseline_events',
+                           'character_rich_consent'} & tables)
+            for name in scoped:
+                quoted = '"' + name.replace('"', '""') + '"'
+                if db.execute(f'SELECT 1 FROM tracker_user.{quoted} LIMIT 1').fetchone():
+                    raise MigrationError('pending_operations')
             db.execute('''CREATE TABLE IF NOT EXISTS online_leaderboard_archived_identities (
                 id INTEGER PRIMARY KEY, archived_at TEXT NOT NULL, server_url TEXT NOT NULL,
                 uuid TEXT NOT NULL, token BLOB NOT NULL, enabled INTEGER NOT NULL,

@@ -50,14 +50,15 @@ def check(browser, url):
             "() => ELDEN_UI_PACKS.jap.modern.last_combat_empty")
         page.evaluate("() => launchLanguages('fra')")
 
-        # A detected mode remains visible and translated even when the user
-        # changes language while the monitor is stopped.
-        page.evaluate("() => { detected_stats_mode = 'Defense'; }")
+        # All three explicit mode controls remain translated independently of
+        # the mode currently detected by the tracker.
         for code in LANGUAGES:
             page.evaluate('(code) => launchLanguages(code)', code)
-            assert page.locator('#stats_mode_choice option[value="auto"]').text_content() == page.evaluate(
-                '(code) => ELDEN_UI_PACKS[code].modern.automatic + " · " + ELDEN_UI_PACKS[code].modern.defense', code)
-        page.evaluate("() => { detected_stats_mode = null; launchLanguages('fra'); }")
+            for mode, key in [('Arena', 'arena'), ('Invasion', 'invasion'), ('Defense', 'defense')]:
+                assert page.locator(f'#stats_panel [data-stats-mode="{mode}"]').text_content() == page.evaluate(
+                    '([code, key]) => ELDEN_UI_PACKS[code].modern[key]', [code, key])
+        assert page.locator('#stats_mode_choice option[value="auto"], #stats_panel [data-stats-mode="auto"]').count() == 0
+        page.evaluate("() => launchLanguages('fra')")
 
         # Failed saves are simulated: no user's legend is read or changed.
         page.route('**/profile-legend', lambda route: route.fulfill(status=500, body='error'))
@@ -75,17 +76,29 @@ def check(browser, url):
         legend.fill('')
         assert status.inner_text() == '' and status.get_attribute('data-i18n') is None
 
-        # Mode and chart errors also retain their key across language changes.
+        # Mode and chart errors retain their keys across language changes.
+        # A failed mode request invalidates the in-flight chart for safety,
+        # so exercise the two independent failure states sequentially.
         page.route('**/modeStats?**', lambda route: route.fulfill(status=500, body='error'))
         page.route('**/allCapturesChart?**', lambda route: route.fulfill(status=500, body='error'))
+        page.route('**/api/statistics/last-mode', lambda route: route.fulfill(json={
+            'character_id':'5a2f5355-3ff2-4b20-85a6-3f12742384c1', 'mode':'Arena'}))
         page.locator('#menu_button_settings').click()
         page.locator('#menu_button_info').click()
         page.wait_for_function("() => document.querySelector('#stats_mode_error').dataset.i18n === 'stats_unavailable'")
-        page.wait_for_function("() => document.querySelector('#stats_panel .chart-status').dataset.i18n === 'stats_chart_error'")
         for code in LANGUAGES:
             page.evaluate('(code) => launchLanguages(code)', code)
             assert page.locator('#stats_mode_error').inner_text() == page.evaluate(
                 '(code) => ELDEN_UI_PACKS[code].modern.stats_unavailable', code)
+
+        page.unroute('**/modeStats?**')
+        user = ['0'] * 20
+        page.route('**/modeStats?**', lambda route: route.fulfill(json={
+            'request':'success', 'character_id':'5a2f5355-3ff2-4b20-85a6-3f12742384c1', 'user':user}))
+        page.locator('#stats_panel [data-stats-mode="Invasion"]').click()
+        page.wait_for_function("() => document.querySelector('#stats_panel .chart-status').dataset.i18n === 'stats_chart_error'")
+        for code in LANGUAGES:
+            page.evaluate('(code) => launchLanguages(code)', code)
             page.wait_for_function("() => document.querySelector('#stats_panel .chart-status').dataset.i18n === 'stats_chart_error'")
             assert page.locator('#stats_panel .chart-status').inner_text() == page.evaluate(
                 '(code) => ELDEN_UI_PACKS[code].modern.stats_chart_error', code)

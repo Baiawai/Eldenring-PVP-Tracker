@@ -14,7 +14,13 @@
         row.innerHTML = '<span data-i18n="error_log_label">Journal des erreurs</span><strong><button type="button" class="error-log-link" data-error-log-open disabled>—</button><span class="error-log-status" data-error-log-status role="status"></span></strong>';
         rows.append(row);
     });
-    function logMessage(key, fallback) { return window.uiT ? window.uiT(key, fallback) : fallback; }
+    // Preserve the message key so an error already on screen follows later
+    // interface-language changes just like other tracker status messages.
+    function setLogStatus(node, key, fallback) {
+        if (!node) return;
+        if (window.uiSetStatus) window.uiSetStatus(node, key, fallback);
+        else node.textContent = key ? (window.uiT ? window.uiT(key, fallback) : fallback) : '';
+    }
     document.querySelectorAll('[data-error-log-open]').forEach(button => {
         button.addEventListener('click', async () => {
             const status = button.parentElement.querySelector('[data-error-log-status]');
@@ -23,9 +29,9 @@
                 const response = await fetch('/error-log/open', {method:'POST', credentials:'same-origin'});
                 const result = await response.json();
                 if (!response.ok || !result.opened) throw new Error('open');
-                status.textContent = '';
+                setLogStatus(status);
             } catch (_) {
-                status.textContent = logMessage('error_log_open_failed', 'Impossible d’ouvrir le journal d’erreurs.');
+                setLogStatus(status, 'error_log_open_failed', 'Impossible d’ouvrir le journal d’erreurs.');
             } finally { button.disabled = false; }
         });
     });
@@ -36,7 +42,7 @@
             if (!response.ok) throw new Error('settings');
             return response.json();
         }).then(data => { reporting.checked = data.enabled; reporting.disabled = false; }).catch(() => {
-            reportingStatus.textContent = logMessage('error_reporting_failed', 'Impossible de modifier le signalement des erreurs.');
+            setLogStatus(reportingStatus, 'error_reporting_failed', 'Impossible de modifier le signalement des erreurs.');
         });
         reporting.addEventListener('change', async () => {
             const desired = reporting.checked;
@@ -45,10 +51,10 @@
                 const response = await fetch('/error-reporting', {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body:JSON.stringify({enabled:desired})});
                 if (!response.ok) throw new Error('settings');
                 reporting.checked = (await response.json()).enabled;
-                reportingStatus.textContent = '';
+                setLogStatus(reportingStatus);
             } catch (_) {
                 reporting.checked = !desired;
-                reportingStatus.textContent = logMessage('error_reporting_failed', 'Impossible de modifier le signalement des erreurs.');
+                setLogStatus(reportingStatus, 'error_reporting_failed', 'Impossible de modifier le signalement des erreurs.');
             } finally { reporting.disabled = false; }
         });
     }
@@ -71,7 +77,8 @@
                     const log = data.error_log;
                     logButton.textContent = log && log.path ? log.path : '—';
                     logButton.disabled = !(log && log.exists);
-                    logStatus.textContent = log && !log.exists ? logMessage('error_log_missing', 'Aucun journal enregistré pour le moment.') : '';
+                    if (log && !log.exists) setLogStatus(logStatus, 'error_log_missing', 'Aucun journal enregistré pour le moment.');
+                    else if (logStatus.dataset.i18n !== 'error_log_open_failed') setLogStatus(logStatus);
                 }
                 window.uiSetStatus(section.querySelector('[data-details-status]'));
                 section.querySelector('[data-details-environment]').hidden = false;

@@ -3,7 +3,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from application.runtime_paths import data_dir, _private_data_dir
+from application.runtime_paths import data_dir, database_path, _private_data_dir
 
 
 def selected_log():
@@ -12,8 +12,15 @@ def selected_log():
     private = private_dir / logical.name if private_dir else None
     candidate = logical
     try:
-        if private and private.is_file() and (not logical.exists() or os.path.samefile(logical, private)):
-            candidate = private
+        if private:
+            if private.is_file() and (not logical.exists() or os.path.samefile(logical, private)):
+                candidate = private
+            elif not logical.exists() and not private.exists():
+                # When no log exists yet, show the package's Explorer-visible
+                # destination if the active databases already live there, or
+                # when Windows has not created a logical roaming folder.
+                if database_path('database_user.db').parent == private.parent or not logical.parent.exists():
+                    candidate = private
     except OSError:
         pass
     fallback = Path(tempfile.gettempdir()) / 'Elden Ring PvP Tracker' / logical.name

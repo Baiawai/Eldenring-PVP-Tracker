@@ -4,6 +4,11 @@
     const search = document.getElementById('players_search');
     const sort = document.getElementById('players_sort');
     const list = document.getElementById('players_list');
+    const activeScope = () => window.trackerDataScope && window.trackerDataScope.get() === 'unassigned' ? 'unassigned' : 'current';
+    const scopedUrl = url => url + (url.includes('?') ? '&' : '?') + 'scope=' + encodeURIComponent(activeScope());
+    const readOnly = () => activeScope() === 'unassigned';
+    let scopeGeneration = 0;
+    let selectedCharacter = window.trackerSelectedCharacter && window.trackerSelectedCharacter.id || null;
     document.addEventListener('pointerdown', event => {
         list.querySelectorAll('.player-category-multiselect[open]').forEach(menu => {
             if (!menu.contains(event.target)) menu.open = false;
@@ -11,6 +16,8 @@
     });
     let players = [];
     let activeFilter = 'all';
+    let countryCode = '';
+    let knownCountries = [];
     let lastRequest = 0;
     let lastRevision = null;
     let unnamedCaptures = 0;
@@ -28,11 +35,22 @@
     let snapshotTarget = null;
     let restoreState = null;
     let legacyPlayers = null;
+    const cardCategoryVersions = new WeakMap();
     let categories = [];
     let categoryColoursSupported = false;
     let multipleCategoriesSupported = false;
     let categoryCounts = null;
     let categoryFilter = '';
+    let trackerUserPending = false;
+    let trackerUserComplete = false;
+    let trackerUserAvailable = false;
+    let trackerUserRevision = null;
+    let trackerUserTimer = null;
+    let trackerUserPollFailures = 0;
+    let trackerUserIdlePolls = 0;
+    let trackerUserPollSuspended = false;
+    let trackerUserObservedRevision = null;
+    let trackerUserDeferred = false;
     const categoryTools = document.createElement('div');
     categoryTools.className = 'player-category-tools';
     categoryTools.innerHTML = '<div class="player-category-bar"><button type="button" class="player-category-toggle"></button><div class="player-category-tags"></div></div><form class="player-category-form" hidden><label><span></span><input type="text" maxlength="50" required></label><label class="player-category-colour"><span></span><input type="color" value="#c9a96b"></label><button type="submit"></button><button type="button" class="player-category-cancel"></button></form><p class="player-category-status" role="status"></p>';
@@ -48,18 +66,87 @@
     const categorySelectText = document.createElement('span');
     const categorySelect = document.createElement('select');
     categorySelectLabel.append(categorySelectText, categorySelect);
-    panel.querySelector('.players-controls').appendChild(categorySelectLabel);
     const favouritesFilter = document.createElement('button');
     favouritesFilter.type = 'button';
     favouritesFilter.className = 'players-filter';
     favouritesFilter.dataset.filter = 'favourite';
     favouritesFilter.setAttribute('aria-pressed', 'false');
-    panel.querySelector('.players-filters').appendChild(favouritesFilter);
+    const filterOptions = panel.querySelector('.players-filters');
+    filterOptions.appendChild(favouritesFilter);
+
+    // Build the panel here so a cached older HTML template can use it after a
+    // refresh, without restarting the tracker or duplicating the filter state.
+    const filterButton = document.createElement('button');
+    filterButton.type = 'button';
+    filterButton.className = 'players-filter-toggle';
+    filterButton.setAttribute('aria-haspopup', 'dialog');
+    filterButton.setAttribute('aria-expanded', 'false');
+    filterButton.setAttribute('aria-controls', 'players-filter-dialog');
+    filterButton.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18l-7 8v5l-4 2v-7z"/></svg><span class="players-filter-toggle-label"></span><span class="players-filter-count" hidden></span>';
+    panel.querySelector('.players-controls').appendChild(filterButton);
+    const filterDialog = document.createElement('dialog');
+    filterDialog.id = 'players-filter-dialog';
+    filterDialog.className = 'players-filter-dialog';
+    filterDialog.setAttribute('aria-labelledby', 'players-filter-title');
+    filterDialog.innerHTML = '<div class="players-filter-dialog-header"><h2 id="players-filter-title"></h2><button type="button" class="players-filter-dialog-close">×</button></div><p class="players-filter-dialog-hint"></p><div class="players-filter-dialog-content"></div>';
+    const filterDialogContent = filterDialog.querySelector('.players-filter-dialog-content');
+    const resetFilters = document.createElement('button');
+    resetFilters.type = 'button';
+    resetFilters.className = 'players-filter-reset';
+    filterDialogContent.append(search.closest('.players-search'), sort.closest('.players-sort'), filterOptions, categorySelectLabel, resetFilters);
+    panel.appendChild(filterDialog);
+    function updateFilterIndicator() {
+        const count = Number(activeFilter !== 'all') + Number(Boolean(categoryFilter)) + Number(Boolean(countryCode)) + Number(Boolean(search.value.trim()));
+        const badge = filterButton.querySelector('.players-filter-count');
+        badge.textContent = count ? String(count) : '';
+        badge.hidden = !count;
+        filterButton.classList.toggle('has-active-filters', Boolean(count));
+    }
+    function closeFilterDialog() {
+        if (filterDialog.open) filterDialog.close();
+    }
+    filterButton.addEventListener('click', () => {
+        if (filterDialog.open) return;
+        filterDialog.showModal();
+        filterButton.setAttribute('aria-expanded', 'true');
+        filterDialog.querySelector('.players-filter-dialog-close').focus();
+    });
+    filterDialog.querySelector('.players-filter-dialog-close').addEventListener('click', closeFilterDialog);
+    filterDialog.addEventListener('close', () => {
+        filterButton.setAttribute('aria-expanded', 'false');
+        if (!panel.hidden) filterButton.focus({preventScroll:true});
+        applyDeferredTrackerUserUpdate();
+    });
+    filterDialog.addEventListener('click', event => {
+        if (event.target !== filterDialog) return;
+        const bounds = filterDialog.getBoundingClientRect();
+        if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeFilterDialog();
+    });
     const scrollArea = document.createElement('div');
     scrollArea.className = 'players-list-scroll';
     scrollArea.tabIndex = 0;
     list.parentNode.insertBefore(scrollArea, list);
     scrollArea.appendChild(list);
+    // Also upgrade a template cached by the running server after a refresh.
+    // Remove the old heading when the server still serves a cached template.
+    panel.querySelector('.players-list-heading')?.remove();
+    const controls = panel.querySelector('.players-controls');
+    if (!scrollArea.closest('.players-directory')) {
+        const directory = element('div', 'players-directory');
+        const toolbar = element('div', 'players-directory-toolbar');
+        controls.before(directory);
+        directory.appendChild(toolbar);
+        toolbar.append(controls, categoryTools);
+        directory.appendChild(scrollArea);
+    }
+    scrollArea.setAttribute('aria-labelledby', 'players_title');
+    scrollArea.setAttribute('role', 'region');
+    list.removeAttribute('aria-live');
+    const columnHeading = element('div', 'players-column-heading');
+    columnHeading.setAttribute('aria-hidden', 'true');
+    const columns = [['player_name', 'Pseudo'], ['player_country', 'Pays'], ['victories', 'Victoires'], ['defeats', 'Défaites'], ['draw', 'Égalités'], ['last_seen', 'Dernière rencontre']];
+    columns.forEach(() => columnHeading.appendChild(element('span')));
+    scrollArea.prepend(columnHeading);
     const sentinel = document.createElement('div');
     sentinel.className = 'players-load-sentinel';
     sentinel.setAttribute('aria-hidden', 'true');
@@ -68,6 +155,27 @@
         if (entries.some(entry => entry.isIntersecting)) loadNextPage();
     }, {root:scrollArea, rootMargin:'200px'}) : null;
     const tr = (key, fallback) => window.uiT ? window.uiT(key, fallback) : fallback;
+    function translateColumns() {
+        columns.forEach(([key, fallback], index) => { columnHeading.children[index].textContent = tr(key, fallback); });
+    }
+    translateColumns();
+    const countryHost = element('div', 'players-country-filter');
+    const countryLabel = element('span');
+    countryHost.appendChild(countryLabel);
+    filterDialogContent.insertBefore(countryHost, filterOptions);
+    const countryFilter = window.createCountryFilter(countryHost, {
+        flagsPath:'/static/flags/',
+        locale:() => document.documentElement.lang || 'fr',
+        label:() => tr('player_country', 'Pays'),
+        allLabel:() => tr('country_all', 'Tous les pays'),
+        onChange:code => { countryCode = code; requestedPlayer = null; updateFilterIndicator(); loadPlayers(); }
+    });
+    function updateCountryFilter(codes) {
+        if (Array.isArray(codes)) knownCountries = codes;
+        countryLabel.textContent = tr('player_country', 'Pays');
+        countryFilter.update(knownCountries, countryCode);
+    }
+    updateCountryFilter();
     function setCategoryStatus(key, fallback) {
         if (!key) {
             delete categoryStatus.dataset.i18n;
@@ -79,7 +187,7 @@
         categoryStatus.dataset.i18nFr = fallback;
         categoryStatus.textContent = tr(key, fallback);
     }
-    const categoryName = category => category.builtin || category.former_default ? ({steam_friend:tr('player_category_steam_friend', 'Ami Steam'), friend:tr('player_category_friend', 'Ami'), rival:tr('player_category_rival', 'Rival'), partner:tr('player_category_partner', 'Partenaire')})[category.id] || category.id : category.name;
+    const categoryName = category => category.builtin || category.former_default ? ({steam_friend:tr('player_category_steam_friend', 'Ami Steam'), tracker_user:tr('tracker_user_badge', 'Utilisateur du tracker'), friend:tr('player_category_friend', 'Ami'), rival:tr('player_category_rival', 'Rival'), partner:tr('player_category_partner', 'Partenaire')})[category.id] || category.id : category.name;
     const categoryColourValue = category => /^#[0-9a-f]{6}$/i.test(category.color || '') ? category.color : ({friend:'#69c37b', rival:'#dc6a6a', partner:'#d4af37'})[category.id] || '#c9a96b';
 
     function categoryOptions(select, selected, all) {
@@ -100,7 +208,24 @@
         if (!select.multiple) select.value = selected || '';
     }
 
+    let categoryOptionsDeferred = false;
+    function refreshCategoryFilterOptions() {
+        // Rebuilding a focused native select can close its menu while the user
+        // is choosing an option, including when an earlier request completes.
+        if (filterDialog.open && document.activeElement === categorySelect) {
+            categoryOptionsDeferred = true;
+            return;
+        }
+        categoryOptionsDeferred = false;
+        categoryOptions(categorySelect, categoryFilter, true);
+    }
+    categorySelect.addEventListener('blur', () => {
+        if (categoryOptionsDeferred) refreshCategoryFilterOptions();
+    });
+
     function translateCategoryTools() {
+        translateColumns();
+        updateCountryFilter();
         categoryButton.textContent = tr('player_category_create', 'Créer une catégorie');
         categoryForm.querySelector('label span').textContent = tr('player_category_name', 'Nom de la catégorie');
         categoryForm.querySelector('.player-category-colour span').textContent = tr('player_category_color', 'Couleur');
@@ -108,11 +233,22 @@
         categoryForm.querySelector('.player-category-cancel').textContent = tr('online_cancel', 'Annuler');
         categorySelectText.textContent = tr('history_category', 'Catégorie');
         favouritesFilter.textContent = tr('player_favourites', 'Favoris');
-        categoryOptions(categorySelect, categoryFilter, true);
+        filterButton.querySelector('.players-filter-toggle-label').textContent = tr('history_filter_drawer', 'Filtre');
+        filterDialog.querySelector('#players-filter-title').textContent = tr('filter_players', 'Filtrer les joueurs');
+        filterDialog.querySelector('.players-filter-dialog-close').setAttribute('aria-label', tr('initialization_close', 'Fermer'));
+        filterDialog.querySelector('.players-filter-dialog-hint').textContent = tr('players_filters_immediate', 'Les filtres s’appliquent immédiatement.');
+        resetFilters.textContent = tr('history_filters_reset', 'Réinitialiser');
+        refreshCategoryFilterOptions();
         renderCategoryTags();
     }
 
     function renderCategoryTags() {
+        updateFilterIndicator();
+        const active = document.activeElement;
+        const focused = categoryTags.contains(active) && active.matches('button[data-category-id]') ? {
+            id:active.dataset.categoryId,
+            remove:active.classList.contains('player-category-remove')
+        } : null;
         categoryTags.replaceChildren();
         categories.forEach(category => {
             const pill = document.createElement('span');
@@ -128,6 +264,14 @@
             const count = document.createElement('span');
             count.className = 'player-category-count';
             count.textContent = categoryCounts ? String(categoryCounts[category.id] || 0) : '–';
+            if (category.id === 'tracker_user' && !trackerUserComplete) {
+                const confirmed = categoryCounts && categoryCounts[category.id] || 0;
+                const status = trackerUserPending ? tr('online_steam_checking', 'Vérification…') :
+                    tr('online_steam_status_unavailable', 'Indisponible');
+                count.textContent = trackerUserAvailable && confirmed ? String(confirmed) + '+' : (trackerUserPending ? status : '–');
+                tag.title = status;
+                tag.setAttribute('aria-busy', String(trackerUserPending));
+            }
             tag.append(name, count);
             tag.addEventListener('click', () => {
                 categoryFilter = categoryFilter === category.id ? '' : category.id;
@@ -137,7 +281,7 @@
                 loadPlayers();
             });
             pill.appendChild(tag);
-            if (!category.builtin) {
+            if (!category.builtin && !readOnly()) {
                 const remove = document.createElement('button');
                 remove.type = 'button';
                 remove.className = 'player-category-remove';
@@ -146,13 +290,25 @@
                 remove.setAttribute('aria-label', tr('player_category_delete', 'Supprimer la catégorie') + ' : ' + categoryName(category));
                 remove.title = remove.getAttribute('aria-label');
                 remove.addEventListener('click', async () => {
+                    const requestedCharacter = selectedCharacter;
+                    const generation = scopeGeneration;
                     const message = tr('player_category_delete_confirm', 'Supprimer la catégorie « {name} » ? Les joueurs associés seront retirés de cette catégorie, mais conserveront leurs favoris.').replace('{name}', categoryName(category));
                     if (!window.confirm(message)) return;
+                    if (generation !== scopeGeneration || readOnly()) return;
                     remove.disabled = true;
                     setCategoryStatus();
                     try {
-                        const response = await fetch('/players/categories/' + encodeURIComponent(category.id), {method:'DELETE'});
-                        if (!response.ok) throw new Error('request');
+                        const response = await fetch(scopedUrl('/players/categories/' + encodeURIComponent(category.id)), {
+                            method:'DELETE', headers:{'X-Tracker-Character': requestedCharacter || ''}
+                        });
+                        if (!response.ok) {
+                            const error = await response.json().catch(() => ({}));
+                            if (error.error === 'category_used_by_other_character') {
+                                setCategoryStatus('player_category_used_other_character', 'Cette catégorie est utilisée par un autre personnage ou dans les données non attribuées.');
+                                return;
+                            }
+                            throw new Error('request');
+                        }
                         categories = categories.filter(item => item.id !== category.id);
                         if (categoryCounts) delete categoryCounts[category.id];
                         const wasFiltered = categoryFilter === category.id;
@@ -161,43 +317,177 @@
                         loadPlayers(!wasFiltered);
                         categoryButton.focus();
                     } catch (_) {
-                        setCategoryStatus('history_action_error', 'L’opération a échoué. Réessaie.');
+                        setCategoryStatus('history_action_error', 'L’opération a échoué. Réessayez.');
                     } finally { remove.disabled = false; }
                 });
                 pill.appendChild(remove);
             }
             categoryTags.appendChild(pill);
         });
+        if (focused) {
+            const replacement = Array.from(categoryTags.querySelectorAll('button[data-category-id]')).find(button =>
+                button.dataset.categoryId === focused.id && button.classList.contains('player-category-remove') === focused.remove);
+            if (replacement) replacement.focus({preventScroll:true});
+        }
     }
 
-    async function loadCategories() {
+    async function loadCategories(watchTrackerMembers) {
+        const generation = scopeGeneration;
         try {
-            const response = await fetch('/players/categories', {cache:'no-store'});
+            const url = '/players/categories' + (watchTrackerMembers === true ? '?watch_tracker_members=1' : '');
+            const response = await fetch(scopedUrl(url), {cache:'no-store'});
             if (!response.ok) throw new Error('request');
             const data = await response.json();
+            if (generation !== scopeGeneration) return;
             categories = data.categories;
+            if (categoryFilter && Array.isArray(categories) && !categories.some(category => category.id === categoryFilter)) {
+                categoryFilter = '';
+                requestedPlayer = null;
+                if (!panel.hidden) scheduleRefresh();
+            }
             categoryColoursSupported = Array.isArray(categories) && categories.some(category => category.builtin) &&
                 categories.filter(category => category.builtin).every(category => /^#[0-9a-f]{6}$/i.test(category.color || ''));
             multipleCategoriesSupported = data.multi_category === true;
             categoryCounts = data.counts && typeof data.counts === 'object' ? data.counts : null;
+            updateTrackerUserState(data);
             translateCategoryTools();
+            return data;
         } catch (_) {
             // Preserve already displayed categories if a refresh fails.
         }
     }
+
+    function updateTrackerUserState(data) {
+        if (!data || typeof data.tracker_user_pending !== 'boolean' || !Number.isInteger(data.tracker_user_revision)) return;
+        if (trackerUserRevision !== null && data.tracker_user_revision < trackerUserRevision) return;
+        trackerUserPending = data.tracker_user_pending;
+        trackerUserComplete = data.tracker_user_complete === true;
+        trackerUserAvailable = data.tracker_user_available === true;
+        trackerUserRevision = data.tracker_user_revision;
+        trackerUserObservedRevision = trackerUserObservedRevision === null ? trackerUserRevision : Math.max(trackerUserObservedRevision, trackerUserRevision);
+        updateEmptyMessage();
+        if (trackerUserPending) scheduleTrackerUserRefresh();
+        else { clearTimeout(trackerUserTimer); trackerUserTimer = null; }
+    }
+
+    function trackerUserInteraction() {
+        const active = document.activeElement;
+        return filterDialog.open || (!categoryForm.hidden && categoryForm.contains(active)) || scrollArea.contains(active) ||
+            (panel.contains(active) && active.matches('input, textarea')) || !!list.querySelector('.player-category-multiselect[open]');
+    }
+
+    function applyDeferredTrackerUserUpdate() {
+        if (!trackerUserDeferred || panel.hidden) return;
+        setTimeout(async () => {
+            if (!trackerUserDeferred || panel.hidden || trackerUserInteraction() || loading || restoreState) return;
+            const previous = trackerUserRevision;
+            const generation = scopeGeneration;
+            const data = await loadCategories();
+            if (!data || generation !== scopeGeneration || panel.hidden) return;
+            trackerUserDeferred = false;
+            if (previous !== null && Number.isInteger(data.tracker_user_revision) && data.tracker_user_revision > previous) scheduleRefresh();
+        }, 0);
+    }
+
+    document.addEventListener('focusout', applyDeferredTrackerUserUpdate);
+    document.addEventListener('pointerdown', applyDeferredTrackerUserUpdate);
+    list.addEventListener('toggle', applyDeferredTrackerUserUpdate, true);
+
+    function scheduleTrackerUserRefresh() {
+        if (trackerUserTimer !== null || panel.hidden || trackerUserPollSuspended) return;
+        trackerUserTimer = setTimeout(async () => {
+            trackerUserTimer = null;
+            if (panel.hidden || !trackerUserPending) return;
+            if (loading || restoreState) {
+                scheduleTrackerUserRefresh();
+                return;
+            }
+            if (trackerUserInteraction()) {
+                // Read progress without changing displayed data or focus.
+                // Keep the watch flag for older servers; apply updates after
+                // the user leaves the field or closes the category chooser.
+                const generation = scopeGeneration;
+                let data = null;
+                try {
+                    const response = await fetch(scopedUrl('/players/categories?watch_tracker_members=1'), {cache:'no-store'});
+                    if (response.ok) data = await response.json();
+                } catch (_) { /* Retry only within the bounded polling limit. */ }
+                if (generation !== scopeGeneration || panel.hidden) return;
+                if (!data || typeof data.tracker_user_pending !== 'boolean' || !Number.isInteger(data.tracker_user_revision)) {
+                    if (++trackerUserPollFailures >= 3) {
+                        trackerUserPollSuspended = true;
+                        trackerUserDeferred = true;
+                        applyDeferredTrackerUserUpdate();
+                        return;
+                    }
+                } else {
+                    trackerUserPollFailures = 0;
+                    const observed = trackerUserObservedRevision === null ? trackerUserRevision : trackerUserObservedRevision;
+                    if (observed !== null && data.tracker_user_revision > observed) trackerUserIdlePolls = 0;
+                    else if (data.tracker_user_pending) trackerUserIdlePolls++;
+                    if (observed === null || data.tracker_user_revision > observed) trackerUserObservedRevision = data.tracker_user_revision;
+                    if (data.tracker_user_revision > trackerUserRevision || data.tracker_user_pending !== trackerUserPending ||
+                            (data.tracker_user_complete === true) !== trackerUserComplete ||
+                            (data.tracker_user_available === true) !== trackerUserAvailable) trackerUserDeferred = true;
+                    if (trackerUserDeferred) applyDeferredTrackerUserUpdate();
+                    if (!data.tracker_user_pending) return;
+                    if (trackerUserIdlePolls >= 12) {
+                        trackerUserPollSuspended = true;
+                        trackerUserDeferred = true;
+                        applyDeferredTrackerUserUpdate();
+                        return;
+                    }
+                }
+                scheduleTrackerUserRefresh();
+                return;
+            }
+            const previous = trackerUserRevision;
+            const generation = scopeGeneration;
+            const data = await loadCategories(true);
+            if (generation !== scopeGeneration || panel.hidden) return;
+            if (!data) {
+                trackerUserPollFailures++;
+                if (trackerUserPollFailures >= 3) {
+                    trackerUserPollSuspended = true;
+                    clearTimeout(trackerUserTimer);
+                    trackerUserTimer = null;
+                    updateEmptyMessage();
+                    return;
+                }
+            } else {
+                trackerUserPollFailures = 0;
+            }
+            if (data && previous !== null && Number.isInteger(data.tracker_user_revision) && data.tracker_user_revision > previous) {
+                trackerUserIdlePolls = 0;
+                scheduleRefresh();
+            } else if (data && trackerUserPending && ++trackerUserIdlePolls >= 12) {
+                // A long server outage must not poll indefinitely. Keep the
+                // pending marker and retry on the next explicit page action.
+                trackerUserPollSuspended = true;
+                clearTimeout(trackerUserTimer);
+                trackerUserTimer = null;
+                updateEmptyMessage();
+                return;
+            }
+            if (trackerUserPending) scheduleTrackerUserRefresh();
+        }, 10000);
+    }
     translateCategoryTools();
-    categoryButton.addEventListener('click', () => { categoryForm.hidden = false; setCategoryStatus(); categoryInput.focus(); });
+    categoryButton.addEventListener('click', () => { if (readOnly()) return; categoryForm.hidden = false; setCategoryStatus(); categoryInput.focus(); });
     categoryForm.querySelector('.player-category-cancel').addEventListener('click', () => { categoryForm.hidden = true; setCategoryStatus(); categoryButton.focus(); });
     categoryForm.addEventListener('submit', async event => {
         event.preventDefault();
+        if (readOnly()) return;
         if (!categoryColoursSupported) {
-            setCategoryStatus('online_restart_required', 'Redémarre le tracker pour activer ce réglage.');
+            setCategoryStatus('online_restart_required', 'Redémarrez le tracker pour activer ce réglage.');
             return;
         }
         const submit = categoryForm.querySelector('[type=submit]');
         submit.disabled = true;
         try {
-            const response = await fetch('/players/categories', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name:categoryInput.value, color:categoryColour.value})});
+            const response = await fetch(scopedUrl('/players/categories'), {method:'POST',
+                headers:{'Content-Type':'application/json', 'X-Tracker-Character':selectedCharacter || ''},
+                body:JSON.stringify({name:categoryInput.value, color:categoryColour.value})});
             if (!response.ok) throw new Error('request');
             const data = await response.json();
             categories.push(data.category);
@@ -210,10 +500,19 @@
             // Rebuild the visible selectors without changing the current position.
             loadCategories().then(() => { if (!panel.hidden) loadPlayers(true); });
             categoryButton.focus();
-        } catch (_) { setCategoryStatus('history_action_error', 'L’opération a échoué. Réessaie.'); }
+        } catch (_) { setCategoryStatus('history_action_error', 'L’opération a échoué. Réessayez.'); }
         finally { submit.disabled = false; }
     });
-    categorySelect.addEventListener('change', () => { categoryFilter = categorySelect.value; requestedPlayer = null; renderCategoryTags(); loadPlayers(); });
+    categorySelect.addEventListener('change', () => {
+        const value = categorySelect.value;
+        // A deferred select can still display an option removed by a response
+        // received while it had focus. Never request that obsolete category.
+        categoryFilter = value && categories.some(category => category.id === value) ? value : '';
+        if (categoryFilter !== value) categorySelect.value = categoryFilter;
+        requestedPlayer = null;
+        renderCategoryTags();
+        loadPlayers();
+    });
     const avatarQueue = [];
     const avatarJobs = new Map();
     const avatarAvailable = new Set();
@@ -242,12 +541,12 @@
             avatarAvailable.delete(steamId);
             if (avatarObserver && emblem.isConnected) avatarObserver.observe(emblem);
         });
-        portrait.src = '/players/steam-avatar/' + steamId;
+        portrait.src = scopedUrl('/players/steam-avatar/' + steamId);
         emblem.appendChild(portrait);
     }
 
     function scheduleSteamAvatar(steamId) {
-        if (panel.hidden || !/^\d{17}$/.test(steamId)) return;
+        if (panel.hidden || readOnly() || !/^\d{17}$/.test(steamId)) return;
         if (avatarAvailable.has(steamId) || avatarTargets(steamId).some(node => node.classList.contains('has-avatar'))) return;
         const previous = avatarJobs.get(steamId);
         if (previous && (previous.pending || Date.now() < previous.nextAttempt)) return;
@@ -277,8 +576,9 @@
         let ready = false;
         try {
             if (panel.hidden || !avatarTargets(steamId).some(node => node.isConnected)) return;
-            const response = await fetch('/players/steam-avatar/request', {
-                method:'POST', body:new URLSearchParams({steam_id:steamId})
+            const response = await fetch(scopedUrl('/players/steam-avatar/request'), {
+                method:'POST', headers:{'X-Tracker-Character':selectedCharacter || ''},
+                body:new URLSearchParams({steam_id:steamId})
             });
             if (!response.ok) return;
             const result = await response.json();
@@ -290,7 +590,7 @@
                 while (!panel.hidden && Date.now() < deadline && avatarTargets(steamId).some(node => node.isConnected)) {
                     await new Promise(resolve => setTimeout(resolve, 2500));
                     if (panel.hidden) break;
-                    const image = await fetch('/players/steam-avatar/' + steamId, {cache:'no-store'});
+                    const image = await fetch(scopedUrl('/players/steam-avatar/' + steamId), {cache:'no-store'});
                     if (image.ok && (image.headers.get('content-type') || '').startsWith('image/png')) {
                         if (image.body) await image.body.cancel();
                         ready = true; break;
@@ -343,9 +643,11 @@
     }
 
     function outcomeLabel(outcome) {
-        return ({victory: tr('victory', 'Victoire'), defeat: tr('defeat', 'Défaite'), draw: tr('draw', 'Égalité')})[outcome] || tr('no_result', 'Sans résultat');
+        return ({victory: tr('victory', 'Victoire'), defeat: tr('defeat', 'Défaite'), draw: tr('draw', 'Égalité'),
+            no_result: tr('no_result', 'Sans résultat'), opponent_left: tr('stats_opponent_left', 'Adversaires partis'),
+            abandon: tr('encounter_abandon', 'Abandon'), connection_error: tr('session_connection_error', 'Erreur de connexion'),
+            game_closed: tr('stats_game_closed', 'Jeu fermé en combat')})[outcome] || tr('encounter_result_unknown', 'Résultat non déterminé');
     }
-
     function sightingLabel(player) {
         if (player.steam) return tr('steam_profile', 'Profil Steam');
         if (player.roles.includes('hunter')) {
@@ -360,10 +662,50 @@
         return tr('encounter_observed', 'Rencontre observée');
     }
 
+    function playerKey(player) {
+        return player.steam ? 'steam:' + player.steam.id : 'game:' + normalize(player.name);
+    }
+
+    function categoryVersion() {
+        return JSON.stringify([categories, categoryColoursSupported, multipleCategoriesSupported]);
+    }
+
     function playerCard(player) {
+        const cardGeneration = scopeGeneration;
+        const cardCharacter = selectedCharacter;
         const card = element('details', 'player-card tracker-frame');
-        card.dataset.playerKey = player.steam ? 'steam:' + player.steam.id : 'game:' + normalize(player.name);
+        // Native accordion grouping also covers keyboard and paginated rows.
+        card.setAttribute('name', 'encountered-player');
+        cardCategoryVersions.set(card, categoryVersion());
+        card.dataset.playerKey = playerKey(player);
         const summary = element('summary');
+        // Only a direct activation of the row should reposition the list.
+        // Programmatic restoration and the buttons within a row must not jump.
+        summary.addEventListener('click', event => {
+            if (card.open || event.defaultPrevented || event.target.closest('button, a, input, select, textarea, label')) return;
+            requestAnimationFrame(() => {
+                if (!card.isConnected || !card.open || panel.hidden) return;
+                const bounds = scrollArea.getBoundingClientRect();
+                const header = columnHeading.getBoundingClientRect();
+                const top = Math.max(bounds.top + scrollArea.clientTop, header.bottom);
+                // Put the opened row below the sticky header even when the
+                // whole card fits the list: its bottom may be off screen.
+                const delta = summary.getBoundingClientRect().top - top;
+                if (delta) scrollArea.scrollTop += delta;
+
+                // The list itself can extend below the visible panel/window.
+                // Reveal as much of the card as possible without moving the
+                // page or hiding its row above the fixed table heading.
+                const panelBounds = panel.getBoundingClientRect();
+                const visibleTop = Math.max(panelBounds.top + panel.clientTop, 0);
+                const visibleBottom = Math.min(panelBounds.top + panel.clientTop + panel.clientHeight, window.innerHeight);
+                const headingTop = columnHeading.getBoundingClientRect().top;
+                const cardBottom = card.getBoundingClientRect().bottom;
+                if (headingTop < visibleTop) panel.scrollTop += headingTop - visibleTop;
+                else if (cardBottom > visibleBottom)
+                    panel.scrollTop += Math.min(cardBottom - visibleBottom, Math.max(0, headingTop - visibleTop));
+            });
+        });
         const steamId = player.steam && /^[0-9]{17}$/.test(player.steam.id) ? player.steam.id : null;
         const emblem = element('span', 'player-emblem');
         if (steamId) {
@@ -384,28 +726,18 @@
         }
         const emblemWrap = element('span', 'player-emblem-wrap');
         emblemWrap.appendChild(emblem);
-        summary.appendChild(emblemWrap);
+        const main = element('span', 'player-main');
+        main.appendChild(emblemWrap);
         const identity = element('span', 'player-identity');
-        const profileStatus = element('p', 'player-profile-status');
-        profileStatus.setAttribute('role', 'status');
         if (steamId) {
-            const nameButton = element('button', 'player-name player-profile-button', player.name);
-            nameButton.type = 'button';
-            nameButton.title = tr('steam_profile_open', 'Ouvrir le profil dans Steam');
-            nameButton.addEventListener('click', async function(event) {
-                event.preventDefault();
-                event.stopPropagation();
-                card.open = true;
-                profileStatus.textContent = '';
-                try {
-                    const response = await fetch('/steam-profile', {method:'POST', body:new URLSearchParams({steam_id:steamId})});
-                    if (!response.ok) throw new Error('request');
-                    profileStatus.textContent = tr('steam_profile_sent', 'Profil demandé : reviens dans le jeu pour voir Steam.');
-                } catch (_) {
-                    profileStatus.textContent = tr('steam_profile_error', 'Impossible d’ouvrir ce profil dans Steam.') + ' ' + tr('steam_profile_browser_hint', 'Tu peux utiliser le lien ci-dessous.');
-                }
-            });
-            identity.appendChild(nameButton);
+            const nameLink = element('a', 'player-name player-profile-button', player.name);
+            nameLink.href = 'https://steamcommunity.com/profiles/' + steamId;
+            nameLink.target = '_blank';
+            nameLink.rel = 'noopener noreferrer';
+            nameLink.title = tr('steam_profile_browser', 'Ouvrir le profil dans le navigateur');
+            // Keep the row's disclosure independent from the profile link.
+            nameLink.addEventListener('click', event => event.stopPropagation());
+            identity.appendChild(nameLink);
         } else {
             identity.appendChild(element('strong', 'player-name', player.name));
         }
@@ -433,33 +765,61 @@
         if (player.total) activity.push((window.uiCurrentLanguage && window.uiCurrentLanguage() !== 'fra' ? tr('fights', 'Combats') + ' : ' + player.total : player.total + (player.total === 1 ? ' combat' : ' combats')));
         if (player.steam && ['Invasion', 'Defense'].includes(player.steam.mode)) activity.push(tr('steam_profile_unlinked', 'Personnage non confirmé'));
         if (player.sightings) activity.push((window.uiCurrentLanguage && window.uiCurrentLanguage() !== 'fra' ? tr('sightings', 'Observations') + ' : ' + player.sightings : player.sightings + (player.sightings === 1 ? ' apparition observée' : ' apparitions observées')));
-        identity.appendChild(element('span', 'player-meta', activity.join(' · ') + ' · ' + tr('last_seen', 'Dernier') + ' : ' + formatDate(player.last_seen)));
-        summary.appendChild(identity);
+        if (activity.length) identity.appendChild(element('span', 'player-meta', activity.join(' · ')));
+        main.appendChild(identity);
+        summary.appendChild(main);
+        const country = element('span', 'player-country');
+        country.title = tr('player_country_estimated', 'Pays estimé de la connexion');
+        if (player.steam && typeof window.appendIpCountry === 'function') window.appendIpCountry(country, player.steam.country_code);
+        if (!country.childElementCount) country.textContent = '—';
+        summary.appendChild(country);
         const record = element('span', 'player-record');
-        if (player.total) {
-            record.appendChild(element('span', 'win', player.victories + ' ' + tr('victories', 'Victoires')));
-            record.appendChild(element('span', 'loss', player.defeats + ' ' + tr('defeats', 'Défaites')));
-            if (player.draws > 0 || player.history.some(match => match.mode === 'Arena')) record.appendChild(element('span', 'draw', player.draws + ' ' + tr('draw', 'Égalités')));
-        } else {
-            record.appendChild(element('span', 'none', sightingLabel(player)));
-        }
+        const hasDraws = player.total && (player.draws > 0 || player.history.some(match => match.mode === 'Arena'));
+        const results = [
+            ['win', 'victories', 'Victoires', player.total ? player.victories : null],
+            ['loss', 'defeats', 'Défaites', player.total ? player.defeats : null],
+            ['draw', 'draw', 'Égalités', hasDraws ? player.draws : null]
+        ];
+        results.forEach(([className, key, fallback, value]) => {
+            const cell = element('span', className, value == null ? '—' : String(value));
+            cell.setAttribute('aria-label', tr(key, fallback) + ' : ' + cell.textContent);
+            if (value == null) {
+                cell.classList.add('none');
+                if (!player.total) cell.title = sightingLabel(player);
+            }
+            record.appendChild(cell);
+        });
         const favourite = element('button', 'player-favourite');
         favourite.type = 'button';
         const favouriteIcon = document.createElement('img');
         favouriteIcon.src = '/static/icon-favourite-bronze.svg';
         favouriteIcon.alt = '';
         favourite.appendChild(favouriteIcon);
-        if (player.steam && !steamId) favourite.disabled = true;
+        if (readOnly() || (player.steam && !steamId)) favourite.disabled = true;
         favourite.setAttribute('aria-pressed', String(!!player.favourite));
         favourite.title = player.favourite ? tr('player_unfavourite', 'Retirer des favoris') : tr('player_favourite', 'Ajouter aux favoris');
         favourite.setAttribute('aria-label', favourite.title);
         emblemWrap.insertBefore(favourite, emblem);
         summary.appendChild(record);
-        summary.appendChild(element('span', 'player-expand', '⌄'));
+        const lastSeen = element('time', 'player-last-seen');
+        if (player.last_seen) lastSeen.dateTime = player.last_seen.replace(' ', 'T');
+        lastSeen.setAttribute('aria-label', tr('last_seen', 'Dernière rencontre') + ' : ' + formatDate(player.last_seen));
+        const dateParts = formatDate(player.last_seen).split(' · ');
+        lastSeen.appendChild(element('span', '', dateParts[0]));
+        if (dateParts[1]) lastSeen.appendChild(element('span', 'player-last-clock', dateParts[1]));
+        summary.appendChild(lastSeen);
+        const expand = element('span', 'player-expand');
+        expand.setAttribute('aria-hidden', 'true');
+        summary.appendChild(expand);
         card.appendChild(summary);
         const history = element('div', 'player-history');
+        const details = element('div', 'player-details-meta');
+        const activities = element('section', 'player-activity-section');
+        history.append(details, activities);
+        const hasCustomCategory = categories.some(item => !item.builtin && !item.automatic && !item.former_default && item.id !== 'steam_friend' && item.id !== 'tracker_user');
         const personal = element('div', 'player-category-setting');
-        personal.appendChild(element('span', 'player-category-label', tr('player_categories_label', 'Catégories')));
+        personal.hidden = !hasCustomCategory;
+        personal.appendChild(element('span', 'player-category-label', tr('assign_category_player', 'Assigner une catégorie')));
         const category = element('details', 'player-category-multiselect');
         const categoryTrigger = element('summary', 'player-category-trigger');
         const categoryMenu = element('div', 'player-category-options');
@@ -481,36 +841,39 @@
             const selected = selectedCategories();
             categoryTrigger.textContent = categories.filter(item => selected.includes(item.id)).map(categoryName).join(', ') || tr('player_category_none', 'Aucune catégorie');
             categoryTrigger.title = categoryTrigger.textContent;
-            categoryTrigger.setAttribute('aria-label', tr('player_categories_label', 'Catégories') + ' : ' + categoryTrigger.textContent);
+            categoryTrigger.setAttribute('aria-label', tr('assign_category_player', 'Assigner une catégorie') + ' : ' + categoryTrigger.textContent);
         }
         updateCategoryTrigger();
         category.addEventListener('keydown', event => {
             if (event.key === 'Escape' && category.open) { event.preventDefault(); category.open = false; categoryTrigger.focus(); }
         });
-        history.appendChild(personal);
+        details.appendChild(personal);
         const personalStatus = element('p', 'player-category-status');
         personalStatus.setAttribute('role', 'status');
-        history.appendChild(personalStatus);
+        personalStatus.hidden = !hasCustomCategory;
+        details.appendChild(personalStatus);
         function setCategoryDisabled(disabled) {
             categoryTrigger.setAttribute('aria-disabled', String(disabled));
             categoryMenu.querySelectorAll('input').forEach(input => { input.disabled = disabled; });
             if (disabled) category.open = false;
         }
         categoryTrigger.addEventListener('click', event => { if (categoryTrigger.getAttribute('aria-disabled') === 'true') event.preventDefault(); });
-        setCategoryDisabled(!multipleCategoriesSupported || !!(player.steam && !steamId));
-        if (!multipleCategoriesSupported) personalStatus.textContent = tr('online_restart_required', 'Redémarre le tracker pour activer ce réglage.');
+        setCategoryDisabled(readOnly() || !multipleCategoriesSupported || !!(player.steam && !steamId));
+        if (!multipleCategoriesSupported) personalStatus.textContent = tr('online_restart_required', 'Redémarrez le tracker pour activer ce réglage.');
         let personalQueue = Promise.resolve();
         let pendingCategoryUpdates = 0;
         async function savePersonal(nextCategories, nextFavourite, favouriteOnly) {
+            if (readOnly() || cardGeneration !== scopeGeneration) return false;
             const previousCategories = playerCategories.slice();
             personalStatus.textContent = '';
             try {
                 const payload = {
                     source:steamId ? 'steam' : 'game', identity:steamId || player.name,
-                    category:nextCategories[0] || null, favourite:nextFavourite
+                    category:nextCategories[0] || null, favourite:nextFavourite,
+                    character_id:cardCharacter
                 };
                 if (multipleCategoriesSupported) payload.categories = nextCategories;
-                const response = await fetch('/players/preferences', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+                const response = await fetch(scopedUrl('/players/preferences'), {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
                 if (!response.ok) throw new Error('request');
                 const automatic = playerCategories.filter(id => id === 'steam_friend' || categories.some(item => item.id === id && item.automatic));
                 player.categories = automatic.concat(nextCategories);
@@ -530,7 +893,7 @@
                 return true;
             } catch (_) {
                 card.open = true;
-                personalStatus.textContent = tr('history_action_error', 'L’opération a échoué. Réessaie.');
+                personalStatus.textContent = tr('history_action_error', 'L’opération a échoué. Réessayez.');
                 return false;
             }
         }
@@ -550,23 +913,36 @@
             favourite.disabled = true;
             personalQueue = personalQueue.then(async () => {
                 await savePersonal(playerCategories.filter(id => id !== 'steam_friend' && !categories.some(item => item.id === id && item.automatic)), !player.favourite, true);
-                favourite.disabled = !!(player.steam && !steamId);
+                favourite.disabled = readOnly() || cardGeneration !== scopeGeneration || !!(player.steam && !steamId);
             });
         });
         if (steamId) {
-            history.appendChild(profileStatus);
-            const browserLink = element('a', 'player-profile-web', tr('steam_profile_browser', 'Ouvrir le profil dans le navigateur'));
-            browserLink.href = 'https://steamcommunity.com/profiles/' + steamId;
-            browserLink.target = '_blank';
-            browserLink.rel = 'noopener noreferrer';
-            history.appendChild(browserLink);
+            const links = element('div', 'player-profile-links');
+            const profileLink = (className, label, icon, href) => {
+                const link = element('a', 'player-profile-link ' + className);
+                link.href = href;
+                link.target = '_blank';
+                link.rel = 'noopener noreferrer';
+                const image = document.createElement('img');
+                image.src = '/static/' + icon;
+                image.alt = '';
+                link.append(image, element('span', '', label));
+                links.appendChild(link);
+            };
+            profileLink('player-profile-web', tr('player_steam_profile_button', 'Profil Steam'),
+                'icon-steam-metal-bronze.png', 'https://steamcommunity.com/profiles/' + steamId);
+            profileLink('player-profile-site', tr('player_website_profile_button', 'Page du joueur'),
+                'icon-player-profile-bronze.png', '/players/steam/' + steamId + '/website');
+            details.appendChild(links);
         }
         if (player.steam && player.steam.country_code) {
             const country = element('div', 'player-steam-country');
             window.appendIpCountry(country, player.steam.country_code);
-            history.appendChild(country);
+            details.appendChild(country);
         }
-        history.appendChild(element('h3', '', player.total + player.sightings > 20 ? tr('recent_twenty', '20 dernières activités') : tr('recent_activity', 'Historique des rencontres')));
+        // Avoid an empty profile panel for a game-only player with no custom categories.
+        details.hidden = !hasCustomCategory && !steamId && !(player.steam && player.steam.country_code);
+        activities.appendChild(element('h3', '', player.total + player.sightings > 20 ? tr('recent_twenty', '20 dernières activités') : tr('recent_activity', 'Historique des rencontres')));
         player.history.forEach(function(match) {
             const line = element('div', 'player-match');
             let label = outcomeLabel(match.outcome);
@@ -585,7 +961,9 @@
                 if (match.relation === 'opponent') label += ' · ' + tr('enemy_side', 'Camp adverse');
                 if (match.relation === 'unknown') label += ' · ' + tr('unknown_side', 'Camp non déterminé');
             }
-            line.appendChild(element('span', 'player-outcome', label));
+            const outcome = element('span', 'player-outcome');
+            outcome.appendChild(element('span', '', label));
+            line.appendChild(outcome);
             line.appendChild(element('span', '', modeLabel(match.mode)));
             line.appendChild(element('span', '', formatDate(match.date)));
             if (Number.isSafeInteger(match.capture_id) && Array.isArray(player.capture_refs) && player.capture_refs.some(ref => ref.id === match.capture_id)) {
@@ -606,34 +984,104 @@
                 empty.setAttribute('aria-hidden', 'true');
                 line.appendChild(empty);
             }
-            history.appendChild(line);
+            activities.appendChild(line);
         });
         card.appendChild(history);
         return card;
     }
 
+    function emptyMessage() {
+        if (categoryFilter === 'tracker_user' && !trackerUserComplete) {
+            return trackerUserPending && !trackerUserPollSuspended ?
+                tr('online_steam_checking', 'Vérification…') :
+                tr('online_steam_status_unavailable', 'Indisponible');
+        }
+        return totalPlayers ? tr('no_players_match', 'Aucun joueur ne correspond à cette recherche.') :
+            tr('no_players_yet', 'Aucun joueur identifié pour le moment. Les pseudos apparaîtront ici lorsqu’ils seront reconnus en jeu.');
+    }
+
+    function statusMessage(text) {
+        const status = element('div', 'players-empty', text);
+        status.setAttribute('role', 'status');
+        return status;
+    }
+
+    function updateEmptyMessage() {
+        if (players.length || loading) return;
+        const empty = list.querySelector('.players-empty');
+        if (empty) empty.textContent = emptyMessage();
+    }
+
     function render() {
-        document.getElementById('players_result_count').textContent = window.uiCurrentLanguage && window.uiCurrentLanguage() !== 'fra' ? tr('players_shown', 'Joueurs affichés') + ' : ' + filteredCount : filteredCount + (filteredCount === 1 ? ' joueur' : ' joueurs');
         if (avatarObserver) avatarObserver.disconnect();
         list.replaceChildren();
-        if (!players.length && !loading) {
-            list.appendChild(element('div', 'players-empty tracker-frame', totalPlayers ?
-                tr('no_players_match', 'Aucun joueur ne correspond à cette recherche.') :
-                tr('no_players_yet', 'Aucun joueur identifié pour le moment. Les pseudos apparaîtront ici lorsqu’ils seront reconnus en jeu.')));
+        const visiblePlayers = restoreState ? restoreState.previousPlayers : players;
+        if (!visiblePlayers.length) {
+            list.appendChild(statusMessage(loading ? tr('players_loading', 'Chargement des joueurs…') : emptyMessage()));
             return;
         }
         const fragment = document.createDocumentFragment();
-        players.forEach(player => fragment.appendChild(playerCard(player)));
+        visiblePlayers.forEach(player => fragment.appendChild(playerCard(player)));
         list.appendChild(fragment);
     }
 
+    function commitRefreshedPlayers(state) {
+        const previous = new Map(state.previousPlayers.map(player => [playerKey(player), player]));
+        const cards = new Map(Array.from(list.querySelectorAll('.player-card'), card => [card.dataset.playerKey, card]));
+        const top = scrollArea.getBoundingClientRect().top;
+        const anchor = Array.from(cards.values()).find(card => card.getBoundingClientRect().bottom > top);
+        const anchorOffset = anchor ? anchor.getBoundingClientRect().top - top : 0;
+        const scrollTop = scrollArea.scrollTop;
+        const focused = document.activeElement;
+        const retained = new Set();
+        const currentCategories = categoryVersion();
+        const keys = new Set(players.map(playerKey));
+        const removeAvatarObservers = card => {
+            if (avatarObserver) card.querySelectorAll('[data-steam-avatar-id]').forEach(node => avatarObserver.unobserve(node));
+        };
+        Array.from(list.children).forEach(card => {
+            if (!keys.has(card.dataset.playerKey)) {
+                removeAvatarObservers(card);
+                card.remove();
+            }
+        });
+        let cursor = list.firstElementChild;
+        players.forEach(player => {
+            const key = playerKey(player);
+            const existing = cards.get(key);
+            const unchanged = existing && cardCategoryVersions.get(existing) === currentCategories &&
+                JSON.stringify(previous.get(key)) === JSON.stringify(player);
+            const card = unchanged ? existing : playerCard(player);
+            if (!unchanged && existing) {
+                card.open = existing.open;
+                removeAvatarObservers(existing);
+                existing.replaceWith(card);
+                if (cursor === existing) cursor = card;
+            }
+            retained.add(card);
+            if (card !== cursor) list.insertBefore(card, cursor);
+            cursor = card.nextElementSibling;
+        });
+        Array.from(list.children).forEach(card => {
+            if (retained.has(card)) return;
+            removeAvatarObservers(card);
+            card.remove();
+        });
+        if (!players.length) list.appendChild(statusMessage(emptyMessage()));
+        const currentAnchor = anchor && Array.from(retained).find(card => card.dataset.playerKey === anchor.dataset.playerKey);
+        scrollArea.scrollTop = currentAnchor
+            ? scrollArea.scrollTop + currentAnchor.getBoundingClientRect().top - top - anchorOffset
+            : scrollTop;
+        if (focused && focused.isConnected && list.contains(focused) && document.activeElement !== focused) {
+            focused.focus({preventScroll:true});
+        }
+        renderNotice();
+    }
+
     function renderNotice() {
-        let notice = unnamedCaptures ?
+        const notice = unnamedCaptures ?
             (window.uiCurrentLanguage && window.uiCurrentLanguage() !== 'fra' ? tr('unnamed_captures', 'Captures sans pseudo reconnu :') + ' ' + unnamedCaptures :
-             unnamedCaptures + (unnamedCaptures === 1 ? ' capture sans pseudo reconnu n’apparaît pas dans ce journal.' : ' captures sans pseudo reconnu n’apparaissent pas dans ce journal.')) :
-            tr('player_info_notice', 'Bilan établi à partir des pseudos reconnus en jeu.');
-        if (hasSummoning) notice += ' ' + tr('hunter_notice', 'Une invocation observée ne confirme pas l’arrivée du chasseur.');
-        if (hasSteam) notice += ' ' + tr('steam_separate_notice', 'Les profils Steam sont affichés séparément des personnages tant que leur correspondance n’est pas confirmée.');
+             unnamedCaptures + (unnamedCaptures === 1 ? ' capture sans pseudo reconnu n’apparaît pas dans ce journal.' : ' captures sans pseudo reconnu n’apparaissent pas dans ce journal.')) : '';
         document.getElementById('players_notice').textContent = notice;
     }
     document.addEventListener('ui-language-change', function() {
@@ -652,11 +1100,16 @@
 
     function loadPlayers(restoring) {
         if (restoring === true) {
-            restoreState = {count:players.length, scrollTop:scrollArea.scrollTop,
-                open:new Set(Array.from(list.querySelectorAll('.player-card[open]'), card => card.dataset.playerKey))};
+            // Build the replacement snapshot off-screen. Keep the visible cards
+            // and the original pagination state until every required page arrives.
+            restoreState = restoreState || {count:players.length, previousPlayers:players,
+                snapshot, nextOffset, hasMore, legacyPlayers, restarts:0};
+            restoreState.open = new Set(Array.from(list.querySelectorAll('.player-card[open]'), card => card.dataset.playerKey));
         } else {
             restoreState = null;
             snapshotTarget = requestedPlayer;
+            trackerUserIdlePolls = 0;
+            trackerUserPollSuspended = false;
         }
         ++lastRequest;
         snapshot = null;
@@ -665,10 +1118,12 @@
         hasMore = true;
         loading = false;
         players = [];
-        scrollArea.scrollTop = 0;
         if (pageObserver) pageObserver.unobserve(sentinel);
-        if (avatarObserver) avatarObserver.disconnect();
-        list.replaceChildren();
+        if (!restoreState) {
+            scrollArea.scrollTop = 0;
+            if (avatarObserver) avatarObserver.disconnect();
+            list.replaceChildren();
+        }
         loadNextPage();
     }
 
@@ -677,11 +1132,13 @@
         const generation = lastRequest;
         const first = !snapshot;
         const params = new URLSearchParams({limit:'30', offset:String(nextOffset)});
+        params.set('scope', activeScope());
         if (snapshot) params.set('snapshot', snapshot);
         else {
             params.set('q', search.value.trim());
             params.set('filter', activeFilter);
             if (categoryFilter) params.set('category', categoryFilter);
+            if (countryCode) params.set('country', countryCode);
             params.set('sort', sort.value);
             if (snapshotTarget) {
                 params.set('target_id', snapshotTarget.id);
@@ -690,6 +1147,10 @@
             }
         }
         loading = true;
+        scrollArea.setAttribute('aria-busy', 'true');
+        if (first && !restoreState) {
+            list.replaceChildren(statusMessage(tr('players_loading', 'Chargement des joueurs…')));
+        }
         try {
             let data;
             if (legacyPlayers !== null) {
@@ -702,21 +1163,36 @@
             } else {
                 const response = await fetch('/players?' + params.toString());
                 if (generation !== lastRequest || panel.hidden) return;
-                if (response.status === 409 && snapshot) { loading = false; loadPlayers(true); return; }
+                if (response.status === 409 && snapshot) {
+                    // A changing server must not cause an endless restart loop.
+                    if (restoreState && ++restoreState.restarts > 1) throw new Error('snapshot');
+                    loading = false;
+                    loadPlayers(true);
+                    return;
+                }
                 if (!response.ok) throw new Error('request');
                 data = await response.json();
                 if (generation !== lastRequest || panel.hidden) return;
+                // A running older backend can expose its full list until its next restart.
+                if (first && data.snapshot && !Array.isArray(data.countries)) {
+                    const legacy = await fetch(scopedUrl('/players'));
+                    if (!legacy.ok) throw new Error('request');
+                    data = await legacy.json();
+                    if (generation !== lastRequest || panel.hidden) return;
+                }
             }
             // Old backends can still return their original unpaginated response.
             if (!data.snapshot) {
                 const all = data.players || [];
+                updateCountryFilter(all.map(p => p.steam && p.steam.country_code));
                 const query = normalize(search.value.trim());
                 const target = snapshotTarget;
                 legacyPlayers = all.filter(p => (normalize(p.name).includes(query) || (target && target.id && p.steam && String(p.steam.id) === target.id)) &&
                     (activeFilter === 'all' || (activeFilter === 'opponent' && p.relations.includes('opponent')) ||
                      (activeFilter === 'ally' && p.relations.includes('ally')) || (activeFilter === 'hunter' && p.roles.includes('hunter')) ||
                      (activeFilter === 'victory' && p.victories > 0) || (activeFilter === 'defeat' && p.defeats > 0) ||
-                     (activeFilter === 'favourite' && p.favourite)) && (!categoryFilter || (Array.isArray(p.categories) ? p.categories.includes(categoryFilter) : p.category === categoryFilter)));
+                     (activeFilter === 'favourite' && p.favourite)) && (!categoryFilter || (Array.isArray(p.categories) ? p.categories.includes(categoryFilter) : p.category === categoryFilter)) &&
+                    (!countryCode || p.steam && p.steam.country_code === countryCode));
                 legacyPlayers.sort((a,b) => sort.value === 'matches' && a.total !== b.total ? b.total - a.total : sort.value === 'name' ? a.name.localeCompare(b.name, undefined, {sensitivity:'base'}) : b.last_seen.localeCompare(a.last_seen) || a.name.localeCompare(b.name));
                 const matches = target ? legacyPlayers.filter(p => target.id ? p.steam && String(p.steam.id) === target.id : normalize(p.name) === normalize(target.name) &&
                     (target.source === 'steam' ? !!p.steam : target.source === 'game' ? !p.steam : true)) : [];
@@ -738,6 +1214,17 @@
                     victories:document.getElementById('players_victories').textContent,
                     defeats:document.getElementById('players_defeats').textContent, exact_match:matches.length === 1};
             }
+            const previousTrackerRevision = trackerUserRevision;
+            if (Array.isArray(data.countries)) updateCountryFilter(data.countries);
+            const wasTrackerPending = trackerUserPending;
+            const wasTrackerComplete = trackerUserComplete;
+            const wasTrackerAvailable = trackerUserAvailable;
+            updateTrackerUserState(data);
+            if (previousTrackerRevision !== trackerUserRevision && previousTrackerRevision !== null) {
+                loadCategories();
+            } else if (wasTrackerPending !== trackerUserPending || wasTrackerComplete !== trackerUserComplete || wasTrackerAvailable !== trackerUserAvailable) {
+                renderCategoryTags();
+            }
             snapshot = data.snapshot;
             nextOffset = data.next_offset;
             hasMore = data.has_more;
@@ -746,10 +1233,18 @@
             unnamedCaptures = data.unnamed_captures;
             hasSummoning = data.has_summoning;
             hasSteam = data.has_steam;
-            document.getElementById('players_count').textContent = data.count;
-            document.getElementById('players_victories').textContent = data.victories;
-            document.getElementById('players_defeats').textContent = data.defeats;
-            if (first) {
+            if (restoreState) {
+                players.push(...data.players);
+                data.players.forEach(player => restoreState.open.delete(playerKey(player)));
+                loading = false;
+                if (hasMore && (players.length < restoreState.count || restoreState.open.size)) {
+                    queueMicrotask(loadNextPage);
+                    return;
+                }
+                const restored = restoreState;
+                restoreState = null;
+                commitRefreshedPlayers(restored);
+            } else if (first) {
                 players = data.players;
                 loading = false;
                 renderNotice(); render();
@@ -766,31 +1261,34 @@
                 list.appendChild(fragment);
                 loading = false;
             }
-            if (restoreState) {
-                list.querySelectorAll('.player-card').forEach(card => {
-                    if (restoreState.open.has(card.dataset.playerKey)) {
-                        card.open = true;
-                        restoreState.open.delete(card.dataset.playerKey);
-                    }
-                });
-                if (hasMore && (players.length < restoreState.count || restoreState.open.size)) { queueMicrotask(loadNextPage); return; }
-                scrollArea.scrollTop = restoreState.scrollTop;
-                restoreState = null;
-            }
+            document.getElementById('players_count').textContent = data.count;
+            document.getElementById('players_victories').textContent = data.victories;
+            document.getElementById('players_defeats').textContent = data.defeats;
             observeNextPage();
         } catch (_) {
             if (generation !== lastRequest || panel.hidden) return;
             loading = false;
-            restoreState = null;
-            if (first) {
+            if (restoreState) {
+                players = restoreState.previousPlayers;
+                snapshot = restoreState.snapshot;
+                nextOffset = restoreState.nextOffset;
+                hasMore = restoreState.hasMore;
+                legacyPlayers = restoreState.legacyPlayers;
+                restoreState = null;
+                document.getElementById('players_notice').textContent = tr('players_error', 'Impossible de charger les joueurs. Réessayez dans un instant.');
+                if (pageObserver) pageObserver.unobserve(sentinel);
+            } else if (first) {
                 hasMore = false;
-                list.replaceChildren(element('div', 'players-empty tracker-frame', tr('players_error', 'Impossible de charger les joueurs. Réessaie dans un instant.')));
+                list.replaceChildren(statusMessage(tr('players_error', 'Impossible de charger les joueurs. Réessayez dans un instant.')));
             } else if (pageObserver) {
                 // Keep already displayed cards; retry only when the user scrolls.
                 pageObserver.unobserve(sentinel);
             }
         } finally {
-            if (generation === lastRequest) loading = false;
+            if (generation === lastRequest) {
+                loading = false;
+                scrollArea.setAttribute('aria-busy', 'false');
+            }
         }
     }
 
@@ -804,7 +1302,18 @@
     }
 
     function closePlayers() {
+        closeFilterDialog();
         clearTimeout(refreshTimer);
+        clearTimeout(trackerUserTimer);
+        trackerUserTimer = null;
+        trackerUserPending = false;
+        trackerUserComplete = false;
+        trackerUserAvailable = false;
+        trackerUserPollFailures = 0;
+        trackerUserIdlePolls = 0;
+        trackerUserPollSuspended = false;
+        trackerUserObservedRevision = null;
+        trackerUserDeferred = false;
         restoreState = null;
         ++lastRequest;
         panel.hidden = true;
@@ -812,6 +1321,44 @@
         if (pageObserver) pageObserver.unobserve(sentinel);
         if (avatarObserver) avatarObserver.disconnect();
     }
+
+    function resetCharacterView() {
+        countryCode = '';
+        countryFilter.close();
+        updateCountryFilter([]);
+        updateFilterIndicator();
+        scopeGeneration++;
+        ++lastRequest;
+        clearTimeout(refreshTimer);
+        clearTimeout(trackerUserTimer);
+        trackerUserTimer = null;
+        trackerUserPending = false;
+        trackerUserComplete = false;
+        trackerUserAvailable = false;
+        trackerUserRevision = null;
+        trackerUserPollFailures = 0;
+        trackerUserIdlePolls = 0;
+        trackerUserPollSuspended = false;
+        trackerUserObservedRevision = null;
+        trackerUserDeferred = false;
+        loading = false;
+        snapshot = null;
+        legacyPlayers = null;
+        players = [];
+        list.replaceChildren();
+        avatarQueue.length = 0;
+        categoryButton.hidden = readOnly();
+        categoryForm.hidden = true;
+        if (!panel.hidden) loadCategories().then(() => { if (!panel.hidden) loadPlayers(); });
+    }
+    categoryButton.hidden = readOnly();
+    window.addEventListener('tracker-data-scope-change', resetCharacterView);
+    window.addEventListener('tracker-character-selection', function(event) {
+        const next = event.detail && event.detail.id || null;
+        if (next === selectedCharacter) return;
+        selectedCharacter = next;
+        resetCharacterView();
+    });
 
     menuButton.addEventListener('click', function() {
         if (!panel.hidden) { closePlayers(); return; }
@@ -830,6 +1377,8 @@
         search.value = name || '';
         activeFilter = 'all';
         categoryFilter = '';
+        countryCode = '';
+        updateCountryFilter();
         categorySelect.value = '';
         renderCategoryTags();
         panel.querySelectorAll('.players-filters .players-filter').forEach(function(item) {
@@ -839,6 +1388,15 @@
         });
         if (panel.hidden) menuButton.click();
         else loadPlayers();
+    };
+    // Dominance is always scoped to the selected character; look up the exact
+    // Steam profile even when its display name has changed since the encounter.
+    window.openDominancePlayer = function(name, id) {
+        if (typeof id !== 'string' || !/^[0-9]{17}$/.test(id)) return;
+        if (window.trackerDataScope && typeof window.trackerDataScope.set === 'function') {
+            window.trackerDataScope.set('current');
+        }
+        window.openEncounteredPlayer(typeof name === 'string' && name.trim() ? name : id, 'steam', id);
     };
 
     // Result sentences are supplied as escaped text; create the button in the
@@ -870,8 +1428,28 @@
     ['menu_button_captures', 'menu_button_multi', 'menu_button_settings', 'menu_button_history', 'menu_button_info', 'start'].forEach(function(id) {
         document.getElementById(id).addEventListener('click', closePlayers);
     });
+    resetFilters.addEventListener('click', function() {
+        clearTimeout(searchTimer);
+        searchTimer = null;
+        search.value = '';
+        requestedPlayer = null;
+        activeFilter = 'all';
+        categoryFilter = '';
+        categorySelect.value = '';
+        countryCode = '';
+        countryFilter.close();
+        updateCountryFilter();
+        panel.querySelectorAll('.players-filters .players-filter').forEach(item => {
+            const active = item.dataset.filter === 'all';
+            item.classList.toggle('active', active);
+            item.setAttribute('aria-pressed', String(active));
+        });
+        renderCategoryTags();
+        loadPlayers();
+    });
     search.addEventListener('input', function() {
         requestedPlayer = null;
+        updateFilterIndicator();
         clearTimeout(searchTimer);
         searchTimer = setTimeout(loadPlayers, 200);
     });
@@ -882,6 +1460,7 @@
     panel.querySelectorAll('.players-filters .players-filter').forEach(function(button) {
         button.addEventListener('click', function() {
             activeFilter = button.dataset.filter;
+            updateFilterIndicator();
             panel.querySelectorAll('.players-filters .players-filter').forEach(function(item) {
                 const active = item === button;
                 item.classList.toggle('active', active);

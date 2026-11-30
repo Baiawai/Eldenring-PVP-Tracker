@@ -21,6 +21,10 @@
     <link href="{{ url_for('static', filename='leaderboard.css') }}" rel="stylesheet" type="text/css" />
     <link href="{{ url_for('static', filename='information.css') }}" rel="stylesheet" type="text/css" />
     <link href="{{ url_for('static', filename='app-typography.css') }}" rel="stylesheet" type="text/css" />
+    <link href="{{ url_for('static', filename='sidebar-notifications.css') }}" rel="stylesheet" type="text/css" />
+    <link href="{{ url_for('static', filename='event-banners.css') }}" rel="stylesheet" type="text/css" />
+    <link href="{{ url_for('static', filename='sidebar-minimal-grace.css') }}" rel="stylesheet" type="text/css" />
+    <link href="{{ url_for('static', filename='character-selection.css') }}" rel="stylesheet" type="text/css" data-character-selection />
     <style>
         .notranslate {
           -webkit-user-select: none;
@@ -102,34 +106,44 @@
                     <img class="information-discord-icon" src="{{ url_for('static', filename='icon-discord-bronze.png') }}" alt="">
                     <div class="information-discord-content">
                         <h2 id="information_discord_title" data-i18n="information_discord_title">Aide et assistance</h2>
-                        <p data-i18n="information_discord_help">Pour toute aide ou demande de support, rejoins notre serveur Discord.</p>
+                        <p data-i18n="information_discord_help">Pour toute aide ou demande de support, rejoignez notre serveur Discord.</p>
                         <a class="information-discord" href="https://discord.gg/y79z83D2Ua" target="_blank" rel="noopener noreferrer" data-i18n="information_discord">Rejoindre le serveur Discord</a>
                     </div>
                 </section>
                 <header class="information-header"><p class="information-eyebrow">FAQ</p><h1 id="information_title" data-i18n="information_title">Informations</h1></header>
                 <div class="faq-list">
-                    <details class="faq-item"><summary data-i18n="faq_q_12">Faut-il installer Python ou Tesseract ?</summary><p data-i18n="faq_a_12">La version Store comprend les composants nécessaires. Pour lancer le projet depuis ses sources, installe Python et prépare la distribution locale de Tesseract ou utilise une installation existante ; consulte le README du projet.</p></details>
-                    <details class="faq-item"><summary data-i18n="faq_q_01">Comment démarrer le suivi ?</summary><p data-i18n="faq_a_01">Lance le tracker et Elden Ring. Vérifie que la langue du jeu configurée dans le tracker correspond à celle utilisée en jeu, puis clique sur Start. Stop arrête le suivi ; le redémarrer remet la session en mémoire à zéro.</p></details>
-                    <details class="faq-item"><summary data-i18n="faq_q_05">Comment choisir la langue ?</summary><p data-i18n="faq_a_05">Au premier lancement, l’interface utilise la langue du navigateur si elle est prise en charge, sinon l’anglais. Le tracker essaie de détecter la langue du jeu dans les réglages Steam ; à défaut, il utilise l’anglais. Tu peux choisir ces deux langues séparément dans Configuration. Tes choix sont conservés.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_12">Faut-il installer Python ou Tesseract ?</summary><p data-i18n="faq_a_12">La version Store comprend les composants nécessaires. Pour lancer le projet depuis ses sources, installez Python et préparez la distribution locale de Tesseract ou utilisez une installation existante ; consultez le README du projet.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_01">Comment démarrer le suivi ?</summary><p data-i18n="faq_a_01">Lancez le tracker et Elden Ring, sélectionnez le personnage utilisé et vérifiez la langue du jeu dans Configuration. Cliquez sur Start pour lancer le suivi, ou activez son démarrage automatique. Stop arrête le suivi ; le relancer remet la session en mémoire à zéro sans effacer les statistiques enregistrées.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_24">Comment choisir ou changer de personnage ?</summary><p data-i18n="faq_a_24">Choisissez le personnage de votre sauvegarde que vous utilisez en jeu. Pour en changer, arrêtez le suivi puis utilisez le menu du personnage et actualisez la liste si nécessaire. Les statistiques, captures et rencontres restent séparées. Un changement de personnage en jeu ne remplace pas votre sélection dans le tracker.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_25">Que deviennent mes anciennes données après la mise à jour ?</summary><p data-i18n="faq_a_25">Si un seul personnage correspond au nom et au niveau de l’ancien profil, l’association est automatique. Sinon, le tracker attend votre choix et la confirmation de l’association. Les anciens scores, captures et historiques sont conservés ; ils ne sont pas répartis arbitrairement entre plusieurs personnages. Les données sans attribution restent consultables séparément.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_26">Le tracker modifie-t-il ma sauvegarde du jeu ?</summary><p data-i18n="faq_a_26">Non. Le tracker lit une copie locale de la sauvegarde pour identifier les personnages et leur équipement, sans modifier le fichier utilisé par le jeu. Si la sauvegarde est absente, inaccessible ou illisible, aucune identité n’est inventée : vérifiez son emplacement et actualisez les personnages. Les copies conservées dans les données du tracker doivent être protégées comme vos sauvegardes.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_05">Comment choisir la langue ?</summary><p data-i18n="faq_a_05">Au premier lancement, l’interface utilise la langue du navigateur si elle est prise en charge, sinon l’anglais. Le tracker essaie de détecter la langue du jeu dans les réglages Steam ; à défaut, il utilise l’anglais. Vous pouvez choisir ces deux langues séparément dans Configuration. Vos choix sont conservés.</p></details>
                     <details class="faq-item"><summary data-i18n="faq_q_03">Quels modes sont suivis ?</summary><p data-i18n="faq_a_03">L’arène 1v1, les invasions et les défenses sont séparées. Les égalités concernent uniquement l’arène.</p></details>
                     <details class="faq-item"><summary data-i18n="faq_q_19">Comment le tracker établit-il les statistiques ?</summary><p data-i18n="faq_a_19">Il capture l’écran du jeu et lit les notifications grâce à l’OCR, ou reconnaissance optique de caractères : cette technologie transforme le texte d’une image en texte lisible. Il identifie les événements et résultats pour mettre à jour les statistiques du mode concerné. L’OCR peut mal lire ou manquer une notification.</p></details>
-                    <details class="faq-item"><summary data-i18n="faq_q_02">Le jeu doit-il rester visible ?</summary><p data-i18n="faq_a_02">Garde Elden Ring au premier plan pendant la détection. Les notifications masquées ou absentes ne peuvent pas être lues.</p></details>
-                    <details class="faq-item"><summary data-i18n="faq_q_06">Comment régler les captures ?</summary><p data-i18n="faq_a_06">La zone de notification est détectée automatiquement. Après la reconnaissance d’une notification sur deux lignes, elle est stabilisée automatiquement. Si l’écran ou la fenêtre du jeu change, la détection reprend. Dans Configuration → Capture, tu peux vérifier l’aperçu ou choisir un réglage manuel. Un intervalle plus long peut faire manquer des notifications brèves.</p></details>
-                    <details class="faq-item"><summary data-i18n="faq_q_20">Que se passe-t-il lorsque l’overlay Steam est ouvert ?</summary><p data-i18n="faq_a_20">La capture se met en pause lorsque l’overlay Steam est détecté ou que le jeu n’est plus au premier plan. Ferme l’overlay et remets le jeu au premier plan pour reprendre. Les notifications masquées pendant ce temps peuvent être manquées.</p></details>
-                    <details class="faq-item"><summary data-i18n="faq_q_04">Pourquoi un résultat manque-t-il ?</summary><p data-i18n="faq_a_04">Le tracker lit les notifications à l’écran par reconnaissance de texte (OCR). Un message masqué, manqué ou mal lu peut laisser un résultat inconnu. Vérifie la langue du jeu et la zone dans Configuration → Capture, puis teste-la avec un exemple reconnu sur deux lignes.</p></details>
-                    <details class="faq-item"><summary data-i18n="faq_q_07">Comment lire les statistiques ?</summary><p data-i18n="faq_a_07">Choisis un mode : le taux de victoire divise les victoires par les victoires, défaites et égalités enregistrées. Les égalités ne concernent que l’arène. Le graphique utilise les captures de résultats conservées ; il peut donc différer des statistiques cumulées.</p></details>
-                    <details class="faq-item"><summary data-i18n="faq_q_15">Comment récupérer mon profil de personnage ?</summary><p data-i18n="faq_a_15">Dans Configuration → Profil, lance la capture. En jeu, ouvre Configuration → Quitter la partie sans confirmer la sortie et garde le jeu visible. Le tracker récupère ensemble pseudo, niveau et image : vérifie-les avant d’enregistrer ou annule si nécessaire.</p></details>
-                    <details class="faq-item"><summary data-i18n="faq_q_08">Que montre la page Joueurs ?</summary><p data-i18n="faq_a_08">Elle regroupe les noms reconnus et les profils Steam observés. Un nom de personnage et un profil Steam ne sont pas automatiquement associés.</p></details>
-                    <details class="faq-item"><summary data-i18n="faq_q_17">Comment activer la détection Steam ?</summary><p data-i18n="faq_a_17">Dans Configuration → P2P, active la détection des joueurs. L’activation automatique du journal Steam est proposée par défaut : elle demande à Steam d’activer le journal nécessaire au démarrage du tracker ou de Steam. Si elle échoue, la commande manuelle reste disponible. Les profils observés ne sont pas automatiquement associés aux personnages en jeu.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_02">Le jeu doit-il rester visible ?</summary><p data-i18n="faq_a_02">Gardez Elden Ring au premier plan pendant la détection. Les notifications masquées ou absentes ne peuvent pas être lues.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_06">Comment régler les captures ?</summary><p data-i18n="faq_a_06">Dans Configuration → Capture, la zone de notification est détectée automatiquement et stabilisée après reconnaissance d’un message sur deux lignes. Si la fenêtre ou l’écran change, la détection reprend. Vous pouvez vérifier l’aperçu ou choisir un réglage manuel. La capture fonctionne sans délai volontaire ajouté ; il n’y a plus de réglage d’intervalle. Sa vitesse dépend du traitement et du PC.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_20">Que se passe-t-il lorsque l’overlay Steam est ouvert ?</summary><p data-i18n="faq_a_20">La capture se met en pause tant que l’overlay Steam est détecté. Fermez-le pour reprendre. Avec la capture classique, le jeu doit aussi être au premier plan. Le mode expérimental de capture en arrière-plan peut continuer derrière une autre fenêtre, si le jeu n’est pas réduit et fournit des images. Les notifications masquées par Steam peuvent être manquées.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_04">Pourquoi un résultat manque-t-il ?</summary><p data-i18n="faq_a_04">Le tracker lit les notifications à l’écran par reconnaissance de texte (OCR). Un message masqué, manqué ou mal lu peut laisser un résultat inconnu. Vérifiez la langue du jeu et la zone dans Configuration → Capture, puis testez-la avec un exemple reconnu sur deux lignes.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_07">Comment lire les statistiques ?</summary><p data-i18n="faq_a_07">Les statistiques concernent le personnage sélectionné et séparent les modes. Le taux de victoire divise les victoires par les victoires, défaites et égalités ; les égalités concernent uniquement l’arène. La période et les graphiques utilisent les captures conservées, tandis que les totaux restent cumulés. Les relations de dominance utilisent les duels d’arène attribuables dans l’historique conservé ; l’adversaire Steam reste probable.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_15">Comment récupérer mon profil de personnage ?</summary><p data-i18n="faq_a_15">Dans Configuration → Profil, le pseudo et le niveau viennent de la sauvegarde du personnage sélectionné. Pour son avatar, lancez la capture puis ouvrez l’écran « Quitter la partie » du jeu sans quitter. Vérifiez l’aperçu avant d’enregistrer ou annulez. L’image est conservée pour ce personnage ; la capture ne remplace pas son identité issue de la sauvegarde.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_33">Pourquoi mon arme principale est-elle absente ou ancienne ?</summary><p data-i18n="faq_a_33">L’arme affichée vient de la main active dans la dernière copie de sauvegarde lue, pas d’une lecture continue de l’écran. Après un changement d’équipement enregistré par le jeu, arrêtez le suivi et actualisez les personnages. Un équipement non reconnu reste indisponible. Le nom suit la langue prise en charge par le catalogue, avec un repli en anglais.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_08">Que montre la page Joueurs ?</summary><p data-i18n="faq_a_08">La page Joueurs regroupe les rencontres du personnage sélectionné : noms en jeu et profils Steam, résultats, pays connu et dernière rencontre. Vous pouvez rechercher, filtrer, ajouter des favoris et des catégories. Ouvrir une ligne referme la fiche précédente. Les captures disponibles s’ouvrent depuis la fiche. Un nom en jeu et un compte Steam restent des identités distinctes, même s’ils se ressemblent.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_29">Que représentent les pays et les drapeaux ?</summary><p data-i18n="faq_a_29">Dans le tracker, le pays d’un joueur Steam est estimé à partir de sa connexion lorsqu’elle est disponible. Un relais ou un VPN peut rendre cette estimation inexacte. Sur le site, un profil du tracker peut aussi utiliser un pays associé à sa langue d’interface déclarée. Ces indications ne prouvent ni la nationalité ni la position exacte. Le filtre propose seulement les pays connus.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_30">Comment le tag « Utilisateur du tracker » est-il vérifié ?</summary><p data-i18n="faq_a_30">Avec les autorisations nécessaires, le tracker compare les profils Steam connus aux participants visibles sur le site. Les résultats sont conservés localement pendant 24 heures ; une tâche en arrière-plan vérifie les profils nouveaux ou expirés, sans tout recalculer à chaque ouverture de Joueurs. Une vérification en cours, un échec réseau ou un profil privé ne prouvent pas que le joueur n’utilise pas le tracker.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_17">Comment activer la détection Steam ?</summary><p data-i18n="faq_a_17">Dans Configuration → P2P, activez la détection des joueurs. L’activation automatique du journal Steam est proposée par défaut : elle demande à Steam d’activer le journal nécessaire au démarrage du tracker ou de Steam. Si elle échoue, la commande manuelle reste disponible. Les profils observés ne sont pas automatiquement associés aux personnages en jeu.</p></details>
                     <details class="faq-item"><summary data-i18n="faq_q_09">Comment fonctionne le ping ?</summary><p data-i18n="faq_a_09">Les informations Steam et le ping apparaissent lorsqu’ils sont disponibles. Une adresse peut être celle d’un relais et sa localisation reste indicative. La mesure avancée du ping peut demander une autorisation administrateur Windows. En cas de refus ou d’indisponibilité, le ping Steam est utilisé lorsqu’il est disponible. La mesure avancée est disponible uniquement dans la version de développement ; la version Store utilise le ping Steam.</p></details>
-                    <details class="faq-item"><summary data-i18n="faq_q_11">Le classement est-il disponible ?</summary><p data-i18n="faq_a_11">Pour afficher les joueurs dans l’application, active la participation et accepte les conditions. Le classement utilise le serveur configuré, par défaut eldenringpvp.com. La participation est facultative et nécessite un compte Steam.</p></details>
-                    <details class="faq-item"><summary data-i18n="faq_q_18">Comment connecter Steam et participer au classement ?</summary><p data-i18n="faq_a_18">Dans Configuration → Classement en ligne, active la participation, accepte les conditions et connecte-toi à Steam. La confirmation peut être automatique ; si un code apparaît, saisis-le dans le tracker sans le partager. La publication du lien vers ton profil Steam est facultative.</p></details>
-                    <details class="faq-item"><summary data-i18n="faq_q_21">Mes anciens combats sont-ils importés dans le classement ?</summary><p data-i18n="faq_a_21">Les statistiques locales existantes sont reprises pour chaque mode. Les nouveaux combats sont synchronisés et les événements en attente sont réessayés.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_28">Comment afficher l’overlay en jeu ?</summary><p data-i18n="faq_a_28">Activez-le dans Configuration → Overlay en jeu et choisissez sa position, son apparence et les informations affichées. Pour une nouvelle installation, il apparaît par défaut pendant la capture ; les utilisateurs existants conservent leur réglage. Utilisez le mode fenêtré ou sans bordure : le plein écran exclusif peut le masquer. Il reste aussi masqué si Windows ne permet pas de l’exclure des captures.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_32">Puis-je activer des alertes sonores ?</summary><p data-i18n="faq_a_32">Oui, dans Configuration → Général. Vous pouvez choisir le son, écouter un aperçu et activer séparément les alertes proposées pour l’arène, l’invasion et la défense. Une alerte dépend de la reconnaissance de l’événement correspondant ; elle ne remplace pas les notifications du jeu.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_27">Le tracker peut-il se lancer automatiquement avec le jeu ?</summary><p data-i18n="faq_a_27">Oui, avec l’option de Configuration → Général. Un petit programme compagnon démarre avec Windows et ouvre le tracker au lancement d’Elden Ring s’il n’est pas déjà actif. Windows doit autoriser ce démarrage ; la désactivation dans ses réglages est respectée. Après avoir quitté le tracker, le compagnon attend le prochain lancement du jeu. Le démarrage automatique du suivi est un réglage distinct.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_11">Le classement est-il disponible ?</summary><p data-i18n="faq_a_11">La participation est facultative pour chaque personnage et nécessite l’accord général et une connexion Steam vérifiée. Accepter les conditions permet aussi d’afficher les profils dans l’application. La version Store utilise eldenringpvp.com ; la version de développement utilise son site local configuré. Le classement par personnage nécessite une API du site compatible.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_18">Comment connecter Steam et participer au classement ?</summary><p data-i18n="faq_a_18">Dans Configuration → Classement en ligne, acceptez les conditions et connectez-vous à Steam, puis autorisez les personnages que vous souhaitez publier. La confirmation peut être automatique ; si un code apparaît, saisissez-le dans le tracker sans le partager. Afficher le lien vers votre profil Steam est facultatif. Une synchronisation en attente n’est pas encore une publication confirmée.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_21">Mes anciens combats sont-ils importés dans le classement ?</summary><p data-i18n="faq_a_21">Après association de l’ancien profil au bon personnage et autorisation de sa participation, les statistiques locales existantes sont reprises par mode comme historique antérieur non vérifié. Elles ne sont pas copiées sur tous les personnages. Les nouveaux combats autorisés sont synchronisés ; les envois interrompus sont réessayés sans compter deux fois un événement déjà accepté.</p></details>
                     <details class="faq-item"><summary data-i18n="faq_q_22">Puis-je utiliser le tracker sans connexion ?</summary><p data-i18n="faq_a_22">Le suivi et les statistiques locales restent disponibles hors ligne. Le classement en ligne et la connexion Steam nécessitent Internet ; les événements de classement en attente sont réessayés au retour de la connexion.</p></details>
-                    <details class="faq-item"><summary data-i18n="faq_q_23">Quelles informations d’activité le tracker transmet-il ?</summary><p data-i18n="faq_a_23">Au démarrage, le tracker transmet au site un identifiant aléatoire, puis environ toutes les cinq minutes un signal d’activité tant que l’interface est ouverte ou que le suivi est actif, indépendamment du classement. Pour les participants au classement, un signal distinct permet d’afficher publiquement que leur tracker a été récemment actif.</p></details>
-                    <details class="faq-item"><summary data-i18n="faq_q_10">Où sont mes données ?</summary><p data-i18n="faq_a_10">Les statistiques, réglages, captures et historiques sont stockés sur ton PC. Consulte Information → Dossier des données pour connaître leur emplacement, puis arrête le tracker avant de sauvegarder les dossiers indiqués.</p></details>
-                    <details class="faq-item"><summary data-i18n="faq_q_14">Comment protéger mes informations ?</summary><p data-i18n="faq_a_14">Les captures et historiques peuvent contenir des noms ou adresses réseau. Protège tes sauvegardes avant de les partager.</p></details>
-                    <details class="faq-item"><summary data-i18n="faq_q_16">Comment fonctionnent l’archivage et la purge de l’historique ?</summary><p data-i18n="faq_a_16">Arrête le suivi avant d’archiver ou de purger l’historique actif. L’archivage retire les événements de la liste, y compris les rencontres Steam, et les conserve chiffrés localement. La restauration ajoute les événements absents sans doublons et conserve l’archive. La purge retire l’historique actif mais conserve les archives, les captures et les statistiques cumulées.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_23">Quelles informations d’activité le tracker transmet-il ?</summary><p data-i18n="faq_a_23">La version Store transmet au site un identifiant aléatoire au démarrage, puis un signal d’activité environ toutes les cinq minutes lorsque l’interface est utilisée ou que le suivi est actif, indépendamment du classement. Pour les participants, un signal distinct peut indiquer publiquement une activité récente. La version de développement ne transmet pas ce signal au service public. La copie complète de la sauvegarde du jeu n’est pas envoyée.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_10">Où sont mes données ?</summary><p data-i18n="faq_a_10">Les statistiques, réglages, captures et historiques sont stockés sur votre PC. Consultez Informations → Dossier des données pour connaître leur emplacement, puis arrêtez le tracker avant de sauvegarder les dossiers indiqués.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_14">Comment protéger mes informations ?</summary><p data-i18n="faq_a_14">Les sauvegardes du tracker, copies de sauvegarde du jeu, captures et historiques peuvent contenir des données personnelles : protégez-les avant tout partage. La participation au classement se choisit par personnage. Le partage du lien Steam et des données de jeu détaillées dispose d’autorisations distinctes. Refuser la participation arrête les futurs envois concernés, mais ne supprime pas automatiquement une fiche déjà publiée.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_16">Comment fonctionnent l’archivage et la purge de l’historique ?</summary><p data-i18n="faq_a_16">Arrêtez le suivi avant d’archiver ou de purger l’historique actif. L’archivage retire les événements de la liste, y compris les rencontres Steam, et les conserve chiffrés localement. La restauration ajoute les événements absents sans doublons et conserve l’archive. La purge retire l’historique actif mais conserve les archives, les captures et les statistiques cumulées.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_31">Comment les mises à jour de l’application fonctionnent-elles ?</summary><p data-i18n="faq_a_31">Une installation Microsoft Store vérifie les mises à jour via le Store. Lorsqu’une mise à jour est confirmée, le tracker attend la fin d’un combat en cours puis propose son installation. La disponibilité dépend du Store ; la relance automatique n’est pas garantie. Sauvegardez vos données avant une mise à jour importante. La version de développement se met à jour séparément. Une fois confirmée, cette mise à jour est nécessaire pour continuer à utiliser le tracker.</p></details>
                     <details class="faq-item"><summary data-i18n="faq_q_13">Fermer l’onglet arrête-t-il le suivi ?</summary><p data-i18n="faq_a_13">Fermer l’onglet laisse le tracker actif. Stop arrête le suivi ; Configuration → Quitter ferme le programme. Redémarrer le suivi remet la session en mémoire à zéro, mais conserve les statistiques enregistrées.</p></details>
                 </div>
                 <section class="environment-details" aria-labelledby="info_environment_title">
@@ -147,37 +161,37 @@
             </div>
         </section>
 
-        <section id="stats_panel" class="stats-page" aria-labelledby="stats_title" hidden>
+        <section id="stats_panel" class="stats-page" aria-label="Statistiques" data-i18n-aria="stats_title" hidden>
             <div class="stats-shell">
-                <header class="stats-header">
-                    <div><p class="stats-eyebrow" data-i18n="stats_eyebrow">BILAN DES COMBATS</p><h1 id="stats_title" data-i18n="stats_title">Statistiques</h1></div>
-                    <label class="stats-mode-picker" for="stats_mode_choice"><span data-i18n="mode">Mode</span>
-                        <select id="stats_mode_choice" aria-label="Mode" data-i18n-aria="mode">
-                            <option value="auto" data-i18n="automatic_detection">Détection automatique</option>
-                            <option value="Arena" data-i18n="arena">Arène 1v1</option>
-                            <option value="Invasion" data-i18n="invasion">Invasions</option>
-                            <option value="Defense" data-i18n="defense">Monde envahi</option>
-                        </select>
-                    </label>
-                </header>
+                <label class="stats-mode-picker" for="stats_mode_choice"><span data-i18n="mode">Mode</span>
+                    <select id="stats_mode_choice" aria-label="Mode" data-i18n-aria="mode">
+                        <option value="Arena" data-i18n="arena">Arène 1v1</option>
+                        <option value="Invasion" data-i18n="invasion">Invasions</option>
+                        <option value="Defense" data-i18n="defense">Monde envahi</option>
+                    </select>
+                </label>
                 <p id="stats_mode_error" role="status"></p>
-                <div class="stats-overview">
-                    <div class="stat-card stat-card--wins tracker-frame"><span data-i18n="victories">Victoires</span><strong class="victory_count">0</strong></div>
-                    <div class="stat-card stat-card--losses tracker-frame"><span data-i18n="defeats">Défaites</span><strong class="defeat_count">0</strong></div>
-                    <div class="stat-card tracker-frame"><span data-i18n="fights">Combats</span><strong class="combats_count">0</strong></div>
-                    <div class="stat-card stat-card--rate tracker-frame"><span data-i18n="stats_win_rate">Taux de victoire</span><strong><span class="ratio_count">0</span> %</strong></div>
+                <nav class="stats-mode-tabs" aria-label="Mode" data-i18n-aria="mode" hidden>
+                    <button type="button" data-stats-mode="Arena" aria-pressed="true" data-i18n="arena">Arène 1v1</button>
+                    <button type="button" data-stats-mode="Invasion" aria-pressed="false" data-i18n="invasion">Invasion</button>
+                    <button type="button" data-stats-mode="Defense" aria-pressed="false" data-i18n="defense">Monde envahi</button>
+                </nav>
+                <div class="stats-overview" tabindex="0" role="group" aria-label="Statistiques" data-i18n-aria="stats_title">
+                    <div class="stat-card stat-card--wins tracker-frame"><span data-i18n="victories">Victoires</span><strong class="victory_count">—</strong></div>
+                    <div class="stat-card stat-card--losses tracker-frame"><span data-i18n="defeats">Défaites</span><strong class="defeat_count">—</strong></div>
+                    <div class="stat-card arena-draw-overview"><span data-i18n="draw">Égalité</span><strong class="egality_count">—</strong></div>
+                    <div class="stat-card tracker-frame"><span data-i18n="stats_overview_recorded">Combats capturés</span><strong class="combats_count">—</strong></div>
+                    <div class="stat-card stat-card--rate tracker-frame"><span data-i18n="stats_win_rate">Taux de victoire</span><strong><span class="ratio_count">—</span> %</strong></div>
                 </div>
+                <p class="stats-dashboard-status" id="stats_dashboard_status" role="status" hidden></p>
                 <div class="stats-layout">
                     <section class="stats-graph tracker-frame"><h2 data-i18n="stats_evolution">Évolution des résultats</h2>
-                    <p class="stats-chart-note" data-i18n="stats_capture_explanation">Graphique basé sur les captures de résultats enregistrées.</p>
                     <div class="chart-container">
                         <div class="btn-chart">
-                            <button type="button" mode="modal" class="chartResize" aria-label="Agrandir le graphique" data-i18n-aria="stats_chart_expand">⛶</button>
-
                             <button type="button" mode="24h">24h</button>
                             <button type="button" mode="48h">48h</button>
-                            <button type="button" mode="7j" class="active">7j</button>
-                            <button type="button" mode="30j">30j</button>
+                            <button type="button" mode="7j">7j</button>
+                            <button type="button" mode="30j" class="active">30j</button>
                             <button type="button" mode="all" data-i18n="all">Tout</button>
                         </div>
                         <p class="chart-status" role="status" hidden></p>
@@ -189,14 +203,41 @@
                     </section>
                     <section class="stats-details tracker-frame"><h2 data-i18n="stats_details">Détails des combats</h2>
                         <div class="stat-detail-row"><span data-i18n="stats_score">Score</span><strong class="score_count">0</strong></div>
-                        <div class="stat-detail-row arena-draw-row"><span data-i18n="draw">Égalité</span><strong class="egality_count">0</strong></div>
                         <div class="stat-detail-row"><span data-i18n="stats_current_win_streak">Série actuelle de victoires</span><strong class="serie_victory_count">0</strong></div>
                         <div class="stat-detail-row"><span data-i18n="stats_current_loss_streak">Série actuelle de défaites</span><strong class="serie_defeat_count">0</strong></div>
                         <div class="stat-detail-row"><span data-i18n="no_result">Sans résultat</span><strong class="noResult_count">0</strong></div>
-                        <div class="stat-detail-row"><span data-i18n="stats_abandons">Abandons</span><strong class="abandons_count">0</strong></div>
+                        <div class="stat-detail-row"><span data-i18n="stats_abandons">Combats non classés</span><strong class="abandons_count">0</strong></div>
                         <div class="stat-detail-row"><span data-i18n="stats_opponent_left">Adversaires partis</span><strong class="fight_exit_count">0</strong></div>
                         <div class="stat-detail-row"><span data-i18n="stats_connection_errors">Erreurs de connexion</span><strong class="connexionError_count">0</strong></div>
                         <div class="stat-detail-row"><span data-i18n="stats_game_closed">Jeu fermé en combat</span><strong class="gameExit_count">0</strong></div>
+                    </section>
+                </div>
+                <div class="stats-dashboard-grid">
+                    <section class="stats-dashboard-card stats-dashboard-timeline tracker-frame" aria-labelledby="stats_dashboard_timeline_title">
+                        <div class="stats-dashboard-heading"><h2 id="stats_dashboard_timeline_title" data-i18n="stats_dashboard_timeline">Combats par jour</h2><span><span data-i18n="stats_dashboard_sample">Captures de résultats conservées</span> : <span id="stats_dashboard_sample">—</span></span></div>
+                        <p class="stats-chart-note" data-i18n="stats_capture_explanation">Graphique basé sur les captures de résultats enregistrées.</p>
+                        <div class="stats-dashboard-chart"><canvas id="stats_dashboard_timeline_chart" role="img" aria-label="Combats par jour" data-i18n-aria="stats_dashboard_timeline"></canvas></div>
+                        <div id="stats_dashboard_timeline_text" class="stats-dashboard-chart-text"></div>
+                    </section>
+                    <section class="stats-dashboard-card tracker-frame" aria-labelledby="stats_dashboard_outcomes_title">
+                        <h2 id="stats_dashboard_outcomes_title" data-i18n="stats_dashboard_outcomes">Répartition des résultats</h2>
+                        <p class="stats-chart-note" data-i18n="stats_capture_explanation">Graphique basé sur les captures de résultats enregistrées.</p>
+                        <div class="stats-dashboard-chart stats-dashboard-chart--ring"><canvas id="stats_dashboard_outcomes_chart" role="img" aria-label="Répartition des résultats" data-i18n-aria="stats_dashboard_outcomes"></canvas></div>
+                        <div id="stats_dashboard_outcomes_text" class="stats-dashboard-chart-text"></div>
+                    </section>
+                    <section class="stats-dashboard-card tracker-frame" aria-labelledby="stats_dashboard_duration_title">
+                        <h2 id="stats_dashboard_duration_title" data-i18n="stats_dashboard_durations">Durées des combats conservés</h2>
+                        <div class="stat-detail-row"><span data-i18n="stats_dashboard_mean">Durée moyenne</span><strong id="stats_dashboard_duration_mean">—</strong></div>
+                        <div class="stat-detail-row"><span data-i18n="stats_dashboard_median">Durée médiane</span><strong id="stats_dashboard_duration_median">—</strong></div>
+                        <div class="stat-detail-row"><span data-i18n="stats_dashboard_duration_min">Durée minimale</span><strong id="stats_dashboard_duration_min">—</strong></div>
+                        <div class="stat-detail-row"><span data-i18n="stats_dashboard_duration_max">Durée maximale</span><strong id="stats_dashboard_duration_max">—</strong></div>
+                        <div class="stat-detail-row"><span data-i18n="stats_dashboard_duration_count">Durées disponibles</span><strong id="stats_dashboard_duration_count">—</strong></div>
+                    </section>
+                    <section class="stats-dashboard-card tracker-frame" id="stats_dashboard_dominance" aria-labelledby="stats_dashboard_dominance_title" hidden>
+                        <div class="stats-dashboard-heading"><h2 id="stats_dashboard_dominance_title" data-i18n="sidebar_dominance">Relations de dominance</h2><span data-i18n="stats_dashboard_retained_all">Historique conservé · toutes périodes</span></div>
+                        <p class="stats-chart-note" data-i18n="sidebar_dominance_help">Duels d’arène conservés : un seul joueur Steam observé est considéré comme adversaire probable. Un joueur domine l’autre s’il a plus de victoires que de défaites.</p>
+                        <div class="stat-detail-row"><span data-i18n="sidebar_dominated_opponents">Adversaires dominés</span><strong id="stats_dashboard_dominated">—</strong></div>
+                        <div class="stat-detail-row"><span data-i18n="sidebar_dominant_opponents">Adversaires dominants</span><strong id="stats_dashboard_dominant">—</strong></div>
                     </section>
                 </div>
             </div>
@@ -208,23 +249,29 @@
                     <div>
                         <p class="players-eyebrow" data-i18n="history_eyebrow">JOURNAL DU COMPTEUR</p>
                         <h1 id="history_title" data-i18n="history_title">Historique des détections</h1>
-                        <p class="players-intro" data-i18n="history_intro">Retrouve les événements reconnus par le tracker au fil de tes parties.</p>
+                        <p class="players-intro" data-i18n="history_intro">Retrouvez les événements reconnus par le tracker au fil de vos parties.</p>
                     </div>
                 </header>
-                <div class="history-controls">
-                    <label for="history_mode" data-i18n="history_category">Catégorie</label>
-                    <select id="history_mode">
-                        <option value="all" data-i18n="history_all_categories">Toutes les catégories</option>
-                        <option value="System" data-i18n="history_system">Système</option>
-                        <option value="Arena" data-i18n="arena">Arène 1v1</option>
-                        <option value="Invasion" data-i18n="invasion">Invasions</option>
-                        <option value="Defense" data-i18n="defense">Monde envahi</option>
-                        <option value="Unknown" data-i18n="unknown_mode">Mode non déterminé</option>
-                    </select>
+                <div class="history-journal">
+                    <div class="history-toolbar">
+                        <div class="players-list-heading history-list-heading"><h2 id="history_events_title" data-i18n="recent_events">Événements récents</h2><span id="history_count" role="status"></span></div>
+                        <div class="history-controls">
+                            <label for="history_mode" data-i18n="history_category">Catégorie</label>
+                            <select id="history_mode">
+                                <option value="all" data-i18n="history_all_categories">Toutes les catégories</option>
+                                <option value="System" data-i18n="history_system">Système</option>
+                                <option value="Arena" data-i18n="arena">Arène 1v1</option>
+                                <option value="Invasion" data-i18n="invasion">Invasions</option>
+                                <option value="Defense" data-i18n="defense">Monde envahi</option>
+                                <option value="Unknown" data-i18n="unknown_mode">Mode non déterminé</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div id="history_list" class="history-list" role="region" aria-labelledby="history_events_title" tabindex="0"></div>
+                    <div class="history-footer">
+                        <button type="button" class="history-more players-filter" id="history_more" data-i18n="history_more" hidden>Afficher les événements précédents</button>
+                    </div>
                 </div>
-                <div class="players-list-heading"><h2 data-i18n="recent_events">Événements récents</h2><span id="history_count"></span></div>
-                <div id="history_list" class="history-list" aria-live="polite"></div>
-                <button type="button" class="history-more players-filter" id="history_more" data-i18n="history_more" hidden>Afficher les événements précédents</button>
                 <p class="players-notice" data-i18n="history_notice">Les nouveaux événements sont conservés à partir de l’activation de cet historique.</p>
 
             </div>
@@ -236,7 +283,7 @@
                     <div>
                         <p class="players-eyebrow" data-i18n="players_eyebrow">JOURNAL DES RENCONTRES</p>
                         <h1 id="players_title" data-i18n="players_title">Joueurs rencontrés</h1>
-                        <p class="players-intro" data-i18n="players_intro">Retrouve les adversaires, alliés et chasseurs reconnus pendant tes parties.</p>
+                        <p class="players-intro" data-i18n="players_intro">Retrouvez les adversaires, alliés et chasseurs reconnus pendant vos parties.</p>
                     </div>
                 </header>
                 <div class="players-overview" aria-label="Joueurs identifiés" data-i18n-aria="players_recognized">
@@ -256,34 +303,17 @@
                     </div>
                     <label class="players-sort"><span data-i18n="sort_by">Trier par</span><select id="players_sort"><option value="recent" data-i18n="most_recent">Plus récents</option><option value="matches" data-i18n="most_matches">Plus de combats</option><option value="name" data-i18n="player_name">Pseudo</option></select></label>
                 </div>
-                <div class="players-list-heading"><h2 data-i18n="participants">Participants</h2><span id="players_result_count"></span></div>
                 <div id="players_list" class="players-list" aria-live="polite"></div>
                 <p id="players_notice" class="players-notice"></p>
             </div>
         </section>
 
-        <div class="modal_chart hide">
-            <div class="btn-chart">
-                <button type="button" mode="normal" class="chartResize activax" aria-label="Réduire le graphique" data-i18n-aria="stats_chart_collapse">×</button>
-
-                <button type="button" mode="24h">24h</button>
-                <button type="button" mode="48h">48h</button>
-                <button type="button" mode="7j" class="active">7j</button>
-                <button type="button" mode="30j">30j</button>
-                <button type="button" mode="all" data-i18n="all">Tout</button>
-            </div>
-            <p class="chart-status" role="status" hidden></p>
-            <div class="chart-canvas-container">
-                <div class="chart-loader"></div>
-                
-            </div>
-        </div>
         <div class="cadre_multi">
             <div class="infoMulti">
                 <div class="panel_status panel_user">
                     <div class="leaderboard-shell">
                     <header class="leaderboard-header">
-                        <div><p class="leaderboard-eyebrow" data-i18n="leaderboard_eyebrow">ARÈNE 1V1</p><h1 data-i18n="leaderboard_title">Classement</h1><p class="leaderboard-intro" data-i18n="leaderboard_intro">Retrouve les résultats des combattants de l’arène.</p></div>
+                        <div><p class="leaderboard-eyebrow" data-i18n="leaderboard_eyebrow">ARÈNE 1V1</p><h1 data-i18n="leaderboard_title">Classement</h1><p class="leaderboard-intro" data-i18n="leaderboard_intro">Retrouvez les résultats des combattants de l’arène.</p></div>
                         <button type="button" id="leaderboard_refresh" data-i18n="leaderboard_refresh">Actualiser</button>
                     </header>
                     <p id="leaderboard_status" class="leaderboard-status" role="status" aria-live="polite" hidden></p>
@@ -404,23 +434,13 @@
                             <span id="interface_language_status" role="status" aria-live="polite"></span>
                         </div>
                     </div>
-                    <div class="form_single capture-speed-setting">
-                        <label class="form_single_left" for="capture_speed" data-i18n="capture_interval">Intervalle de capture</label>
-                        <div class="form_single_right">
-                            <select id="capture_speed" disabled aria-describedby="capture_speed_status">
-                                <option value="0" data-i18n="capture_maximum">Maximum (sans délai)</option>
-                                <option value="0.5">0,5 s</option>
-                                <option value="1">1 s</option>
-                                <option value="2">2 s</option>
-                                <option value="3">3 s</option>
-                                <option value="5">5 s</option>
-                            </select>
-                            <span id="capture_speed_status" role="status" aria-live="polite"></span>
-                        </div>
-                    </div>
                     <div class="form_single">
                         <label class="form_single_left" for="auto_game_start" data-i18n="auto_game_start">Démarrer le suivi à l’ouverture du jeu</label>
                         <div class="form_single_right"><input type="checkbox" id="auto_game_start" disabled aria-describedby="auto_game_start_help"><p id="auto_game_start_help" data-i18n="auto_game_start_help">Après un arrêt manuel, le suivi redémarre uniquement à la prochaine ouverture du jeu.</p><span id="auto_game_start_status" role="status" aria-live="polite"></span></div>
+                    </div>
+                    <div class="form_single hide" id="steam_game_launch_row" hidden>
+                        <label class="form_single_left" for="steam_game_launch" data-i18n="steam_game_launch">Lancer le tracker avec Elden Ring</label>
+                        <div class="form_single_right"><input type="checkbox" id="steam_game_launch" aria-describedby="steam_game_launch_retry_hint steam_game_launch_status" disabled><span id="steam_game_launch_status" role="status" aria-live="polite"></span><span id="steam_game_launch_retry_hint" class="hide" data-i18n="game_launcher_help" hidden>Un petit lanceur démarre avec Windows. « Quitter » reste valable jusqu’à la prochaine ouverture du jeu.</span><button type="button" id="steam_game_launch_retry" class="hide" data-i18n="online_steam_retry" hidden>Réessayer</button></div>
                     </div>
                     <div class="form_single">
                         <div class="form_single_left autoStrat_tr" data-i18n="auto_tracker_start">Démarrer le suivi à l’ouverture du tracker</div>
@@ -441,6 +461,28 @@
                         <div class="form_single_right"><input type="checkbox" id="notify_monitor_stop" disabled></div>
                     </div>
                     <p id="tracking_notifications_status" role="status" aria-live="polite"></p>
+                    <h3 class="sound-settings-title" data-i18n="sound_notifications_title">Alertes sonores</h3>
+                    <div class="form_single">
+                        <label class="form_single_left" for="sound_defense_invader" data-i18n="sound_defense_invader">Un envahisseur entre dans mon monde</label>
+                        <div class="form_single_right"><input type="checkbox" id="sound_defense_invader" disabled></div>
+                    </div>
+                    <div class="form_single">
+                        <label class="form_single_left" for="sound_arena_assembled" data-i18n="sound_arena_assembled">Tous les combattants du duel sont rassemblés</label>
+                        <div class="form_single_right"><input type="checkbox" id="sound_arena_assembled" disabled></div>
+                    </div>
+                    <div class="form_single">
+                        <label class="form_single_left" for="sound_invasion_started" data-i18n="sound_invasion_started">J’envahis un autre monde</label>
+                        <div class="form_single_right"><input type="checkbox" id="sound_invasion_started" disabled></div>
+                    </div>
+                    <div class="form_single">
+                        <label class="form_single_left" for="sound_effect" data-i18n="sound_effect">Effet sonore</label>
+                        <div class="form_single_right"><select id="sound_effect" disabled>
+                            <option value="bell" data-i18n="sound_bell">Cloche</option>
+                            <option value="chime" data-i18n="sound_chime">Carillon</option>
+                            <option value="horn" data-i18n="sound_horn">Accord</option>
+                        </select></div>
+                    </div>
+                    <p id="sound_notifications_status" role="status" aria-live="polite"></p>
                 
 
                 </div>
@@ -466,7 +508,7 @@
                         <div class="form_single_right"><select id="display_scale"><option value="100">100 %</option><option value="115">115 %</option><option value="130">130 %</option></select></div>
                     </div>
                     <div class="form_single">
-                        <label class="form_single_left" for="display_arabesques" data-i18n="display_arabesques">Visibilité des arabesques</label>
+                        <label class="form_single_left" for="display_arabesques" data-i18n="display_arabesques">Visibilité des ornements</label>
                         <div class="form_single_right"><div class="settings-range"><input type="range" id="display_arabesques" min="0" max="100" value="38"><output id="display_arabesques_value">38 %</output></div></div>
                     </div>
                     <div class="form_single">
@@ -484,14 +526,14 @@
                                 <img id="notification_preview_image" alt="" />
                                 <div id="notification_preview_area" class="notification-preview-area"></div>
                             </div>
-                            <p id="notification_preview_empty" data-i18n="notification_preview_empty">Démarre le suivi et attends une notification reconnue à deux lignes pour afficher un exemple.</p>
+                            <p id="notification_preview_empty" data-i18n="notification_preview_empty">Démarrez le suivi et attendez une notification reconnue à deux lignes pour afficher un exemple.</p>
                         </div>
                         <div class="form_single">
                             <label class="form_single_left" for="notification_manual" data-i18n="notification_automatic">Détection automatique de la zone</label>
                             <div class="form_single_right"><input type="checkbox" id="notification_manual" checked disabled></div>
                         </div>
                         <p id="notification_manual_intro" class="notification-region-intro" data-i18n="notification_region_intro" hidden>Ajuste les limites autour du message détecté, puis teste la reconnaissance.</p>
-                        <p id="notification_auto_intro" class="notification-region-intro" data-i18n="notification_auto_intro">Lorsque cette option est activée, le tracker repère le bandeau à partir des messages du jeu reconnus et ajuste la zone pour les notifications d’une ou deux lignes. Si sa position est incertaine, toute l’image est analysée. Choisis Non pour régler toi-même les limites supérieure et inférieure.</p>
+                        <p id="notification_auto_intro" class="notification-region-intro" data-i18n="notification_auto_intro">Lorsque cette option est activée, le tracker repère le bandeau à partir des messages du jeu reconnus et ajuste la zone pour les notifications d’une ou deux lignes. Si sa position est incertaine, toute l’image est analysée. Choisissez Non pour régler vous-même les limites supérieure et inférieure.</p>
                         <div id="notification_manual_controls" class="notification-region-controls" hidden>
                             <div class="form_single"><label class="form_single_left" for="notification_top" data-i18n="notification_top">Limite supérieure</label><div class="form_single_right"><div class="settings-range"><input type="range" id="notification_top" min="0" max="95" step="1" value="40"><output id="notification_top_value">40 %</output></div></div></div>
                             <div class="form_single"><label class="form_single_left" for="notification_bottom" data-i18n="notification_bottom">Limite inférieure</label><div class="form_single_right"><div class="settings-range"><input type="range" id="notification_bottom" min="5" max="100" step="1" value="100"><output id="notification_bottom_value">100 %</output></div></div></div>
@@ -516,11 +558,11 @@
                 <div class="contente_settings hide setting_user" setting="3">
                     <div class="form_single">
                         <span class="form_single_left" data-i18n="profile_capture_title">Profil du personnage</span>
-                        <div class="form_single_right"><button type="button" id="profile_capture_start" data-i18n="profile_capture_start">Récupérer mon profil</button></div>
+                        <div class="form_single_right"><button type="button" id="profile_capture_start" data-i18n="profile_capture_start">Récupérer mon avatar</button></div>
                     </div>
                     <div class="profile-capture-panel" id="profile_capture_panel" hidden>
-                        <div id="profile_capture_instructions" data-i18n="profile_step_menu">Lance Elden Ring et charge ta partie. Une fois dans le monde du jeu, ouvre le menu principal, puis Configuration. Va dans l’onglet tout à droite, « Quitter la partie », sans quitter la partie. L’application y récupérera automatiquement ton pseudo, ton niveau et ton image. Attends quelques secondes, puis reviens ici pour vérifier les informations récupérées et les enregistrer.</div>
-                        <p id="profile_capture_success" data-i18n="profile_capture_success" hidden>Tous les éléments ont été récupérés avec succès.</p>
+                        <div id="profile_capture_instructions" data-i18n="profile_step_menu">Après sélection du personnage, son pseudo et son niveau viennent d’une copie de la sauvegarde du jeu. Ouvrez « Quitter la partie » dans le jeu sans quitter pour récupérer son avatar, puis vérifiez l’aperçu avant d’enregistrer.</div>
+                        <p id="profile_capture_success" data-i18n="profile_capture_success" hidden>Avatar récupéré. Vérifiez l’aperçu avant d’enregistrer.</p>
                         <p id="profile_capture_status" role="status" aria-live="polite"></p>
                         <div id="profile_capture_preview" hidden>
                             <div class="profile-capture-content">
@@ -530,7 +572,7 @@
                                     <p><span class="vt_niveau_tr">Votre niveau</span> : <strong id="profile_capture_level"></strong></p>
                                 </div>
                             </div>
-                            <p data-i18n="profile_capture_review">Vérifie les informations avant de les enregistrer.</p>
+                            <p data-i18n="profile_capture_review">Vérifiez les informations avant de les enregistrer.</p>
                         </div>
                         <div class="profile-capture-actions">
                             <button type="button" id="profile_capture_cancel" data-i18n="profile_capture_cancel">Annuler</button>
@@ -554,15 +596,15 @@
                         <h2 data-i18n="steam_settings_title">Joueurs connectés · Steam</h2>
                         <div class="form_single"><label class="form_single_left" for="steam_peer_enabled" data-i18n="steam_settings_toggle">Détection des joueurs Steam</label><div class="form_single_right"><select id="steam_peer_enabled"><option value="true" data-i18n="steam_enabled">Activée</option><option value="false" data-i18n="steam_disabled">Désactivée</option></select><span id="steam_settings_status" role="status"></span></div></div>
                         <div class="form_single"><label class="form_single_left" for="steam_log_auto" data-i18n="steam_log_auto">Activer automatiquement le journal Steam</label><div class="form_single_right"><input type="checkbox" id="steam_log_auto" disabled><span id="steam_log_auto_status" role="status" aria-live="polite"></span></div></div>
-                        <div class="form_single steam-ping-setting"><div class="form_single_left" data-i18n="steam_ping_activate">Activer la mesure des pings</div><div class="form_single_right"><button type="button" id="steam_ping_activate" data-i18n="steam_ping_activate">Activer la mesure des pings</button><p id="steam_ping_help" data-i18n="steam_ping_help">La mesure avancée démarre avec le suivi. Accepte la demande administrateur Windows si elle apparaît ; tu peux aussi la lancer ici.</p><span id="steam_ping_status" role="status"></span></div></div>
+                        <div class="form_single steam-ping-setting"><div class="form_single_left" data-i18n="steam_ping_activate">Activer la mesure des pings</div><div class="form_single_right"><button type="button" id="steam_ping_activate" data-i18n="steam_ping_activate">Activer la mesure des pings</button><p id="steam_ping_help" data-i18n="steam_ping_help">La mesure avancée démarre avec le suivi. Acceptez la demande administrateur Windows si elle apparaît ; vous pouvez aussi la lancer ici.</p><span id="steam_ping_status" role="status"></span></div></div>
                         <div class="form_single"><label class="form_single_left" for="steam_show_name" data-i18n="steam_show_name">Afficher les noms Steam</label><div class="form_single_right"><input type="checkbox" id="steam_show_name" checked></div></div>
                         <div class="form_single"><label class="form_single_left" for="steam_show_country" data-i18n="steam_show_country">Afficher le pays</label><div class="form_single_right"><input type="checkbox" id="steam_show_country" checked></div></div>
                         <div class="form_single"><label class="form_single_left" for="steam_show_ping" data-i18n="steam_show_ping">Afficher le ping</label><div class="form_single_right"><input type="checkbox" id="steam_show_ping" checked></div></div>
 
-                        <p data-i18n="steam_settings_help">Lance le jeu puis laisse Steam ouvert. Les noms affichés sont les profils Steam ; les personnages et les rôles peuvent être différents. Le ping peut être indisponible.</p>
+                        <p data-i18n="steam_settings_help">Lancez le jeu puis laissez Steam ouvert. Les noms affichés sont les profils Steam ; les personnages et les rôles peuvent être différents. Le ping peut être indisponible.</p>
                         <details id="steam_manual_setup">
                             <summary data-i18n="steam_manual_setup">Configuration manuelle de Steam</summary>
-                            <p data-i18n="steam_settings_intro">Pour activer la détection, ouvre la console Steam et saisis cette commande :</p>
+                            <p data-i18n="steam_settings_intro">Pour activer la détection, ouvrez la console Steam et saisissez cette commande :</p>
                             <code id="steam_command">log_ipc "BeginAuthSession,EndAuthSession,LeaveLobby,SendClanChatMessage"</code>
                             <div class="steam-settings-actions"><a href="steam://open/console" data-i18n="steam_open_console">Ouvrir la console Steam</a><button id="steam_copy_command" type="button" data-i18n="steam_copy">Copier la commande</button></div>
                         </details>
@@ -762,7 +804,7 @@
                         </div>
                 </div>
                 <p class="btr_2" data-i18n="help_game_language" data-i18n-fr="Choisit la langue utilisée pour reconnaître les messages du jeu sans modifier ses réglages.">Choisit la langue utilisée pour reconnaître les messages du jeu sans modifier ses réglages.</p>
-                <p class="sidebar-guidance-action" data-i18n="sidebar_guidance_hint">Clique dans le cadre pour accéder à cette option.</p>
+                <p class="sidebar-guidance-action" data-i18n="sidebar_guidance_hint">Cliquez dans le cadre pour accéder à cette option.</p>
          
             </div>
 
@@ -770,13 +812,13 @@
 
             <div class="carde_info" info="profile">
                 <div class="header_carde_info">
-                        <h5 data-i18n="profile_capture_start">Récupérer mon profil</h5>
+                        <h5 data-i18n="profile_capture_start">Récupérer mon avatar</h5>
                         <div class="carde_banner_info">
                             <img src="{{ url_for('static', filename='icon-edit-profile-bronze.png') }}" alt=""/>
                         </div>
                 </div>
-                <p data-i18n="sidebar_profile_guidance">Lance Elden Ring et charge ta partie, puis ouvre l’onglet « Quitter la partie » sans quitter. L’application récupérera ton pseudo, ton niveau et ton image.</p>
-                <p class="sidebar-guidance-action" data-i18n="sidebar_guidance_hint">Clique dans le cadre pour accéder à cette option.</p>
+                <p data-i18n="sidebar_profile_guidance">Après sélection du personnage, son pseudo et son niveau viennent d’une copie de la sauvegarde du jeu. Ouvrez « Quitter la partie » dans le jeu sans quitter pour récupérer son avatar, puis vérifiez l’aperçu avant d’enregistrer.</p>
+                <p class="sidebar-guidance-action" data-i18n="sidebar_guidance_hint">Cliquez dans le cadre pour accéder à cette option.</p>
             </div>
             </div>
 
@@ -814,7 +856,7 @@
                     <div><span data-i18n="stats_current_loss_streak">Série actuelle de défaites</span><strong data-player-stat="loss-streak">0</strong></div>
                     <div><span data-i18n="no_result">Sans résultat</span><strong data-player-stat="no-result">0</strong></div>
                     <div><span data-i18n="stats_opponent_left">Adversaires partis</span><strong data-player-stat="opponent-left">0</strong></div>
-                    <div><span data-i18n="stats_abandons">Abandons</span><strong data-player-stat="abandons">0</strong></div>
+                    <div><span data-i18n="stats_abandons">Combats non classés</span><strong data-player-stat="abandons">0</strong></div>
                     <div><span data-i18n="stats_connection_errors">Erreurs de connexion</span><strong data-player-stat="connection-errors">0</strong></div>
                     <div><span data-i18n="stats_game_closed">Jeu fermé en combat</span><strong data-player-stat="game-closed">0</strong></div>
                 </div>
@@ -828,6 +870,7 @@
     <script src="{{ url_for('static', filename='ui-i18n.js') }}"></script>
     <script src="{{ url_for('static', filename='stats-calculations.js') }}"></script>
     <script src="{{ url_for('static', filename='app.js') }}"></script>
+    <script src="{{ url_for('static', filename='character-selection.js') }}" data-character-selection></script>
     <script src="{{ url_for('static', filename='profile-capture.js') }}"></script>
     <script src="{{ url_for('static', filename='display-preferences.js') }}"></script>
     <script src="{{ url_for('static', filename='interface-mode.js') }}"></script>
@@ -835,11 +878,13 @@
     <script src="{{ url_for('static', filename='retention.js') }}"></script>
     <script src="{{ url_for('static', filename='tracking-notifications.js') }}"></script>
     <script src="{{ url_for('static', filename='settings-yes-no.js') }}"></script>
+    <script src="{{ url_for('static', filename='steam-game-launch.js') }}"></script>
+    <script src="{{ url_for('static', filename='sound-notifications.js') }}"></script>
     <script src="{{ url_for('static', filename='steam-log-auto.js') }}"></script>
     <script src="{{ url_for('static', filename='game-language.js') }}"></script>
     <script src="{{ url_for('static', filename='overlay-settings.js') }}"></script>
-    <script src="{{ url_for('static', filename='capture-speed.js') }}"></script>
     <script src="{{ url_for('static', filename='notification-region.js') }}"></script>
+    <script src="{{ url_for('static', filename='capture-backend.js') }}"></script>
     <script src="{{ url_for('static', filename='country.js') }}"></script>
     <script src="{{ url_for('static', filename='steam-peers.js') }}"></script>
     <script src="{{ url_for('static', filename='players.js') }}"></script>

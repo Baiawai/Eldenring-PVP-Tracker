@@ -1,0 +1,75 @@
+RECETTE 1.0.11.0 -> 1.0.12.0 — 30 novembre 2026
+
+Portée
+La version de distribution retenue est 1.0.12.0. Les contrôles ci-dessous
+portent sur des copies isolées et des fixtures. Aucun package Store n’a été
+installé ou publié, et aucun déploiement du site public n’a été réalisé.
+Ce bilan public ne contient ni données de joueurs ni chemins du contrat privé.
+
+Référence et isolation
+- Schémas lus dans l’exécutable 1.0.11.0 signé par le Store installé sur le PC.
+- Projection de copies autorisées des données dans dix tables historiques.
+- APPDATA, LOCALAPPDATA, images, bases, ports et stockage Laravel séparés.
+- Réseau bloqué pendant les migrations ; scénario HTTP contre un serveur
+  loopback jetable avec appels sortants du site refusés.
+- Isolation par dossiers et processus, pas une machine virtuelle.
+
+Migration vérifiée lors de l’audit
+- Correspondance unique de nom et niveau : sélection du bon personnage,
+  conservation de l’avatar, des statistiques, captures, rencontres et archives.
+- Ambiguïté, renommage, niveau différent et sauvegarde indisponible : aucune
+  attribution arbitraire, données anciennes conservées pour un choix explicite.
+- Égalité des nombres de lignes et empreintes des colonnes historiques.
+- Erreur au milieu de la migration : rollback, puis reprise correcte.
+- Verrou SQLite : refus temporaire, puis reprise après libération.
+- Démarrage de l’ancien exécutable isolé, migration, puis trois démarrages du
+  candidat : conservation des données ; navigation entre deux personnages.
+
+Synchronisation HTTP locale
+- Reprise du profil historique et séparation de deux personnages homonymes.
+- Réponse d’adoption perdue après écriture : réessai sans double import.
+- Nouveau résultat, réponse perdue, réessais : un seul événement comptabilisé.
+- Retrait du consentement, absence d’authentification et limitation de débit.
+- Steam vérifié par fixture dans la base jetable, sans véritable connexion.
+
+Capture et OCR, audit du candidat précédent
+- WGC compilé : fenêtre synthétique masquée, images fraîches, redimensionnement,
+  arrêt forcé du helper et récupération ; bordure masquée autorisée sur ce PC.
+- OCR compilé : parité sur 45 images dans les 15 langues du jeu, images vides
+  intercalées et retour au lecteur classique après arrêt forcé.
+- Endurance OCR de 40 minutes : 9 512 images, aucune divergence observée et
+  trois récupérations provoquées. Ces mesures ne garantissent pas la cadence
+  en jeu et ne certifient pas un comportement de l’anti-cheat.
+
+Publication des sources et version
+Le contrat des routes est maintenant versionné dans le dépôt privé du site,
+installé localement sous un nom ignoré par Git. Les sources publiques utilisent
+des opérations métier et les tests de transport un contrat fictif.
+Le build officiel refuse un contrat privé absent ou invalide. Les versions
+application, métadonnées Windows et défaut du build sont alignées sur 1.0.12.0.
+Un contrôle de l’index et un workflow GitHub détectent la republication de
+chemins serveur versionnés et de fichiers privés connus. Les anciens commits
+et releases restent immuables et peuvent conserver les anciens chemins.
+
+Validations à jour et preuves
+Les résultats finaux du push sont consignés dans release/validation-1.0.12.0.txt.
+Les journaux détaillés, captures, données et artefacts restent hors dépôt.
+Les anciens exécutables de l’audit précèdent la séparation du contrat réseau :
+ils ne doivent pas être distribués comme s’ils correspondaient au commit final.
+Toute modification du code embarqué exige de reconstruire et revérifier le
+package ; le numéro de version seul n’identifie pas un artefact.
+
+À terminer avant distribution
+- Déployer le site compatible et vérifier ses fonctionnalités en production.
+- Construire le MSIX depuis le commit exact destiné à la distribution.
+- Faire une vraie mise à jour 1.0.11.0 -> 1.0.12.0 via un package flight Store,
+  avec données de test sauvegardées : identité, fichiers, sélection, statistiques,
+  consentements, archives, avatars, relance et chemins virtualisés Windows.
+- Tester aussi le compagnon seul actif, une nouvelle session Windows,
+  les confirmations Store, Steam/OpenID réel et les notifications en jeu.
+- Tester HDR, écrans multiples, plein écran/sans bordure et overlay Steam.
+
+Reproduction
+Consulter store/README.md, store/rehearse_store_upgrade.py et
+store/rehearse_local_api.py. La recette HTTP nécessite les adaptateurs du dépôt
+privé du site. Ne pas publier ses copies de sauvegarde ou journaux détaillés.

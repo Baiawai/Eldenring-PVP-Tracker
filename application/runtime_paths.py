@@ -137,7 +137,7 @@ def accessible_data_directories():
     try:
         entries = sorted(logical.iterdir(), key=lambda path: path.name.casefold())
     except OSError:
-        return locations or [logical]
+        return locations or [private if not logical.exists() else logical]
     for current in entries:
         candidate = private / current.name
         try:

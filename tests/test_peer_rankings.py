@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 from application import peer_rankings
+from application.leaderboard_namespaces import LeaderboardNamespace
 
 
 class _DeferredThread:
@@ -161,7 +162,7 @@ class PeerRankingsTests(unittest.TestCase):
                 pass
         fake = types.SimpleNamespace(_settings=lambda: (True, 'id', 'token', False, 'https://site.invalid'),
                                      _base_url=lambda: 'https://site.invalid', _event_permission=lambda: True,
-                                     _db=DB, FROZEN=False)
+                                     _table=lambda name: '"' + name + '"', _db=DB, FROZEN=False)
         with patch.dict(sys.modules, {'application.online_leaderboard': fake}), \
              patch('application.online_leaderboard', fake, create=True):
             self.assertTrue(peer_rankings.locally_permitted())
@@ -171,6 +172,21 @@ class PeerRankingsTests(unittest.TestCase):
             fake._base_url = lambda: 'https://other.invalid'
             self.assertFalse(peer_rankings.locally_permitted())
             fake._settings = lambda: (False, 'id', 'token', False, 'https://site.invalid')
+            self.assertFalse(peer_rankings.locally_permitted())
+
+    def test_local_peer_lookup_rejects_missing_origin_consent(self):
+        local = LeaderboardNamespace.development('http://127.0.0.1:8000')
+        class DB:
+            def execute(self, statement):
+                return types.SimpleNamespace(fetchone=lambda: (None, None))
+            def close(self):
+                pass
+        fake = types.SimpleNamespace(_settings=lambda: (True, 'id', 'token', False, local.origin),
+                                     _base_url=lambda: local.origin, _event_permission=lambda: True,
+                                     _table=lambda name: '"scoped"', _db=DB, FROZEN=False)
+        with patch.dict(sys.modules, {'application.online_leaderboard': fake}), \
+             patch('application.online_leaderboard', fake, create=True), \
+             patch.object(peer_rankings, 'active_namespace', return_value=local):
             self.assertFalse(peer_rankings.locally_permitted())
 
     def test_server_delay_and_malformed_data_are_not_retried_continuously(self):

@@ -1,0 +1,53 @@
+/* Minimal Grace drawer: retain the existing sidebar background and avatar sizing. */
+.profile-sidebar { display:flex; flex-direction:column; }
+.profile-sidebar .cadreInfo { flex:1 1 auto; height:auto; min-height:0; }
+/* Keep the level source for the character details, but not in the header.
+   Also hide an old rank node if a cached script inserted one. */
+.profile-sidebar .sidebar-profile-level,
+.profile-sidebar .sidebar-rank { display:none; }
+.profile-sidebar .sidebar-scoreboard { border:0; padding:0; }
+/* Action cards take priority while retaining the existing details' own state. */
+.profile-sidebar.sidebar-has-notice :is(.sidebar-scoreboard, .sidebar-drawer-rate, .sidebar-drawer-accordions) { display:none !important; }
+.profile-sidebar .sidebar-scoreboard .sidebar-drawer-mode { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:2px 12px; margin:0 0 6px; padding:8px 10px; border:1px solid #625337; background:transparent; color:#bfb09a; font-size:18px; line-height:1.4; }
+.profile-sidebar .sidebar-drawer-mode > span { flex:1 1 auto; min-width:0; }
+.profile-sidebar .sidebar-drawer-mode > strong { min-width:0; max-width:100%; margin-left:auto; color:#dfc995; font-size:18px; font-weight:normal; text-align:right; overflow-wrap:anywhere; }
+.profile-sidebar .sidebar-scoreboard ul { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px; }
+.profile-sidebar .sidebar-scoreboard li { box-sizing:border-box; gap:1px; padding:5px 4px; border:1px solid #625337; background:transparent; filter:none; }
+.profile-sidebar .sidebar-scoreboard ul li:first-child { filter:none; }
+.profile-sidebar .sidebar-scoreboard li span:first-child { order:2; color:#a3977b; font-size:18px; }
+.profile-sidebar .sidebar-scoreboard li span:last-child { order:1; color:#fff3c1; font-size:22px; }
+.profile-sidebar .sidebar-scoreboard li:first-child span:last-child { color:#a5c67f; }
+.profile-sidebar .sidebar-scoreboard li:nth-child(2) span:last-child { color:#ca7965; }
+.sidebar-drawer-rate { margin:22px 0 4px; text-align:left; }
+.sidebar-drawer-rate[hidden] { display:none; }
+.sidebar-drawer-rate-heading { display:flex; justify-content:space-between; gap:12px; color:#bfb09a; font-size:18px; }
+.sidebar-drawer-rate-heading strong { color:#fff3c1; font-weight:normal; white-space:nowrap; }
+.sidebar-drawer-rate-track { height:5px; margin:12px 4px 0; background:#704437; outline:1px solid #51452b; outline-offset:3px; }
+.sidebar-drawer-rate-track span { display:block; height:100%; background:linear-gradient(90deg,#536b39,#a5c67f); filter:drop-shadow(0 0 3px #a5c67f66); }
+.sidebar-drawer-accordions { margin:0 6%; padding-bottom:10px; text-align:left; }
+.sidebar-drawer-accordion { margin:12px 0; border:1px solid #625337; background:transparent; }
+.sidebar-drawer-accordions > .sidebar-drawer-accordion:first-child { margin-top:4px; }
+.sidebar-drawer-accordion[hidden] { display:none; }
+.sidebar-drawer-accordion > summary { position:relative; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px; color:#dfc995; font-size:18px; line-height:1.35; cursor:pointer; list-style:none; overflow-wrap:anywhere; }
+.sidebar-drawer-accordion > summary::-webkit-details-marker { display:none; }
+.sidebar-drawer-accordion > summary::after { content:''; flex:none; width:7px; height:7px; border-right:1px solid #e9cb82; border-bottom:1px solid #e9cb82; transform:rotate(45deg); transition:transform .2s ease; }
+.sidebar-drawer-accordion[open] > summary { color:#fff3c1; background:transparent; }
+.sidebar-drawer-accordion[open] > summary::after { transform:rotate(225deg); }
+.sidebar-drawer-accordion[open] > summary::before { content:''; position:absolute; bottom:0; left:0; right:0; height:1px; background:linear-gradient(90deg,transparent,#9f7631 15%,#e5bb61 35%,#fff3c1 50%,#e5bb61 65%,#9f7631 85%,transparent); filter:drop-shadow(0 0 3px #d1a44f); }
+.sidebar-drawer-accordion > summary:focus-visible { outline:2px solid #e9cb82; outline-offset:2px; }
+.sidebar-drawer-accordion-content { padding:13px 14px; color:#bfb09a; font-size:18px; line-height:1.5; }
+.sidebar-drawer-info-row { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:2px 12px; padding:8px 0; border-bottom:1px solid #393526; }
+.sidebar-drawer-info-row:last-child { border:0; }
+.sidebar-drawer-info-row > :first-child { flex:1 1 8ch; min-width:0; }
+.sidebar-drawer-info-row strong { min-width:0; max-width:100%; margin-left:auto; color:#dfc995; font-weight:normal; text-align:right; overflow-wrap:anywhere; }
+.sidebar-drawer-weapon { display:block; }
+.sidebar-drawer-weapon strong { display:block; margin:4px 0 0; text-align:center; }
+.profile-sidebar .sidebar-last { margin:0; padding:0; border:0; }
+.profile-sidebar .sidebar-last h2 { display:inline; margin:0; color:inherit; font:inherit; }
+.profile-sidebar .sidebar-last p { width:auto; margin:0; text-align:left; }
+.profile-sidebar .sidebar-summary { margin:0; }
+.profile-sidebar .sidebar-summary-row { padding:8px 0; border-color:#393526; }
+.profile-sidebar .sidebar-summary .sidebar-summary-row:first-child { border-top:0; }
+/* Cached older scripts may still insert the removed footer. */
+.profile-sidebar .sidebar-drawer-footer { display:none; }
+body.reduce-motion .sidebar-drawer-accordion > summary::after { transition:none; }

@@ -98,6 +98,12 @@ with sync_playwright() as p:
     page.evaluate("document.documentElement.lang='fr'; window.uiSetStatus = () => {}; window.appendIpCountry = () => {}")
     page.add_script_tag(path=str(ROOT/'static/players.js'))
     page.add_script_tag(path=str(ROOT/'static/history.js'))
+
+    def select_player_filter(value):
+        page.locator('.players-filter-toggle').click()
+        page.locator(f'.players-filter[data-filter="{value}"]').click()
+        page.locator('.players-filter-dialog-close').click()
+
     page.locator('#menu_button_players').evaluate('(el) => el.click()')
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length === 30")
     assert page.locator('#players_count').inner_text()=='75', (page.locator('#players_count').inner_text(), player_calls)
@@ -135,7 +141,7 @@ with sync_playwright() as p:
     page.evaluate('''() => {
         const original = window.fetch.bind(window); let hold = true;
         window.fetch = (url, options) => {
-            if (url === '/players/preferences' && hold) {
+            if (url.startsWith('/players/preferences?') && hold) {
                 hold = false;
                 return new Promise(resolve => { window.releaseFirstCategorySave = () => resolve(original(url, options)); });
             }
@@ -180,23 +186,25 @@ with sync_playwright() as p:
     assert page.evaluate("window.originalFavouriteCard === document.querySelector('#players_list .player-card')")
     page.locator('#players_list .player-favourite').first.click()
     page.wait_for_function("document.querySelector('#players_list .player-favourite')?.getAttribute('aria-pressed') === 'true'")
+    page.locator('.players-filter-toggle').click()
     page.locator('.players-category-filter select').select_option('custom1')
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length === 1")
     assert page.locator('#players_list .player-name').inner_text()==player_name
     assert page.locator('.player-category-tag[data-category-id=custom1] .player-category-count').inner_text() == '1'
     page.locator('.players-category-filter select').select_option('')
+    page.locator('.players-filter-dialog-close').click()
     page.locator('.player-category-tag[data-category-id=custom1]').click()
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length === 1 && document.querySelector('.player-category-tag[data-category-id=custom1]').getAttribute('aria-pressed') === 'true'")
     page.locator('.player-category-tag[data-category-id=custom1]').click()
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length === 30")
-    page.locator('.players-filter[data-filter=favourite]').click()
+    select_player_filter('favourite')
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length === 1")
     assert page.locator('#players_list .player-name').inner_text()==player_name
     before_favourite_requests=len(player_calls)
     page.locator('#players_list .player-favourite').click()
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length === 0")
     assert len(player_calls) > before_favourite_requests
-    page.locator('.players-filter[data-filter=all]').click()
+    select_player_filter('all')
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length === 30")
     page.locator('#players_list .player-favourite').first.click()
     page.wait_for_function("document.querySelector('#players_list .player-favourite')?.getAttribute('aria-pressed') === 'true'")
@@ -210,11 +218,11 @@ with sync_playwright() as p:
     page.locator('.player-category-remove[data-category-id=custom1]').click()
     page.wait_for_function("!document.querySelector('.player-category-tag[data-category-id=custom1]') && document.querySelectorAll('#players_list .player-card').length === 30")
     assert page.locator('.players-category-filter select').input_value() == ''
-    page.locator('.players-filter[data-filter=favourite]').click()
+    select_player_filter('favourite')
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length === 1")
     assert page.locator('#players_list .player-name').inner_text() == player_name
     assert page.locator('#players_list .player-custom-category').all_text_contents() == ['Ami']
-    page.locator('.players-filter[data-filter=all]').click()
+    select_player_filter('all')
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length === 30")
     page.locator('.players-list-scroll').evaluate('(e) => e.scrollTop = e.scrollHeight')
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length === 60")
@@ -320,7 +328,7 @@ with sync_playwright() as p:
     # misleading successful creation until the tracker is restarted.
     old_category_api.append(True)
     page.locator('#menu_button_players').evaluate('(e) => e.click()')
-    with page.expect_response('**/players/categories'):
+    with page.expect_response('**/players/categories*'):
         page.locator('#menu_button_players').evaluate('(e) => e.click()')
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length > 0")
     page.locator('#players_list .player-card').first.locator('summary').first.evaluate('(e) => { e.parentElement.open = true; }')

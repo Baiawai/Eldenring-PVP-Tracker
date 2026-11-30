@@ -2077,10 +2077,9 @@ font-family: optimus princeps;
 #game_language_status, #interface_language_status { display:block; margin-top:7px; color:#e8c37d; font:18px/1.4 Arial,sans-serif; }
 #game_language_status.error, #interface_language_status.error { color:#ff9292; }
 
-.capture-speed-setting select { width:min(300px, 95%); max-width:100%; }
-#capture_speed_status { display:block; margin-top:7px; color:#d0c2a3; font:18px/1.4 Arial,sans-serif; }
-#capture_speed_status.error { color:#ff9292; }
-.game-language-setting, .capture-speed-setting {
+/* Hide the retired control in templates cached by an already-running tracker. */
+.capture-speed-setting { display:none !important; }
+.game-language-setting {
     display: flex;
     align-items: center;
 }

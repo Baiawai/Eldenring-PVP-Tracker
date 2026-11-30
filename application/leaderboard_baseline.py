@@ -6,6 +6,7 @@ import uuid
 from contextlib import closing
 
 from application import init, mode_stats
+from application.leaderboard_namespaces import LeaderboardNamespace
 from application.secur import encrypt_value, decrypt_value
 
 COUNTERS = ('victory', 'defeat', 'egality', 'combats', 'noResult', 'fight_exit',
@@ -13,10 +14,17 @@ COUNTERS = ('victory', 'defeat', 'egality', 'combats', 'noResult', 'fight_exit',
 MODES = ('Arena', 'Invasion', 'Defense')
 
 
-def _schema(db):
-    db.execute('CREATE TABLE IF NOT EXISTS leaderboard_baseline_state (id INTEGER PRIMARY KEY CHECK(id=1), server TEXT NOT NULL, installation TEXT NOT NULL, import_id TEXT NOT NULL, payload BLOB NOT NULL, complete INTEGER NOT NULL DEFAULT 0)')
-    db.execute('CREATE TABLE IF NOT EXISTS leaderboard_baseline_events (event_id TEXT PRIMARY KEY)')
-    db.execute('CREATE TABLE IF NOT EXISTS leaderboard_event_outbox (event_id TEXT PRIMARY KEY, match_id TEXT NOT NULL, mode TEXT NOT NULL, kind TEXT NOT NULL, occurred_at TEXT NOT NULL)')
+def _namespace(namespace, server):
+    ns = namespace if namespace is not None else LeaderboardNamespace.production()
+    if not isinstance(ns, LeaderboardNamespace) or (ns.origin is not None and ns.origin != server):
+        raise ValueError('baseline_conflict')
+    return ns
+
+
+def _schema(db, namespace):
+    db.execute(f'CREATE TABLE IF NOT EXISTS {namespace.quoted("leaderboard_baseline_state")} (id INTEGER PRIMARY KEY CHECK(id=1), server TEXT NOT NULL, installation TEXT NOT NULL, import_id TEXT NOT NULL, payload BLOB NOT NULL, complete INTEGER NOT NULL DEFAULT 0)')
+    db.execute(f'CREATE TABLE IF NOT EXISTS {namespace.quoted("leaderboard_baseline_events")} (event_id TEXT PRIMARY KEY)')
+    db.execute(f'CREATE TABLE IF NOT EXISTS {namespace.quoted("leaderboard_event_outbox")} (event_id TEXT PRIMARY KEY, match_id TEXT NOT NULL, mode TEXT NOT NULL, kind TEXT NOT NULL, occurred_at TEXT NOT NULL)')
 
 
 def _values(values):
@@ -50,12 +58,13 @@ def _snapshot(db):
     return modes
 
 
-def capture(path, server, installation, fight_active=False):
+def capture(path, server, installation, fight_active=False, *, namespace=None):
     """Freeze totals and the exact queued event IDs in one SQLite transaction."""
+    ns = _namespace(namespace, server)
     with closing(sqlite3.connect(path, timeout=10)) as db:
         db.execute('BEGIN IMMEDIATE')
-        _schema(db)
-        row = db.execute('SELECT server,installation,import_id,payload,complete FROM leaderboard_baseline_state WHERE id=1').fetchone()
+        _schema(db, ns)
+        row = db.execute(f'SELECT server,installation,import_id,payload,complete FROM {ns.quoted("leaderboard_baseline_state")} WHERE id=1').fetchone()
         if row and (row[0], row[1]) == (server, installation):
             if row[4]:
                 db.commit()
@@ -70,18 +79,19 @@ def capture(path, server, installation, fight_active=False):
         ident = str(uuid.uuid4())
         payload = {'import_id':ident, 'modes':_snapshot(db)}
         encrypted = encrypt_value(json.dumps(payload, separators=(',', ':'), ensure_ascii=False))
-        db.execute('DELETE FROM leaderboard_baseline_events')
-        db.execute('INSERT INTO leaderboard_baseline_events(event_id) SELECT event_id FROM leaderboard_event_outbox')
-        db.execute('INSERT OR REPLACE INTO leaderboard_baseline_state(id,server,installation,import_id,payload,complete) VALUES(1,?,?,?,?,0)', (server, installation, ident, encrypted))
+        db.execute(f'DELETE FROM {ns.quoted("leaderboard_baseline_events")}')
+        db.execute(f'INSERT INTO {ns.quoted("leaderboard_baseline_events")}(event_id) SELECT event_id FROM {ns.quoted("leaderboard_event_outbox")}')
+        db.execute(f'INSERT OR REPLACE INTO {ns.quoted("leaderboard_baseline_state")}(id,server,installation,import_id,payload,complete) VALUES(1,?,?,?,?,0)', (server, installation, ident, encrypted))
         db.commit()
         return payload
 
 
-def complete(path, server, installation, import_id):
+def complete(path, server, installation, import_id, *, namespace=None):
+    ns = _namespace(namespace, server)
     with closing(sqlite3.connect(path, timeout=10)) as db, db:
-        remaining = db.execute('SELECT 1 FROM leaderboard_baseline_events LIMIT 1').fetchone()
+        remaining = db.execute(f'SELECT 1 FROM {ns.quoted("leaderboard_baseline_events")} LIMIT 1').fetchone()
         if remaining:
             raise ValueError('baseline_conflict')
-        changed = db.execute('UPDATE leaderboard_baseline_state SET complete=1 WHERE id=1 AND server=? AND installation=? AND import_id=?', (server, installation, import_id)).rowcount
+        changed = db.execute(f'UPDATE {ns.quoted("leaderboard_baseline_state")} SET complete=1 WHERE id=1 AND server=? AND installation=? AND import_id=?', (server, installation, import_id)).rowcount
         if changed != 1:
             raise ValueError('baseline_conflict')

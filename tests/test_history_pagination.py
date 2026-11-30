@@ -1,5 +1,6 @@
 """History pages stay bounded, ordered and stable while events arrive."""
 import importlib.util
+import json
 import sqlite3
 import sys
 import tempfile
@@ -22,6 +23,7 @@ class HistoryPaginationTests(unittest.TestCase):
         fake_main.app = app
         fake_init = types.ModuleType('application.init')
         fake_init.database_capture = self.path
+        fake_init.database_user = str(Path(self.directory.name) / 'user.sqlite')
         fake_secur = types.ModuleType('application.secur')
         fake_secur.encrypt_value = lambda value: str(value).encode()
         fake_secur.decrypt_value = lambda value: value if isinstance(value, bytes) else value.encode()
@@ -33,9 +35,12 @@ class HistoryPaginationTests(unittest.TestCase):
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
         module._connect = lambda: sqlite3.connect(self.path)
+        scope = patch('application.character_data_scope.view_character', return_value=None)
+        scope.start()
+        self.addCleanup(scope.stop)
         with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute('CREATE TABLE detection_history(id INTEGER PRIMARY KEY, recorded_at TEXT, mode TEXT, message BLOB, kind TEXT, metadata BLOB)')
-            db.executemany('INSERT INTO detection_history VALUES (?, ?, ?, ?, ?, NULL)', [
+            db.execute('CREATE TABLE detection_history(id INTEGER PRIMARY KEY, recorded_at TEXT, mode TEXT, message BLOB, kind TEXT, metadata BLOB, character_id TEXT)')
+            db.executemany('INSERT INTO detection_history VALUES (?, ?, ?, ?, ?, NULL, NULL)', [
                 (i, '2026-01-01 12:00:00', 'Arena' if i % 2 else 'Defense', str(i).encode(),
                  'steam_suppressed' if i == 74 else 'detection') for i in range(1, 77)])
         self.client = app.test_client()
@@ -46,7 +51,7 @@ class HistoryPaginationTests(unittest.TestCase):
         self.assertTrue(first['has_more'])
         self.assertEqual(first['events'][0]['id'], 76)
         with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("INSERT INTO detection_history VALUES(77, '2026-01-01 12:01:00', 'Arena', ?, 'detection', NULL)", (b'77',))
+            db.execute("INSERT INTO detection_history VALUES(77, '2026-01-01 12:01:00', 'Arena', ?, 'detection', NULL, NULL)", (b'77',))
         second = self.client.get('/detection-history', query_string={'before': first['events'][-1]['id']}).get_json()
         third = self.client.get('/detection-history', query_string={'before': second['events'][-1]['id']}).get_json()
         self.assertEqual([len(second['events']), len(third['events'])], [30, 15])
@@ -65,6 +70,113 @@ class HistoryPaginationTests(unittest.TestCase):
         self.assertFalse(second['has_more'])
         for query in ('before=-1', 'before=invalid', 'mode=invalid'):
             self.assertEqual(self.client.get('/detection-history?' + query).status_code, 400)
+
+
+    def test_sparse_search_scans_all_batches_before_deciding_has_more(self):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('DELETE FROM detection_history')
+            db.executemany('INSERT INTO detection_history VALUES (?, ?, ?, ?, ?, ?, ?)', [
+                (i, '2026-01-01 12:00:00', 'Arena',
+                 ('Rencontre recherchée' if i % 7 == 0 else 'Autre').encode('utf-8'),
+                 'detection', None, None) for i in range(1, 351)])
+        first = self.client.get('/detection-history', query_string={'q': 'RECHERCHÉE'}).get_json()
+        second = self.client.get('/detection-history', query_string={
+            'q': 'RECHERCHÉE', 'before': first['events'][-1]['id']}).get_json()
+        self.assertTrue(first['has_more'])
+        self.assertFalse(second['has_more'])
+        self.assertEqual([e['id'] for e in first['events'] + second['events']],
+                         [i for i in range(350, 0, -1) if i % 7 == 0])
+
+    def test_search_only_uses_allowed_fields_and_respects_character(self):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('DELETE FROM detection_history')
+            rows = [
+                (1, 'owner-a', 'detection', 'Combat', {'opponent': 'Éowyn', 'secret': 'unique-secret'}),
+                (2, 'owner-a', 'steam_encounter', 'Steam', {'name': 'Joueur CACHÉ', 'id': '7654321'}),
+                (3, 'owner-b', 'detection', 'Combat privé', {'opponent': 'Éowyn'}),
+            ]
+            db.executemany('INSERT INTO detection_history VALUES (?, ?, ?, ?, ?, ?, ?)', [
+                (ident, '2026-01-01 12:00:00', 'Arena', text.encode(), kind,
+                 json.dumps(metadata, ensure_ascii=False).encode(), owner)
+                for ident, owner, kind, text, metadata in rows])
+        with patch('application.character_data_scope.view_character', return_value='owner-a'):
+            for query, expected in [('éOWYN', [1]), ('caché', [2]),
+                                    ('unique-secret', []), ('7654321', []), ('privé', [])]:
+                result = self.client.get('/detection-history', query_string={'q': query}).get_json()
+                self.assertEqual([e['id'] for e in result['events']], expected)
+
+    def test_type_date_and_archive_filters_cover_legacy_events_and_owner(self):
+        from application import history_archive_schema
+        with closing(sqlite3.connect(self.path)) as db, db:
+            history_archive_schema.ensure(db)
+            db.executemany('''INSERT INTO history_archive_events
+                (archive_id, original_id, recorded_at, mode, message, kind, metadata, character_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)''', [
+                    (1, 101, '2026-01-02 00:00:00', 'Arena', b'first', 'detection', None, 'owner-a'),
+                    (1, 102, '2026-01-02 23:59:59', 'System', b'stop', 'monitor_stop', None, 'owner-a'),
+                    (1, 103, '2026-01-03 00:00:00', 'Arena', b"Let's gooo !", 'detection', None, 'owner-a'),
+                    (1, 104, '2026-01-02 12:00:00', 'Arena', b'steam', 'steam_encounter', None, 'owner-a'),
+                    (1, 105, '2026-01-02 12:00:00', 'Arena', b'private', 'detection', None, 'owner-b'),
+                    (2, 106, '2026-01-02 12:00:00', 'Arena', b'other archive', 'detection', None, 'owner-a'),
+                ])
+        with patch('application.character_data_scope.view_character', return_value='owner-a'):
+            def ids(**params):
+                return [e['id'] for e in self.client.get('/detection-history', query_string={
+                    'archive_id': 1, **params}).get_json()['events']]
+            self.assertEqual(ids(from_date='2026-01-02', to_date='2026-01-02'), [104, 102, 101])
+            self.assertEqual(ids(type='monitor'), [103, 102])
+            self.assertEqual(ids(type='detection'), [101])
+            self.assertEqual(ids(type='steam'), [104])
+            self.assertEqual(ids(type='monitor', q='démarré'), [103])
+
+    def test_archived_sparse_search_preserves_pagination_and_owner_scope(self):
+        from application import history_archive_schema
+        with closing(sqlite3.connect(self.path)) as db, db:
+            history_archive_schema.ensure(db)
+            db.executemany("INSERT INTO history_archive_events (archive_id, original_id, recorded_at, mode, message, kind, metadata, character_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
+                (1, i, '2026-01-02 12:00:00', 'Arena',
+                 ('trouvable' if i % 4 == 0 else 'autre').encode(), 'detection', None,
+                 'owner-a' if i % 5 else 'owner-b') for i in range(1, 701)])
+        with patch('application.character_data_scope.view_character', return_value='owner-a'):
+            params = {'archive_id': 1, 'q': 'trouvable', 'type': 'detection'}
+            events = []
+            while True:
+                page = self.client.get('/detection-history', query_string=params).get_json()
+                events.extend(page['events'])
+                if not page['has_more']:
+                    break
+                params['before'] = page['events'][-1]['id']
+            self.assertEqual([event['id'] for event in events],
+                             [i for i in range(700, 0, -1) if i % 4 == 0 and i % 5])
+
+    def test_known_invasion_return_notice_label_is_derived_without_changing_history(self):
+        from tests.test_counter_localization import load_localization
+        from application.locale_catalog import messages
+        _, localization = load_localization()
+        notice = localization.display_game_text(messages()['engus']['2661210'])
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.executemany('INSERT INTO detection_history VALUES (?, ?, ?, ?, ?, NULL, NULL)', [
+                (77, '2026-01-01 12:00:00', 'Invasion', notice.encode(), 'detection'),
+                (78, '2026-01-01 12:00:00', 'Arena', notice.encode(), 'detection'),
+                (79, '2026-01-01 12:00:00', 'Invasion', (notice + ' player').encode(), 'detection'),
+            ])
+        with patch.dict(sys.modules, {'application.ui_localization': localization}):
+            result = self.client.get('/detection-history').get_json()
+        by_id = {event['id']: event for event in result['events']}
+        self.assertEqual(by_id[77]['return_notice_key'], 'tracking_host_objective_return')
+        self.assertEqual(by_id[77]['message'], notice)
+        self.assertNotIn('return_notice_key', by_id[78])
+        self.assertNotIn('return_notice_key', by_id[79])
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute('SELECT message FROM detection_history WHERE id=77').fetchone()[0], notice.encode())
+
+    def test_invalid_filter_parameters_are_rejected(self):
+        for params in ({'type': 'wrong'}, {'from_date': '2026-2-01'},
+                       {'from_date': '2026-02-30'}, {'to_date': 'not-a-date'},
+                       {'from_date': '2026-02-01', 'to_date': '2026-01-31'},
+                       {'q': 'x' * 101}):
+            with self.subTest(params=params):
+                self.assertEqual(self.client.get('/detection-history', query_string=params).status_code, 400)
 
 
 if __name__ == '__main__':

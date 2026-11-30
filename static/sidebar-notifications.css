@@ -1,0 +1,137 @@
+/* Item Description: the guidance cards keep their existing click targets. */
+body .profile-sidebar .sidebar-guidance .carde_info {
+    box-sizing:border-box;
+    width:90%;
+    padding:18px 20px;
+    border:1px solid #8d7445;
+    background:linear-gradient(145deg,#2e291c,#151810);
+    box-shadow:none;
+    opacity:1;
+    text-align:start;
+    overflow-wrap:anywhere;
+}
+body .profile-sidebar .sidebar-guidance .header_carde_info {
+    --guidance-icon-size:clamp(44px, 12vw, 52px);
+    position:relative;
+    display:block;
+    width:100%;
+}
+body .profile-sidebar .sidebar-guidance .header_carde_info h5 {
+    box-sizing:border-box;
+    display:flex;
+    align-items:center;
+    width:auto;
+    min-height:var(--guidance-icon-size);
+    margin:0;
+    padding-inline-start:calc(var(--guidance-icon-size) + 12px);
+    color:#ead6aa;
+    font-size:18px;
+    font-weight:normal;
+    line-height:1.35;
+    text-align:start;
+}
+body .profile-sidebar .sidebar-guidance .header_carde_info .carde_banner_info {
+    position:static;
+    width:100%;
+    height:2px;
+    margin:14px 0;
+    background:transparent;
+}
+body .profile-sidebar .sidebar-guidance .header_carde_info .carde_banner_info::after {
+    content:'';
+    display:block;
+    width:100%;
+    height:100%;
+    background:linear-gradient(90deg,transparent,#9f7631 15%,#e5bb61 35%,#fff3c1 50%,#e5bb61 65%,#9f7631 85%,transparent);
+    filter:drop-shadow(0 0 4px #deb254);
+    pointer-events:none;
+}
+body .profile-sidebar .sidebar-guidance .carde_banner_info::before { content:none; }
+body .profile-sidebar .sidebar-guidance .header_carde_info .carde_banner_info img {
+    position:absolute;
+    top:0;
+    left:auto;
+    right:auto;
+    inset-inline-start:0;
+    width:var(--guidance-icon-size);
+    height:var(--guidance-icon-size) !important;
+    border:0;
+    background:transparent;
+    object-fit:contain;
+    transform:none;
+}
+body .profile-sidebar .sidebar-guidance .carde_info:is([info="profile"], [info="online-leaderboard"]) {
+    padding-block-start:12px;
+}
+body .profile-sidebar .sidebar-guidance .carde_info:is([info="profile"], [info="online-leaderboard"]) .header_carde_info {
+    --guidance-icon-size:clamp(50px, 14vw, 60px);
+}
+body .profile-sidebar .sidebar-guidance .carde_info:is([info="profile"], [info="online-leaderboard"]) .header_carde_info h5 {
+    font-size:20px;
+}
+body .profile-sidebar .sidebar-guidance .carde_info:is([info="profile"], [info="online-leaderboard"]) .header_carde_info .carde_banner_info img {
+    transform:scale(1.35);
+}
+body .profile-sidebar .sidebar-guidance .carde_info:is([info="profile"], [info="online-leaderboard"]) .header_carde_info .carde_banner_info {
+    margin:0 0 10px;
+}
+body .profile-sidebar .sidebar-guidance .carde_info p {
+    width:auto;
+    margin:0 0 10px;
+    color:#d1c4ad;
+    font-size:18px;
+    line-height:1.45;
+    text-align:start;
+    overflow-wrap:anywhere;
+}
+body .profile-sidebar .sidebar-guidance .carde_info p:last-child { margin-bottom:0; }
+body .profile-sidebar .sidebar-guidance .carde_info .sidebar-guidance-action { color:#dfc793; }
+body .profile-sidebar .sidebar-guidance .carde_info:hover { border-color:#c7a766; }
+
+/* Sacred Announcement: the tutorial stays a single keyboard-accessible button. */
+body .profile-sidebar .onboarding-card {
+    position:relative;
+    bottom:auto;
+    display:grid;
+    gap:10px;
+    padding:22px 20px;
+    border:1px solid #a68a50;
+    border-radius:0;
+    background:linear-gradient(90deg,transparent,#51452b55,transparent) !important;
+    box-shadow:none;
+    color:#d8cbb4;
+    opacity:1;
+    text-align:center;
+    overflow-wrap:anywhere;
+}
+body .profile-sidebar .onboarding-card::before,
+body .profile-sidebar .onboarding-card::after {
+    content:'';
+    position:absolute;
+    left:15%;
+    right:15%;
+    width:auto;
+    height:2px;
+    padding:0;
+    background:linear-gradient(90deg,transparent,#9f7631 15%,#e5bb61 35%,#fff3c1 50%,#e5bb61 65%,#9f7631 85%,transparent);
+    -webkit-mask:none;
+    mask:none;
+    filter:drop-shadow(0 0 4px #deb254);
+    animation:none;
+    pointer-events:none;
+}
+body .profile-sidebar .onboarding-card::before { inset-block:auto; top:0; bottom:auto; }
+body .profile-sidebar .onboarding-card::after { inset-block:auto; top:auto; bottom:0; }
+body .profile-sidebar .onboarding-card strong {
+    color:#e9cb82;
+    font-family:var(--menu-font) !important;
+    font-size:18px;
+    font-weight:normal;
+    letter-spacing:.05em;
+    line-height:1.35;
+    text-transform:uppercase;
+}
+body .profile-sidebar .onboarding-card span { color:#d8cbb4; font-size:18px; font-weight:normal; line-height:1.45; }
+body .profile-sidebar .onboarding-card:hover { border-color:#e2c58c; }
+body .profile-sidebar .onboarding-card:focus-visible { outline:2px solid #e1c487; outline-offset:3px; }
+body .profile-sidebar .onboarding-card[hidden] { display:none; }

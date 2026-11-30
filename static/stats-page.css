@@ -85,11 +85,7 @@ body .app-content .presentation .img_eldenring button.home-start-prompt.is-ready
 body .app-content #steam_peer_list .steam-peer-name { background:transparent !important; box-shadow:none; border:0; color:#d4bd8f; }
 body .app-content #steam_peer_list .steam-peer-name:hover { color:#fff1c8; }
 @media (max-width:760px) { .live { width:calc(100% - 50px); } }
-.profile-sidebar::before {
-    content:""; position:absolute; inset:0; z-index:1; pointer-events:none;
-    background:url("sidebar-arabesques.png") center / 100% 100% no-repeat; opacity:var(--sidebar-ornament-opacity, .38);
-}
-/* Let the ornament sit over the avatar but under profile content and controls. */
+/* Keep the profile content and controls in the correct stacking order. */
 .profile-sidebar .cadreInfo { z-index:auto; }
 .profile-sidebar .profile-card-header img { z-index:auto; }
 .profile-sidebar .profile-card-header h5,
@@ -140,7 +136,7 @@ body .profile-sidebar .onboarding-card * { cursor:pointer !important; }
 .sidebar-guidance .carde_info:focus-visible { outline:2px solid #e1c487; outline-offset:3px; }
 .stats-page[hidden] { display:none; }
 .stats-page { position:absolute; inset:0; z-index:1450; overflow:auto; text-align:left; color:#e8dfcd; background:radial-gradient(ellipse at 50% 0%, #262116 0, #100f0c 40%, #080807 100%); }
-.stats-shell { box-sizing:border-box; width:100%; max-width:1280px; margin:0 auto; padding:0 38px 70px; }
+.stats-shell { box-sizing:border-box; width:100%; max-width:100%; margin:0 auto; padding:0 38px 70px; }
 .stats-header { display:flex; align-items:end; justify-content:space-between; flex-wrap:wrap; gap:20px; padding-bottom:22px; border-bottom:1px solid #544a35; }
 .stats-header h1 { max-width:none; margin:0; text-align:left; font-size:42px; line-height:1.1; color:#f0e2c7; }
 .stats-eyebrow { margin:0 0 10px; color:#a38a5d; font-size:18px; letter-spacing:.18em; }
@@ -160,9 +156,9 @@ body .profile-sidebar .onboarding-card * { cursor:pointer !important; }
 .stats-page .stats-graph, .stats-page .stats-details { box-sizing:border-box; min-width:0; padding:24px; border:1px solid rgba(201,174,119,.20); background:rgba(15,14,12,.82); }
 .stats-graph h2, .stats-details h2 { margin:0 0 18px; padding:0 0 12px; border-bottom:1px solid rgba(212,189,143,.25); color:#d4bd8f; font-size:22px; line-height:1.2; text-align:left; }
 .stats-chart-note { margin:-5px 0 18px; }
-.stats-graph .btn-chart, .modal_chart .btn-chart { display:flex; flex-wrap:wrap; gap:6px; width:100%; height:auto; margin:0 0 14px; }
-.stats-graph .btn-chart button, .modal_chart .btn-chart button { float:none; margin:0; padding:8px 12px; min-height:38px; font-size:18px; }
-.stats-graph .btn-chart button.active, .modal_chart .btn-chart button.active { color:#16120c; background:#d4bd8f; }
+.stats-graph .btn-chart { display:flex; flex-wrap:wrap; gap:6px; width:100%; height:auto; margin:0 0 14px; }
+.stats-graph .btn-chart button { float:none; margin:0; padding:8px 12px; min-height:38px; font-size:18px; }
+.stats-graph .btn-chart button.active { color:#16120c; background:#d4bd8f; }
 .stats-graph .chart-canvas-container { width:100%; height:290px; min-height:0; }
 .stats-graph .chart-canvas-container canvas { max-height:none; }
 .chart-status { box-sizing:border-box; margin:16px 0; padding:18px; color:#d9c9ad; text-align:center; font-size:18px; line-height:1.4; }
@@ -171,7 +167,62 @@ body .profile-sidebar .onboarding-card * { cursor:pointer !important; }
 .stat-detail-row { display:flex; justify-content:space-between; gap:15px; padding:10px 0; border-bottom:1px solid rgba(212,189,143,.13); font-size:18px; line-height:1.35; }
 .stat-detail-row strong { color:#f1dfba; font-weight:normal; white-space:nowrap; }
 .stat-detail-row:last-child { border:0; }
-.modal_chart { box-sizing:border-box; z-index:1600; padding:20px; background:#100f0c; }
+/* Use the same information control as Settings, beside each statistic label. */
+.stats-page .stats-detail-scope { margin:0 0 14px; }
+.stats-page .stats-detail-label { display:inline-flex; align-items:center; flex-wrap:wrap; gap:8px; min-width:0; overflow-wrap:anywhere; }
+.stats-page .stats-detail-info { display:inline-flex; flex:none; }
+.stats-page .stats-detail-info .settings-info-trigger {
+    display:inline-flex; align-items:center; justify-content:center; box-sizing:border-box;
+    width:20px; height:20px; min-height:20px; margin:0; padding:0;
+    border:1px solid #b29a69; border-radius:50%; color:#e4d2aa;
+    background:transparent; box-shadow:none; font:15px/1 Agmena, Georgia, serif; cursor:pointer;
+}
+.stats-page .stats-detail-info .settings-info-trigger:focus-visible { outline:2px solid #e8cb91; outline-offset:3px; }
+.stats-page .stats-detail-info .settings-info-tooltip {
+    position:fixed; z-index:100; top:8px; left:8px; box-sizing:border-box;
+    width:min(340px, 72vw); max-height:calc(100vh - 16px); overflow:auto; padding:12px 14px;
+    border:1px solid #806b45; border-radius:2px; color:#eadcc1; background:#211c15;
+    box-shadow:0 5px 16px rgba(0,0,0,.7); font-size:18px; line-height:1.4;
+    text-align:left; white-space:normal; visibility:hidden; opacity:0; pointer-events:none;
+}
+.stats-page .stats-detail-info:is(:hover, :focus-within) .settings-info-tooltip { visibility:visible; opacity:1; }
+/* Statistics dashboard: reuse the tracker panel and button surfaces. */
+.stats-character-summary { display:flex; align-items:center; gap:12px; color:#c0b29a; font-size:18px; line-height:1.3; overflow-wrap:anywhere; }
+.stats-character-summary img { box-sizing:border-box; flex:0 1 150px; width:150px; min-width:0; height:auto; aspect-ratio:1706 / 922; object-fit:cover; border:1px solid #625337; }
+.stats-character-summary > div { display:flex; flex-direction:column; gap:4px; min-width:0; }
+.stats-character-summary strong { color:#f0e2c7; font-weight:normal; font-size:22px; }
+.stats-has-tabs .stats-mode-picker { display:none; }
+.stats-mode-tabs[hidden] { display:none; }
+.stats-mode-tabs { display:flex; flex-wrap:wrap; gap:8px; padding:18px 0 0; }
+.stats-mode-tabs button { flex:1 1 150px; min-height:44px; padding:9px 14px; font-size:18px; line-height:1.3; }
+body .stats-mode-tabs button[aria-pressed="true"] { border-color:#e2c58c; color:#fff4da; box-shadow:inset 0 -3px 0 #e2c58c, inset 0 0 8px rgba(0,0,0,.25); }
+.stats-kicker { margin:24px 0 -12px; color:#c0b29a; font-size:18px; }
+.stats-dashboard-status:not([hidden]) { padding:12px 16px; margin:0 0 16px; border:1px solid #6e5536; color:#e8d2ae; font-size:18px; line-height:1.4; }
+.stats-dashboard-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; gap:16px; margin-top:16px; }
+.stats-page .stats-dashboard-card { box-sizing:border-box; min-width:0; padding:24px; border:1px solid rgba(201,174,119,.20); background:rgba(15,14,12,.82); }
+.stats-dashboard-card[hidden] { display:none; }
+.stats-dashboard-card h2 { margin:0 0 18px; padding:0 0 12px; border-bottom:1px solid rgba(212,189,143,.25); color:#d4bd8f; font-size:22px; line-height:1.25; text-align:left; }
+.stats-dashboard-heading { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:8px 16px; border-bottom:1px solid rgba(212,189,143,.25); margin-bottom:18px; }
+.stats-dashboard-heading h2 { border:0; margin-bottom:0; }
+.stats-dashboard-heading > span { color:#d7c29a; font-size:18px; }
+.stats-dashboard-chart { position:relative; height:260px; min-width:0; }
+.stats-dashboard-chart--ring { height:230px; }
+.stats-dashboard-chart canvas { width:100%; max-width:100%; }
+.stats-dashboard-chart-text { font-size:18px; line-height:1.4; color:#ded0b5; overflow-wrap:anywhere; }
+.stats-dashboard-chart-text:empty { display:none; }
+#stats_dashboard_outcomes_text { display:flex; flex-wrap:wrap; gap:8px 18px; justify-content:center; }
+#stats_dashboard_outcomes_text span { display:inline-block; }
+#stats_dashboard_timeline_text { max-height:260px; overflow:auto; }
+.stats-dashboard-chart-text table { width:100%; border-collapse:collapse; text-align:left; }
+.stats-dashboard-chart-text th, .stats-dashboard-chart-text td { padding:8px 10px; border-bottom:1px solid rgba(212,189,143,.13); }
+.stats-dashboard-chart-text th { color:#d4bd8f; font-weight:normal; }
+.stats-dashboard-table-wrap { max-width:100%; overflow-x:auto; }
+.stats-dashboard-recent table { width:100%; border-collapse:collapse; font-size:18px; text-align:left; }
+.stats-dashboard-recent th, .stats-dashboard-recent td { padding:10px 12px; border-bottom:1px solid rgba(212,189,143,.13); }
+.stats-dashboard-recent th { color:#d4bd8f; font-weight:normal; }
+.stats-dashboard-recent .stats-chart-note { margin:14px 0 0; }
+@media (max-width:1100px) { .stats-dashboard-grid { grid-template-columns:1fr; } }
+@media (max-width:480px) { .stats-page .stats-dashboard-card { padding:18px; } .stats-dashboard-chart { height:220px; } .stats-dashboard-chart--ring { height:210px; } }
 @media (max-width:1100px) { .stats-shell { padding:0 22px 50px; } .stats-overview { grid-template-columns:repeat(2,minmax(0,1fr)); } .stats-layout { grid-template-columns:1fr; } }
 @media (max-width:760px) {
     .app-header:has(#menu_button_settings.active) ~ .sidebar-toggle { width:28px; }
@@ -427,12 +478,12 @@ body .settings-panel .contente_header_settings button.data-settings-tab.active_s
     }
     .settings-panel .setting_user input[type="text"] { width:100%; margin:0; text-align:left; }
     .settings-panel .setting_user input[type="button"] { width:auto; margin:0 !important; }
-    .settings-panel .contente_settings :is(.game-language-setting,.capture-speed-setting) select { width:100%; }
+    .settings-panel .contente_settings .game-language-setting select { width:100%; }
     .settings-panel .contente_settings[setting="0"] > .form_single > .auto_start { max-width:100%; }
 }
 
 /* Shared bronze surfaces for application controls; the main menu is unchanged. */
-body select {
+body select, body .country-filter > summary {
     background-image:linear-gradient(45deg,transparent 50%,#d3b77d 50%),
         linear-gradient(135deg,#d3b77d 50%,transparent 50%),
         linear-gradient(#5c503b,#5c503b),url("settings-field-texture.png") !important;
@@ -440,19 +491,19 @@ body select {
     background-size:5px 5px,5px 5px,1px 20px,cover;
     background-repeat:no-repeat; border-color:#806b45; color:#f0e1c4;
 }
-body :is(.app-content button:not(.btn_menu_settings):not(.diagnostics-tab):not(.overlay-settings-tab):not(.data-settings-tab):not(.online-ranking-tab):not(.player-profile-button):not(:where(.encounter-player-link, .home-start-prompt, .player-category-tag, .player-category-remove, .player-favourite, .player-capture-link)), .modal_chart button, .dataTables_paginate .paginate_button) {
+body :is(.app-content button:not(.btn_menu_settings):not(.diagnostics-tab):not(.overlay-settings-tab):not(.data-settings-tab):not(.online-ranking-tab):not(.player-profile-button):not(:where(.stats-mode-tabs button, .stats-dominance-player-name, .encounter-player-link, .home-start-prompt, .player-category-tag, .player-category-remove, .player-favourite, .player-capture-link, .error-log-link, .country-filter-options button)), .dataTables_paginate .paginate_button) {
     background-image:linear-gradient(rgba(0,0,0,.42),rgba(0,0,0,.42)),url("settings-button-texture.png") !important;
     background-size:cover; background-position:center; border-color:#967d50; color:#f2e4c5;
 }
-body :is(.app-content button:not(.btn_menu_settings):not(.diagnostics-tab):not(.overlay-settings-tab):not(.data-settings-tab):not(.online-ranking-tab):not(.player-profile-button):not(:where(.player-category-remove)), .modal_chart button, .dataTables_paginate .paginate_button):hover:not(:disabled) {
+body :is(.app-content button:not(.btn_menu_settings):not(.diagnostics-tab):not(.overlay-settings-tab):not(.data-settings-tab):not(.online-ranking-tab):not(.player-profile-button):not(:where(.stats-dominance-player-name, .player-category-remove, .error-log-link, .country-filter-options button)), .dataTables_paginate .paginate_button):hover:not(:disabled) {
     border-color:#e1c487; filter:brightness(1.12);
 }
-body :is(.app-content button, .modal_chart button, .leaderboard-player-dialog button, .capture-viewer-overlay button, .sidebar-toggle, select):focus-visible {
+body :is(.app-content button, .leaderboard-player-dialog button, .capture-viewer-overlay button, .sidebar-toggle, select, .country-filter > summary):focus-visible {
     outline:2px solid #e1c487; outline-offset:3px;
 }
 body :is(button, select):disabled { opacity:.55; cursor:not-allowed; }
 /* Keep selected filters distinct and legible against the shared texture. */
-body :is(.players-filter.active, .stats-graph .btn-chart button.active, .modal_chart .btn-chart button.active, .dataTables_paginate .paginate_button.current) {
+body :is(.players-filter.active, .stats-graph .btn-chart button.active, .dataTables_paginate .paginate_button.current) {
     background-image:linear-gradient(rgba(94,68,27,.15),rgba(94,68,27,.15)),url("settings-button-texture.png") !important;
     border-color:#e2c58c; color:#fff4da !important;
     box-shadow:inset 0 -3px 0 #e2c58c, inset 0 0 8px rgba(0,0,0,.25);
@@ -534,6 +585,7 @@ body .stats-mode-picker select { padding-right:38px; }
     transform:none; opacity:1;
 }
 .settings-panel .contente_settings:not([setting="4"]) .form_single_right > button:disabled { opacity:.55; }
+.settings-panel .sound-settings-title { margin:28px 0 12px; padding-top:18px; border-top:1px solid rgba(212,189,143,.25); color:#d4bd8f; font-size:22px; font-weight:normal; }
 
 /* Keep diagnostic text away from the panel edges at every viewport size. */
 .settings-panel .contente_settings.diagnostics-settings { padding:24px; }
@@ -955,3 +1007,275 @@ input[type="range"]:focus-visible { outline:2px solid #e1c487; outline-offset:3p
     }
     .settings-panel .contente_settings:not([setting="4"]) .form_single.game-language-setting > .form_single_left { min-height:0; }
 }
+
+/* Statistics: a single-column journal inspired by the Steam profile dashboard. */
+.stats-page { background:radial-gradient(ellipse at 86% 0%,rgba(156,122,57,.11),transparent 38%),#0b0b0a; }
+.stats-page .stats-shell { max-width:100%; padding:8px clamp(18px,3.5vw,42px) 78px; }
+.stats-page .stats-header { align-items:center; gap:20px; padding:8px 0 22px; border-bottom:1px solid transparent; border-image:linear-gradient(90deg,#a88b58,rgba(168,139,88,.32),transparent) 1; }
+.stats-page .stats-eyebrow { margin:0; color:#bd9e62; letter-spacing:.12em; line-height:1.4; }
+.stats-page .stats-character-summary { box-sizing:border-box; width:max-content; max-width:100%; min-width:0; padding:9px 14px 9px 9px; border:1px solid #5d4c31; background:linear-gradient(120deg,rgba(40,34,23,.96),rgba(17,16,13,.96)); box-shadow:inset 0 1px rgba(227,192,128,.12); }
+.stats-page .stats-character-summary img { border-color:#856f46; }
+.stats-page .stats-character-summary strong { color:#f2e4c6; font-size:23px; }
+.stats-page .stats-mode-tabs { display:flex; flex-wrap:wrap; gap:8px; padding:24px 0 0; }
+.stats-page .stats-mode-tabs[hidden] { display:none; }
+.stats-page :is(.stats-mode-tabs button,.stats-period-buttons button,.stats-recent-filters button,.stats-graph .btn-chart button,.stats-dashboard-recent button) { box-sizing:border-box; min-height:44px; padding:9px 15px; border:1px solid #615037; border-radius:0; background:linear-gradient(145deg,#282217,#14120e) !important; color:#d8c9ae; box-shadow:inset 0 1px rgba(232,202,139,.12),0 2px 7px rgba(0,0,0,.25); font-size:18px; font-weight:normal; line-height:1.3; text-transform:uppercase; transition:border-color .18s ease,color .18s ease,background .18s ease,box-shadow .18s ease; }
+.stats-page .stats-mode-tabs button { flex:1 1 150px; }
+.stats-page :is(.stats-mode-tabs button,.stats-period-buttons button,.stats-recent-filters button,.stats-graph .btn-chart button,.stats-dashboard-recent button):hover { border-color:#c7a466; color:#f8e8c6; background:linear-gradient(145deg,#3a2f1c,#211b11) !important; }
+.stats-page :is(.stats-mode-tabs button,.stats-period-buttons button,.stats-recent-filters button)[aria-pressed="true"],
+.stats-page .stats-graph .btn-chart button.active { border-color:#c8a96d; color:#fff0c9; background:linear-gradient(145deg,#534328,#2b2417) !important; box-shadow:inset 0 -2px #d4b576,inset 0 1px rgba(255,230,172,.2),0 0 12px rgba(198,158,82,.12); }
+.stats-page :is(.stats-mode-tabs button,.stats-period-buttons button,.stats-recent-filters button,.stats-graph .btn-chart button,.stats-dashboard-recent button):focus-visible { outline:2px solid #e8cb91; outline-offset:3px; }
+.stats-page .stats-global-period { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px 20px; margin-top:18px; padding:14px 16px; border:1px solid #4e422d; background:linear-gradient(115deg,rgba(36,31,22,.9),rgba(15,14,12,.94)); }
+.stats-page .stats-period-label { color:#d3bd92; font-size:18px; line-height:1.4; }
+.stats-page .stats-period-buttons,.stats-page .stats-recent-filters { display:flex; flex-wrap:wrap; gap:7px; }
+.stats-page .stats-recent-filters { margin:0 0 16px; }
+.stats-page .stats-period-buttons button { flex:0 0 auto; min-width:54px; }
+.stats-page.stats-has-global-period .stats-graph .btn-chart { display:none; }
+.stats-page .stats-kicker { margin:30px 0 -12px; color:#c8a86a; font-size:18px; letter-spacing:.06em; }
+.stats-page .stats-overview { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin:26px 0 18px; }
+.stats-page .stat-card { position:relative; min-height:112px; padding:18px 20px; border:1px solid #4f432f; background:linear-gradient(145deg,rgba(35,30,22,.98),rgba(15,14,12,.98)); box-shadow:inset 0 1px rgba(232,203,145,.10),inset 0 0 24px rgba(0,0,0,.25); }
+.stats-page .stat-card::before { content:''; position:absolute; left:0; top:0; width:42px; height:2px; background:#c6a76c; }
+.stats-page .stat-card--wins::before { background:#91b288; }
+.stats-page .stat-card--losses::before { background:#c27b6d; }
+.stats-page .stat-card > span { color:#bcae95; font-size:18px; }
+.stats-page .stat-card strong { margin-top:10px; color:#f3e4c4; font-size:34px; font-variant-numeric:tabular-nums; }
+.stats-page .stats-layout,.stats-page .stats-dashboard-grid { display:grid; grid-template-columns:minmax(0,1fr); align-items:stretch; gap:16px; }
+.stats-page .stats-dashboard-grid { margin-top:16px; }
+.stats-page :is(.stats-graph,.stats-details,.stats-dashboard-card) { position:relative; min-width:0; padding:clamp(20px,3vw,30px); border:1px solid #5d4c31; background:radial-gradient(ellipse at 88% 0%,rgba(177,142,66,.12),transparent 53%),linear-gradient(145deg,#211d15,#14130f 68%); box-shadow:inset 0 0 28px rgba(0,0,0,.42),inset 0 1px rgba(227,192,128,.14); }
+.stats-page :is(.stats-graph,.stats-details,.stats-dashboard-card)::before,.stats-page :is(.stats-graph,.stats-details,.stats-dashboard-card)::after { content:''; position:absolute; left:9px; width:28px; height:1px; background:#c5a564; opacity:.65; pointer-events:none; }
+.stats-page :is(.stats-graph,.stats-details,.stats-dashboard-card)::before { top:9px; }
+.stats-page :is(.stats-graph,.stats-details,.stats-dashboard-card)::after { bottom:9px; }
+.stats-page :is(.stats-graph,.stats-details,.stats-dashboard-card) h2 { margin:0 0 16px; padding:0 0 15px; border:0; background:linear-gradient(90deg,#a48a5c,transparent) bottom left / 100% 1px no-repeat; color:#ead8b3; font-family:Mantinia,Georgia,serif; font-size:22px; font-weight:normal; line-height:1.3; text-align:left; text-transform:uppercase; overflow-wrap:anywhere; }
+.stats-page .stats-dashboard-heading { gap:8px 20px; margin-bottom:16px; border:0; background:linear-gradient(90deg,#a48a5c,transparent) bottom left / 100% 1px no-repeat; }
+.stats-page .stats-dashboard-heading h2 { margin:0; background:none; }
+.stats-page .stats-dashboard-heading > span { padding-bottom:14px; color:#c4b396; line-height:1.4; }
+.stats-page #stats_dashboard_sample { color:#d7c39b; font-size:18px; }
+.stats-page .stats-chart-note { margin:0 0 18px; color:#bcb09a; line-height:1.55; }
+.stats-page .stats-graph .btn-chart { align-items:center; gap:7px; margin:0 0 14px; }
+.stats-page .stats-graph .chart-canvas-container { height:300px; }
+.stats-page .stats-dashboard-chart { height:250px; }
+.stats-page .stats-dashboard-card:has(#stats_dashboard_outcomes_chart) { display:grid; grid-template-columns:minmax(160px,230px) minmax(0,1fr); align-items:center; column-gap:25px; }
+.stats-page .stats-dashboard-card:has(#stats_dashboard_outcomes_chart) > :is(h2,p) { grid-column:1 / -1; }
+.stats-page .stats-dashboard-chart--ring { height:210px; }
+.stats-page #stats_dashboard_outcomes_text { display:flex; flex-direction:column; align-items:stretch; justify-content:center; gap:0; }
+.stats-page #stats_dashboard_outcomes_text span { padding:9px 0; border-bottom:1px solid rgba(212,189,143,.14); }
+.stats-page #stats_dashboard_outcomes_text:empty { display:none; }
+.stats-page #stats_dashboard_timeline_text { margin-top:16px; border-top:1px solid rgba(212,189,143,.15); }
+.stats-page .stat-detail-row { align-items:baseline; padding:12px 0; color:#c9bba2; line-height:1.45; }
+.stats-page .stat-detail-row strong { color:#f0e0bf; font-variant-numeric:tabular-nums; }
+.stats-page .stats-dashboard-table-wrap { border:1px solid rgba(197,165,100,.18); }
+.stats-page .stats-dashboard-recent table { min-width:520px; }
+.stats-page .stats-dashboard-recent th { background:rgba(9,9,8,.35); color:#d3bb8e; }
+.stats-page .stats-dashboard-recent td { color:#e2d7c0; }
+.stats-page .stats-dashboard-recent tr.stats-result-victory { background:rgba(88,130,80,.12); }
+.stats-page .stats-dashboard-recent tr.stats-result-defeat { background:rgba(153,75,63,.12); }
+.stats-page .stats-dashboard-recent tr.stats-result-draw { background:rgba(183,151,77,.10); }
+.stats-page .stats-dashboard-recent tr.stats-result-unknown { background:rgba(150,143,129,.06); }
+@media (max-width:580px) {
+    .stats-page .stats-shell { padding-inline:16px; }
+    .stats-page .stats-character-summary { flex:0 1 auto; }
+    .stats-page .stats-mode-tabs button { flex:1 1 calc(50% - 8px); }
+    .stats-page .stats-global-period { align-items:flex-start; flex-direction:column; }
+    .stats-page .stats-dashboard-card:has(#stats_dashboard_outcomes_chart) { grid-template-columns:1fr; }
+    .stats-page .stats-dashboard-chart--ring { height:200px; }
+}
+@media (max-width:360px) {
+    .stats-page .stats-overview { grid-template-columns:1fr; }
+    .stats-page .stats-mode-tabs button { flex-basis:100%; }
+}
+.stats-page #stats_dashboard_outcomes_text [data-stats-outcome]::before { content:''; display:inline-block; width:10px; height:10px; margin-inline-end:10px; transform:rotate(45deg); background:#888177; vertical-align:middle; }
+.stats-page #stats_dashboard_outcomes_text [data-stats-outcome="victory"]::before { background:#9ab982; }
+.stats-page #stats_dashboard_outcomes_text [data-stats-outcome="defeat"]::before { background:#c77d6a; }
+.stats-page #stats_dashboard_outcomes_text [data-stats-outcome="draw"]::before { background:#c7ad6b; }
+.stats-page .stats-graph .chart-status:not([hidden]) + .chart-canvas-container { height:0; min-height:0; }
+/* One shared overview panel keeps the primary figures compact without separate cards. */
+.stats-page .stats-overview {
+    position:relative; gap:0; padding:8px 16px; border:1px solid #5d4c31;
+    background:radial-gradient(ellipse at 88% 0%,rgba(177,142,66,.12),transparent 53%),linear-gradient(145deg,#211d15,#14130f 68%);
+    box-shadow:inset 0 0 28px rgba(0,0,0,.42),inset 0 1px rgba(227,192,128,.14);
+}
+.stats-page .stats-overview .stat-card { min-height:105px; padding:16px; border:0; background:transparent !important; box-shadow:none; }
+.stats-page .stats-overview .stat-card::before { display:none; }
+.stats-page .stats-overview .stat-card:nth-child(odd) { border-right:1px solid rgba(212,189,143,.16); }
+.stats-page .stats-overview .stat-card:nth-child(-n+2) { border-bottom:1px solid rgba(212,189,143,.16); }
+.stats-page .stats-overview .stat-card--wins strong { color:#c0d7a5; }
+.stats-page .stats-overview .stat-card--losses strong { color:#dca398; }
+@media (max-width:360px) {
+    .stats-page .stats-overview .stat-card:nth-child(odd) { border-right:0; }
+    .stats-page .stats-overview .stat-card:not(:last-child) { border-bottom:1px solid rgba(212,189,143,.16); }
+}
+/* On narrow panels, each row becomes a compact, fully visible combat record. */
+.stats-page .stats-dashboard-table-wrap { container-type:inline-size; }
+@container (max-width:560px) {
+    .stats-page .stats-dashboard-recent table { display:block; width:100%; min-width:0; }
+    .stats-page .stats-dashboard-recent thead { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+    .stats-page .stats-dashboard-recent tbody { display:grid; gap:10px; }
+    .stats-page .stats-dashboard-recent tr { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 14px; padding:12px; border:1px solid rgba(197,165,100,.18); }
+    .stats-page .stats-dashboard-recent td { display:block; min-width:0; padding:0; border:0; overflow-wrap:anywhere; }
+    .stats-page .stats-dashboard-recent td:first-child,.stats-page .stats-dashboard-recent td:last-child { grid-column:1 / -1; }
+    .stats-page .stats-dashboard-recent td:first-child { color:#d3bb8e; }
+    .stats-page .stats-dashboard-recent td:last-child button { width:100%; }
+}
+@media (max-width:580px) {
+    .stats-page .stats-dashboard-recent table { display:block; width:100%; min-width:0; }
+    .stats-page .stats-dashboard-recent thead { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+    .stats-page .stats-dashboard-recent tbody { display:grid; gap:10px; }
+    .stats-page .stats-dashboard-recent tr { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 14px; padding:12px; border:1px solid rgba(197,165,100,.18); }
+    .stats-page .stats-dashboard-recent td { display:block; min-width:0; padding:0; border:0; overflow-wrap:anywhere; }
+    .stats-page .stats-dashboard-recent td:first-child,.stats-page .stats-dashboard-recent td:last-child { grid-column:1 / -1; }
+    .stats-page .stats-dashboard-recent td:first-child { color:#d3bb8e; }
+    .stats-page .stats-dashboard-recent td:last-child button { width:100%; }
+}
+
+/* The lists share a grid so player details line up across both groups. */
+.stats-page .stats-dominance-columns { container:dominance / inline-size; display:grid; grid-template-columns:minmax(0,1fr); gap:12px; margin-top:22px; }
+.stats-page .stats-dominance-group {
+    --dominance-accent:#b8cba4; --dominance-wash:rgba(155,183,125,.07);
+    box-sizing:border-box; min-width:0; max-width:100%; overflow:hidden;
+    border:1px solid #4f432f;
+    background:linear-gradient(145deg,rgba(35,30,22,.98),rgba(15,14,12,.98));
+    box-shadow:inset 0 1px rgba(232,203,145,.10),inset 0 0 24px rgba(0,0,0,.25);
+}
+.stats-page .stats-dominance-group--dominant { --dominance-accent:#daa99b; --dominance-wash:rgba(197,125,108,.07); }
+.stats-page .stats-dominance-group-heading {
+    box-sizing:border-box; display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
+    gap:12px 18px; min-width:0; min-height:58px; padding:14px 18px;
+    border-bottom:1px solid rgba(212,189,143,.16);
+    background:linear-gradient(90deg,var(--dominance-wash),transparent 75%);
+}
+.stats-page .stats-dominance-group-heading :is(h3,h4) {
+    min-width:0; margin:0; padding:0; color:#e8d9bb; font-family:inherit; font-size:20px; text-align:start;
+    font-weight:normal; line-height:1.35; overflow-wrap:anywhere;
+}
+.stats-page .stats-dominance-group-heading strong {
+    min-width:0; max-width:100%; color:var(--dominance-accent); text-align:end; overflow-wrap:anywhere;
+    font-size:20px; font-weight:normal; line-height:1.3; font-variant-numeric:tabular-nums;
+}
+/* Keep all four columns together; both scrollbars stay inside the panel. */
+.stats-page .stats-dominance-players {
+    box-sizing:border-box; width:100%; min-width:0; max-width:100%; max-height:480px;
+    overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable;
+}
+.stats-page .stats-dominance-players[hidden] { display:none; }
+.stats-page .stats-dominance-players:focus-visible { outline:2px solid #e8cb91; outline-offset:-2px; }
+.stats-page .stats-dominance-table {
+    width:100%; min-width:650px; border-collapse:collapse; table-layout:fixed;
+    color:#e8d9bb; background:transparent; font-size:18px; line-height:1.4;
+}
+.stats-page .stats-dominance-table :is(th,td) {
+    box-sizing:border-box; padding:13px 12px; text-align:center; vertical-align:middle;
+    overflow-wrap:anywhere; border:0; border-bottom:1px solid rgba(212,189,143,.12);
+    background:transparent; font-weight:normal;
+}
+.stats-page .stats-dominance-table th { position:sticky; top:0; z-index:1; color:#d4bc8b; background:#1c1a15; }
+.stats-page .stats-dominance-table :is(th,td):first-child { width:40%; text-align:left; padding-left:18px; }
+.stats-page .stats-dominance-table :is(th,td):not(:first-child) { width:20%; }
+.stats-page .stats-dominance-table tbody tr:last-child td { border-bottom:0; }
+.stats-page .stats-dominance-identity { display:flex; align-items:center; gap:14px; min-width:0; }
+.stats-page .stats-dominance-avatar {
+    display:block; flex:0 0 48px; width:48px; height:48px; box-sizing:border-box;
+    object-fit:cover; border:1px solid rgba(213,193,153,.34);
+    background:#171813 url('steam-default-avatar.jpg') center / cover no-repeat;
+}
+.stats-page button.stats-dominance-player-name {
+    display:block; min-width:0; padding:0; border:0; appearance:none;
+    color:#f0e1c2; font:inherit; font-size:20px; line-height:1.35;
+    text-align:left; overflow-wrap:anywhere; cursor:pointer;
+}
+.stats-page button.stats-dominance-player-name,
+.stats-page button.stats-dominance-player-name:is(:hover, :focus, :active) {
+    background:transparent !important; background-image:none !important; box-shadow:none !important;
+}
+.stats-page button.stats-dominance-player-name:hover { color:#fff0c9; text-decoration:underline; text-underline-offset:3px; }
+.stats-page button.stats-dominance-player-name:focus-visible { outline:2px solid #e8cb91; outline-offset:3px; }
+.stats-page .stats-dominance-table .is-win { color:#b5cda1; }
+.stats-page .stats-dominance-table .is-loss { color:#d8a093; }
+.stats-page .stats-dominance-table .is-draw { color:#d6c299; }
+.stats-page .stats-dominance-empty { margin:0; padding:20px 18px; color:#bcb09a; font-size:18px; line-height:1.45; overflow-wrap:anywhere; }
+@container dominance (max-width:360px) {
+    .stats-page .stats-dominance-group-heading { padding:13px 15px; }
+    .stats-page .stats-dominance-empty { padding-inline:15px; }
+}
+
+/* Use the actual statistics pane width, not the browser viewport: sidebars
+   can leave little room even on a large screen. */
+.stats-page .stats-shell { container:tracker-stats / inline-size; }
+@container tracker-stats (max-width:550px) {
+    .stats-page .stats-dashboard-card:has(#stats_dashboard_outcomes_chart) { grid-template-columns:minmax(0,1fr); }
+}
+@container tracker-stats (min-width:700px) {
+    .stats-page .stats-dashboard-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .stats-page .stats-dashboard-grid > .stats-dashboard-card { grid-column:1 / -1; }
+    .stats-page .stats-dashboard-grid > .stats-dashboard-card[aria-labelledby="stats_dashboard_outcomes_title"],
+    .stats-page .stats-dashboard-grid > .stats-dashboard-card[aria-labelledby="stats_dashboard_duration_title"] { grid-column:auto; }
+    .stats-page .stats-dashboard-card:has(#stats_dashboard_outcomes_chart) { grid-template-columns:minmax(0,1fr); }
+}
+
+/* Keep all cumulative totals on one line; on a narrow pane, scroll the
+   shared strip instead of splitting the values across several rows. */
+.stats-page .stats-overview { display:flex; flex-wrap:nowrap; overflow-x:auto; overscroll-behavior-inline:contain; }
+.stats-page .stats-overview:focus-visible { outline:2px solid #e8cb91; outline-offset:3px; }
+.stats-page .stats-overview .stat-card:nth-child(n) {
+    flex:1 0 max-content; min-width:120px; padding-inline:10px; border:0;
+    border-inline-end:1px solid rgba(212,189,143,.16);
+}
+.stats-page .stats-overview .stat-card:last-child { border-inline-end:0; }
+.stats-page .stats-overview .stat-card > span,
+.stats-page .stats-overview .stat-card strong { white-space:nowrap; overflow-wrap:normal; }
+
+/* Mode selectors: Grace Lines, from the selected component gallery. */
+.stats-page .stats-mode-tabs { gap:14px; }
+.stats-page .stats-mode-tabs button,
+.stats-page .stats-mode-tabs button:hover,
+.stats-page .stats-mode-tabs button[aria-pressed="true"] {
+    position:relative; flex:1 1 155px; min-height:48px; padding:10px 14px;
+    border:0; background:transparent !important;
+    box-shadow:none; color:#cdbb97; transition:color .2s ease,filter .2s ease;
+}
+.stats-page .stats-mode-tabs button::before,
+.stats-page .stats-mode-tabs button::after {
+    content:''; position:absolute; left:0; right:0; height:2px; pointer-events:none;
+    background:linear-gradient(90deg,transparent,#9f7631 15%,#e5bb61 35%,#fff3c1 50%,#e5bb61 65%,#9f7631 85%,transparent);
+    opacity:.65; transition:opacity .2s ease,filter .2s ease;
+}
+.stats-page .stats-mode-tabs button::before { top:0; }
+.stats-page .stats-mode-tabs button::after { bottom:0; }
+.stats-page .stats-mode-tabs button:hover,
+.stats-page .stats-mode-tabs button[aria-pressed="true"] { color:#fff1cb; }
+.stats-page .stats-mode-tabs button:hover::before,
+.stats-page .stats-mode-tabs button:hover::after { opacity:1; }
+.stats-page .stats-mode-tabs button[aria-pressed="true"]::before,
+.stats-page .stats-mode-tabs button[aria-pressed="true"]::after { opacity:1; filter:drop-shadow(0 0 4px rgba(229,187,97,.65)); }
+#stats_panel .stats-mode-tabs button,
+#stats_panel .stats-mode-tabs button:hover,
+#stats_panel .stats-mode-tabs button[aria-pressed="true"] {
+    background:transparent !important; background-image:none !important; border:0; box-shadow:none;
+}
+@media (max-width:360px) { .stats-page .stats-mode-tabs button { flex-basis:100%; } }
+
+/* Capture periods: Classic Tabs, adapted to the available tracker width. */
+#stats_panel .stats-global-period {
+    display:block; margin-top:24px; padding:0; border:0; background:none;
+}
+#stats_panel .stats-period-label { display:block; margin:0 0 10px; color:#c8b794; font-size:18px; }
+#stats_panel .stats-period-buttons {
+    display:flex; flex-wrap:nowrap; gap:3px; max-width:100%; overflow-x:auto;
+    border-bottom:1px solid #655337; overscroll-behavior-inline:contain;
+}
+#stats_panel .stats-period-buttons button {
+    position:relative; flex:1 0 auto; min-width:64px; min-height:44px; padding:10px 15px;
+    border:0; border-radius:0; background:transparent !important; background-image:none !important;
+    color:#c5b79d; box-shadow:none; transition:color .18s ease,background .18s ease;
+}
+#stats_panel .stats-period-buttons button:hover {
+    color:#fff0c9; background:rgba(81,69,43,.13) !important;
+}
+#stats_panel .stats-period-buttons button[aria-pressed="true"] {
+    color:#fff3d1; background:linear-gradient(180deg,rgba(81,69,43,.3),transparent) !important;
+    box-shadow:none;
+}
+#stats_panel .stats-period-buttons button[aria-pressed="true"]::after {
+    content:''; position:absolute; bottom:0; left:0; right:0; height:2px; pointer-events:none;
+    background:linear-gradient(90deg,transparent,#9f7631 15%,#e5bb61 35%,#fff3c1 50%,#e5bb61 65%,#9f7631 85%,transparent);
+    filter:drop-shadow(0 0 4px rgba(222,178,84,.55));
+}
+#stats_panel .stats-period-buttons button:focus-visible { outline-offset:-3px; }

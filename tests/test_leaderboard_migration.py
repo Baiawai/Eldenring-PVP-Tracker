@@ -72,6 +72,35 @@ class LeaderboardMigrationTests(unittest.TestCase):
         with closing(sqlite3.connect(self.settings)) as db, db:
             self.assertEqual(db.execute('SELECT enabled,uuid FROM online_leaderboard').fetchone(), (1, 'old-uuid'))
 
+    def test_empty_network_state_tables_do_not_block_legacy_transition(self):
+        with closing(sqlite3.connect(self.user)) as db, db:
+            for table in ('leaderboard_character_protocol', 'leaderboard_character_consent',
+                          'leaderboard_baseline_state', 'leaderboard_baseline_events',
+                          'character_rich_consent'):
+                db.execute(f'CREATE TABLE {table} (fixture TEXT)')
+        migrate(self.settings, self.user, 'https://eldenringpvp.com')
+        with closing(sqlite3.connect(self.settings)) as db:
+            self.assertEqual(db.execute('SELECT enabled,uuid FROM online_leaderboard').fetchone(), (0, None))
+
+    def test_nonempty_server_bound_state_prevents_stranding_or_deleting_it(self):
+        for table in ('leaderboard_character_protocol', 'leaderboard_character_consent',
+                      'leaderboard_character_baselines', 'leaderboard_character_events',
+                      'leaderboard_character_submitted_matches', 'leaderboard_character_future_state',
+                      'leaderboard_baseline_state', 'leaderboard_baseline_events', 'character_rich_consent'):
+            with self.subTest(table=table):
+                with closing(sqlite3.connect(self.user)) as db, db:
+                    db.execute(f'CREATE TABLE {table} (fixture TEXT)')
+                    db.execute(f'INSERT INTO {table} VALUES (?)', ('preserved',))
+                with self.assertRaisesRegex(MigrationError, 'pending_operations'):
+                    migrate(self.settings, self.user, 'https://eldenringpvp.com')
+                with closing(sqlite3.connect(self.settings)) as db:
+                    self.assertEqual(db.execute('SELECT enabled,uuid,token,server_url FROM online_leaderboard').fetchone(),
+                                     (1, 'old-uuid', b'encrypted-token', 'http://127.0.0.1:8000'))
+                    self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='online_leaderboard_archived_identities'").fetchone())
+                with closing(sqlite3.connect(self.user)) as db, db:
+                    self.assertEqual(db.execute(f'SELECT fixture FROM {table}').fetchall(), [('preserved',)])
+                    db.execute(f'DROP TABLE {table}')
+
     def test_refuses_current_or_missing_destination_data(self):
         with self.assertRaisesRegex(MigrationError, 'already_current'):
             migrate(self.settings, self.user, 'http://127.0.0.1:8000')

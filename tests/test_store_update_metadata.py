@@ -19,6 +19,9 @@ class InlineThread:
 
 class StoreUpdateMetadataTests(unittest.TestCase):
     def setUp(self):
+        guard = patch.object(store_update.local_test, 'public_transport_blocked', return_value=False)
+        guard.start()
+        self.addCleanup(guard.stop)
         names = ('_REQUIRED', '_PENDING', '_AVAILABLE_VERSION', '_AVAILABLE_VERSION_SOURCE',
                  '_METADATA_STARTED', '_METADATA_LOOKUP_PENDING')
         self.original = {name: getattr(store_update, name) for name in names}
@@ -45,6 +48,15 @@ class StoreUpdateMetadataTests(unittest.TestCase):
             self.assertFalse(store_update._start_indicative_version_lookup())
         fetch.assert_not_called()
         self.assertIsNone(store_update.get_version_status()['available_version'])
+
+    def test_non_store_never_starts_public_metadata_lookup(self):
+        store_update._PENDING = True
+        fetch = Mock(return_value='1.0.12.0')
+        with patch.object(store_update.local_test, 'public_transport_blocked', return_value=True), \
+                patch.dict(sys.modules, {'application._private_store_version': self.provider(fetch)}), \
+                patch.object(store_update.threading, 'Thread', InlineThread):
+            self.assertFalse(store_update._start_indicative_version_lookup())
+        fetch.assert_not_called()
 
     def test_startup_and_periodic_errors_do_not_query_provider(self):
         fetch = Mock(return_value='1.0.12.0')

@@ -128,8 +128,8 @@
     }
     fieldInfo('#game_language', 'help_game_language', 'Choisit la langue utilisée pour reconnaître les messages du jeu, sans modifier ses réglages.');
     fieldInfo('#interface_language', 'help_interface_language', 'Choisit la langue de l’interface indépendamment de celle du jeu.');
-    fieldInfo('#capture_speed', 'help_capture_interval', 'Fixe le délai minimum entre deux analyses de l’écran. Un délai plus long réduit la fréquence de capture et peut manquer des notifications brèves.');
     fieldInfo('#auto_game_start', 'help_auto_game_specific', 'Lance le suivi lorsque la fenêtre du jeu apparaît. Le tracker ne lance pas le jeu.', [document.getElementById('auto_game_start_help')].filter(Boolean));
+    fieldInfo('#steam_game_launch', 'steam_game_launch', 'Lancer le tracker avec Elden Ring', [document.getElementById('steam_game_launch_retry_hint')].filter(Boolean));
     fieldInfo('.auto_start', 'help_auto_tracker_specific', 'Démarre le suivi au chargement de l’interface du tracker, sans lancer le jeu.');
     const specificHelp = {
         '#notify_monitor_error':['help_notify_error', 'Affiche une notification Windows si une erreur interrompt la capture ou le suivi.'],
@@ -138,16 +138,16 @@
         '.resolution':['help_resolution', 'Indique la résolution détectée de l’écran principal de Windows, en pixels. Cette valeur est informative.'],
         '.zoomWindow':['help_windows_scale', 'Indique le facteur de mise à l’échelle détecté dans Windows. Ce réglage se modifie dans Windows.'],
         '#display_scale':['help_display_scale', 'Agrandit ou réduit l’interface du tracker et ses textes dans ce navigateur, sans changer la taille du jeu.'],
-        '#display_arabesques':['help_arabesques', 'Règle l’opacité des arabesques du panneau de profil : à 0 %, elles sont masquées.'],
+        '#display_arabesques':['help_arabesques', 'Règle l’opacité des ornements du panneau de profil : à 0 %, ils sont masqués.'],
         '#display_reduce_motion':['help_motion', 'Réduit les animations de l’interface pour limiter les mouvements à l’écran.'],
-        '#display_legend':['help_show_legend', 'Affiche ou masque ta légende dans le panneau de profil sans supprimer son texte.'],
+        '#display_legend':['help_show_legend', 'Affiche ou masque votre légende dans le panneau de profil sans supprimer son texte.'],
         '#steam_show_name':['help_steam_name', 'Affiche ou masque les noms des profils Steam détectés dans la liste des joueurs.'],
         '#steam_show_country':['help_steam_country', 'Affiche ou masque le pays associé à une adresse réseau lorsqu’il peut être déterminé.'],
         '#steam_show_ping':['help_steam_ping_display', 'Affiche ou masque le ping disponible dans la liste des joueurs Steam, sans modifier sa mesure.'],
-        '#notification_top':['help_notification_top', 'Déplace la limite haute de la zone analysée en mode manuel. Place-la juste au-dessus du bandeau de notification.'],
-        '#notification_bottom':['help_notification_bottom', 'Déplace la limite basse de la zone analysée en mode manuel. Laisse assez de place pour un bandeau de deux lignes.'],
-        '#profile_capture_start':['help_profile_capture', 'Lit le pseudo, le niveau et l’image du personnage depuis l’écran « Quitter la partie » du jeu. Vérifie l’aperçu avant d’enregistrer.'],
-        '#profile_legend':['help_profile_legend', 'Enregistre une courte phrase personnelle pour ton panneau de profil. Son affichage se règle séparément.']
+        '#notification_top':['help_notification_top', 'Déplace la limite haute de la zone analysée en mode manuel. Placez-la juste au-dessus du bandeau de notification.'],
+        '#notification_bottom':['help_notification_bottom', 'Déplace la limite basse de la zone analysée en mode manuel. Laissez assez de place pour un bandeau de deux lignes.'],
+        '#profile_capture_start':['help_profile_capture', 'Après sélection du personnage, son pseudo et son niveau viennent d’une copie de la sauvegarde du jeu. Ouvrez « Quitter la partie » dans le jeu sans quitter pour récupérer son avatar, puis vérifiez l’aperçu avant d’enregistrer.'],
+        '#profile_legend':['help_profile_legend', 'Enregistre une courte phrase personnelle pour votre panneau de profil. Son affichage se règle séparément.']
     };
     Object.entries(specificHelp).forEach(([selector, description]) => fieldInfo(selector, ...description));
 
@@ -156,11 +156,11 @@
     const steamEnabled = document.getElementById('steam_peer_enabled');
     if (steamHelp && steamEnabled && steamEnabled.closest('.form_single')) {
         steamHelp.dataset.i18n = 'help_steam_detection';
-        steamHelp.dataset.i18nFr = 'Active la détection des profils Steam connectés à ta session de jeu. Les profils Steam ne sont pas automatiquement associés aux personnages du jeu.';
+        steamHelp.dataset.i18nFr = 'Permet de détecter les profils Steam connectés à votre session de jeu. Les profils Steam ne sont pas automatiquement associés aux personnages du jeu.';
         steamHelp.textContent = window.uiT ? window.uiT(steamHelp.dataset.i18n, steamHelp.dataset.i18nFr) : steamHelp.dataset.i18nFr;
         attachInfo(steamEnabled.closest('.form_single'), [steamHelp], 'settings_info_steam_enabled');
     } else {
-        fieldInfo('#steam_peer_enabled', 'steam_settings_help', 'Lance le jeu puis laisse Steam ouvert. Les noms affichés sont les profils Steam ; les personnages et les rôles peuvent être différents. Le ping peut être indisponible.');
+        fieldInfo('#steam_peer_enabled', 'steam_settings_help', 'Lancez le jeu puis laissez Steam ouvert. Les noms affichés sont les profils Steam ; les personnages et les rôles peuvent être différents. Le ping peut être indisponible.');
     }
     const pingHelp = document.getElementById('steam_ping_help');
     if (pingHelp) {

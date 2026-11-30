@@ -3,22 +3,47 @@ import hashlib
 import hmac
 import re
 import sqlite3
+import sys
 import time
 import unicodedata
 from contextlib import closing
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from application.init import database_capture
 from application.secur import decrypt_value, encrypt_value, encryption_key
 
 
 def _connect():
-    con = sqlite3.connect(database_capture, timeout=10)
+    con = sqlite3.connect(database_capture, timeout=10, uri=True)
+    con.execute('BEGIN IMMEDIATE')
+    existed = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='player_sightings'").fetchone() is not None
     con.execute('''CREATE TABLE IF NOT EXISTS player_sightings (
         id INTEGER PRIMARY KEY, name BLOB NOT NULL, name_key TEXT NOT NULL,
         role TEXT NOT NULL, relation TEXT NOT NULL, mode TEXT NOT NULL,
-        event TEXT NOT NULL, observed_at TEXT NOT NULL
+        event TEXT NOT NULL, observed_at TEXT NOT NULL, character_id TEXT,
+        legacy_candidate INTEGER NOT NULL DEFAULT 0
     )''')
+    if 'character_id' not in {row[1] for row in con.execute('PRAGMA table_info(player_sightings)')}:
+        try:
+            con.execute('ALTER TABLE player_sightings ADD COLUMN character_id TEXT')
+        except sqlite3.OperationalError as error:
+            if 'duplicate column' not in str(error).lower():
+                raise
+    if 'legacy_candidate' not in {row[1] for row in con.execute('PRAGMA table_info(player_sightings)')}:
+        con.execute('ALTER TABLE player_sightings ADD COLUMN legacy_candidate INTEGER NOT NULL DEFAULT 0')
+        if existed:
+            # Freeze exactly the rows present before this schema upgrade.
+            con.execute('UPDATE player_sightings SET legacy_candidate=1 WHERE character_id IS NULL')
+    if con.execute('SELECT 1 FROM player_sightings WHERE legacy_candidate=1 LIMIT 1').fetchone():
+        try:
+            from application.character_data_scope import legacy_character
+            legacy = legacy_character()
+        except ValueError:
+            legacy = None
+        if legacy is not None:
+            con.execute('UPDATE player_sightings SET character_id=?,legacy_candidate=0 '
+                        'WHERE legacy_candidate=1 AND character_id IS NULL', (legacy,))
     con.execute('CREATE INDEX IF NOT EXISTS player_sightings_lookup ON player_sightings (name_key, role, relation, mode, observed_at)')
     con.execute('CREATE INDEX IF NOT EXISTS player_sightings_event_lookup ON player_sightings (name_key, role, event, observed_at DESC)')
     con.commit()
@@ -112,6 +137,19 @@ def parse_sightings(text, mode, mode_detected, in_combat=True):
 
 def record_sighting(sighting, observed_at=None):
     """Coalesce repeated frames without merging separate arrivals."""
+    # Selection takes this guard before monitor locks. Never wait for it here:
+    # on contention an observation is retained in the unattributed view.
+    online = sys.modules.get('application.online_leaderboard')
+    guard = getattr(online, '_CHARACTER_SELECTION_LOCK', None)
+    guarded = bool(guard and guard.acquire(blocking=False))
+    try:
+        return _record_sighting(sighting, observed_at, guarded)
+    finally:
+        if guarded:
+            guard.release()
+
+
+def _record_sighting(sighting, observed_at, guarded):
     if sighting['role'] == 'ally' and (sighting['relation'] != 'ally' or sighting['mode'] != 'Defense'):
         raise ValueError('An invoked ally must belong to Defense')
     observed = datetime.fromisoformat(observed_at) if observed_at else datetime.now()
@@ -119,11 +157,30 @@ def record_sighting(sighting, observed_at=None):
     name = unicodedata.normalize('NFKC', sighting['name']).strip()
     key = hmac.new(encryption_key(), name.casefold().encode('utf-8'), hashlib.sha256).hexdigest()
     with closing(_connect()) as con:
+        attached = False
+        try:
+            if not guarded:
+                raise ImportError('selection guard unavailable')
+            from application.init import database_user
+            uri = Path(database_user).resolve().as_uri() + '?mode=ro'
+            con.execute('ATTACH DATABASE ? AS sighting_owner', (uri,))
+            attached = True
+        except (ImportError, AttributeError, sqlite3.Error, OSError):
+            # Preserve the observation as unattributed when ownership cannot
+            # be verified; never guess from a name or from historical scores.
+            pass
         con.execute('BEGIN IMMEDIATE')
+        owner = None
+        if attached:
+            try:
+                from application.character_data_scope import current_character_on_connection
+                owner = current_character_on_connection(con, 'sighting_owner')
+            except ValueError:
+                pass
         previous = con.execute('''SELECT id, observed_at, relation, mode FROM player_sightings
-            WHERE name_key=? AND role=? AND event=? AND observed_at<=?
+            WHERE name_key=? AND role=? AND event=? AND observed_at<=? AND character_id IS ?
             ORDER BY observed_at DESC, id DESC LIMIT 1''',
-            (key, sighting['role'], sighting['event'], timestamp)).fetchone()
+            (key, sighting['role'], sighting['event'], timestamp, owner)).fetchone()
         new_defense_cycle = False
         if (previous and sighting['role'] == 'invader' and sighting['relation'] == 'opponent'
                 and sighting['mode'] == 'Defense' and sighting['event'] in ('invaded', 'died')):
@@ -132,8 +189,8 @@ def record_sighting(sighting, observed_at=None):
             intervening = 'invaded' if sighting['event'] == 'died' else 'died'
             new_defense_cycle = bool(con.execute('''SELECT 1 FROM player_sightings
                 WHERE name_key=? AND role='invader' AND relation='opponent' AND mode='Defense'
-                AND event=? AND id>? AND observed_at<=? LIMIT 1''',
-                (key, intervening, previous[0], timestamp)).fetchone())
+                AND event=? AND id>? AND observed_at<=? AND character_id IS ? LIMIT 1''',
+                (key, intervening, previous[0], timestamp, owner)).fetchone())
         if previous and not new_defense_cycle and 0 <= (observed - datetime.fromisoformat(previous[1])).total_seconds() < 45:
             if previous[2] == 'unknown' and sighting['relation'] != 'unknown':
                 con.execute('UPDATE player_sightings SET relation=?, mode=? WHERE id=?',
@@ -148,8 +205,8 @@ def record_sighting(sighting, observed_at=None):
                 con.commit()
                 return False
         con.execute('''INSERT INTO player_sightings
-            (name, name_key, role, relation, mode, event, observed_at) VALUES (?,?,?,?,?,?,?)''',
-            (encrypt_value(name), key, sighting['role'], sighting['relation'], sighting['mode'], sighting['event'], timestamp))
+            (name, name_key, role, relation, mode, event, observed_at, character_id) VALUES (?,?,?,?,?,?,?,?)''',
+            (encrypt_value(name), key, sighting['role'], sighting['relation'], sighting['mode'], sighting['event'], timestamp, owner))
         con.commit()
     return True
 
@@ -213,9 +270,17 @@ def _resolve_hunter_episodes(sightings):
     return sightings
 
 
-def read_sightings():
+_ALL_CHARACTERS = object()
+
+
+def read_sightings(character_id=_ALL_CHARACTERS):
     with closing(_connect()) as con:
-        rows = con.execute('SELECT name, role, relation, mode, event, observed_at FROM player_sightings ORDER BY id').fetchall()
+        query = 'SELECT name, role, relation, mode, event, observed_at FROM player_sightings'
+        params = ()
+        if character_id is not _ALL_CHARACTERS:
+            query += ' WHERE character_id IS ?'
+            params = (character_id,)
+        rows = con.execute(query + ' ORDER BY id', params).fetchall()
     sightings = [{'name': decrypt_value(row[0]).decode('utf-8'), 'role': row[1], 'relation': row[2],
                   'mode': row[3], 'event': row[4], 'date': row[5]} for row in rows]
     return _resolve_hunter_episodes(sightings)

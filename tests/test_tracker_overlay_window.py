@@ -11,6 +11,224 @@ from application import tracker_overlay_window as overlay
 
 
 class OverlayWindowTests(unittest.TestCase):
+    def test_named_results_keep_full_opponent_and_closing_mark_together(self):
+        with patch.object(overlay, '_measure_text', side_effect=lambda value, _: len(value)):
+            cases = (
+                ('Vous remportez la victoire contre -RAGE- !', '-RAGE-', 39, '-RAGE- !'),
+                ('Vous remportez la victoire contre Elden Lord !', 'Elden Lord', 41, 'Elden Lord !'),
+                ('Victory against 小磊!', '小磊', 17, '小磊!'),
+                ('Victoire contre Victoire !', 'Victoire', 22, 'Victoire !'),
+            )
+            for sentence, opponent, width, tail in cases:
+                with self.subTest(sentence=sentence):
+                    lines = overlay._wrap_event(sentence + '\nDurée : 30 s', width, 18, opponent)
+                    self.assertIn(tail, lines)
+                    self.assertNotIn('!', lines)
+                    self.assertEqual(' '.join(lines), sentence + ' Durée : 30 s')
+                    self.assertTrue(all(len(line) <= width for line in lines))
+
+    def test_very_long_named_result_retains_punctuation_without_truncation(self):
+        with patch.object(overlay, '_measure_text', side_effect=lambda value, _: len(value)):
+            for separator in (' ', ''):
+                sentence = 'Gagné contre ' + 'A' * 30 + separator + '!'
+                lines = overlay._wrap_event(sentence, 10, 18, 'A' * 30)
+                self.assertNotIn('!', lines)
+                self.assertTrue(lines[-1].endswith(separator + '!'))
+                self.assertEqual(''.join(''.join(lines).split()), ''.join(sentence.split()))
+                self.assertTrue(all(len(line) <= 10 for line in lines))
+
+    def test_unrelated_event_wraps_as_before_without_a_structured_opponent(self):
+        message = 'Texte quelconque avec ponctuation !'
+        with patch.object(overlay, '_measure_text', side_effect=lambda value, _: len(value)):
+            self.assertEqual(overlay._wrap_event(message, 15, 18),
+                             overlay._wrap_measured(message, 15, 18, max_lines=None))
+
+    def test_minimal_event_is_left_aligned_uses_custom_color_and_has_no_banner(self):
+        view = self.scene()
+        view.update(event='Victoire complète\nDurée de votre duel : 38 s', cards=[])
+        options = overlay._scene_options({'event_style': 'minimal', 'text_color': '#123456',
+                                         'show_status': False, 'show_mode': False, 'show_peers': False})
+        for kind in ('victory', 'defeat', 'unexpected', 'draw', 'default'):
+            with self.subTest(kind=kind):
+                view['event_kind'] = kind
+                plan = overlay._scene_plan(view, options, (0, 0, 1920, 1080))
+                self.assertIsNone(plan['event_banner'])
+                self.assertEqual([value for value, _, _ in plan['entries']], ['Victoire complète', 'Durée de votre duel : 38 s'])
+                self.assertTrue(all(rect[0] == overlay._MARGIN and color == '#123456' for _, rect, color in plan['entries']))
+        self.assertEqual(overlay._scene_options({'event_style': 'invalid'})['event_style'], 'styled')
+        self.assertIsNotNone(overlay._scene_plan(view, dict(options, event_style='styled'), (0, 0, 1920, 1080))['event_banner'])
+
+    def test_minimal_long_event_keeps_full_text_across_pages(self):
+        view = self.scene()
+        view.update(event=' '.join(['Rencontre très longue'] * 30), event_kind='defeat', cards=[])
+        options = overlay._scene_options({'event_style': 'minimal', 'show_status': False,
+                                         'show_mode': False, 'show_peers': False, 'text_color': '#123456'})
+        first = overlay._scene_plan(view, options, (0, 0, 300, 140))
+        self.assertGreater(first['event_page_count'], 1)
+        lines = []
+        for page in range(first['event_page_count']):
+            plan = overlay._scene_plan(view, options, (0, 0, 300, 140), page)
+            self.assertIsNone(plan['event_banner'])
+            page_lines = [value for value, _, _ in plan['entries']]
+            if page_lines and page_lines[-1] == f"{page + 1} / {first['event_page_count']}":
+                page_lines.pop()
+            lines.extend(page_lines)
+        self.assertEqual(' '.join(lines), view['event'])
+
+    def test_switching_event_style_updates_the_visible_overlay(self):
+        class Stop:
+            count = 0
+            def is_set(self): return self.count >= 2
+            def wait(self, _): self.count += 1
+        view = self.scene()
+        view.update(event='Victoire', event_kind='victory')
+        provider = Mock(side_effect=[{'lines': ['event'], 'view': view, 'options': {'event_style': 'styled'}},
+                                     {'lines': ['event'], 'view': view, 'options': {'event_style': 'minimal'}}])
+        window = overlay.OverlayWindow(provider)
+        with ExitStack() as stack:
+            self._window_mocks(stack)
+            stack.enter_context(patch.object(overlay, '_exclude_from_capture', return_value=True))
+            stack.enter_context(patch.object(overlay, '_monitor_rect', return_value=(0, 0, 1920, 1080)))
+            render = stack.enter_context(patch.object(overlay, '_render_scene_layer'))
+            window._run(Stop())
+            self.assertEqual(render.call_count, 2)
+            self.assertIsNotNone(render.call_args_list[0].args[1]['event_banner'])
+            self.assertIsNone(render.call_args_list[1].args[1]['event_banner'])
+
+    def test_event_banner_wraps_full_message_and_preserves_breaks(self):
+        view = self.scene()
+        view.update(event=' '.join(['Rencontre'] * 45) + '\nDurée de votre duel : 38 s', event_kind='victory', cards=[])
+        options = overlay._scene_options({'show_peers': False, 'show_status': False, 'show_mode': False})
+        plan = overlay._scene_plan(view, options, (0, 0, 1920, 1080))
+        event = [value for value, _, color in plan['entries'] if color == '#c5d3a2']
+        self.assertGreater(len(event), 4)
+        self.assertEqual(' '.join(event), ' '.join(view['event'].split()))
+        self.assertTrue(any(value.startswith('Durée de votre duel') for value in event))
+        self.assertEqual(plan['event_banner'][1], 'victory')
+        self.assertLessEqual(plan['bounds'][1] + plan['bounds'][3], 1080)
+
+    def test_system_status_color_uses_structured_state_and_respects_minimal_mode(self):
+        view = self.scene()
+        view.update(event='', cards=[])
+        options = overlay._scene_options({'show_status': True, 'show_peers': False,
+                                          'show_mode': False, 'show_event': False, 'text_color': '#123456'})
+        for kind in ('tracking', 'stopped', 'starting', 'waiting_game', 'game_hidden', 'error', 'fight', 'capture_paused'):
+            with self.subTest(status=kind):
+                view['status_kind'] = kind
+                plan = overlay._scene_plan(view, options, (0, 0, 1920, 1080))
+                expected = '#e9cb82' if kind in ('tracking', 'stopped') else '#123456'
+                self.assertTrue(plan['entries'])
+                self.assertTrue(all(color == expected for _, _, color in plan['entries']))
+                minimal = overlay._scene_plan(view, dict(options, event_style='minimal'), (0, 0, 1920, 1080))
+                self.assertTrue(all(color == '#123456' for _, _, color in minimal['entries']))
+
+    def test_localized_named_victory_keeps_green_text_and_duration(self):
+        from application import tracker_overlay_event
+        tracker_overlay_event.clear()
+        self.addCleanup(tracker_overlay_event.clear)
+        tracker_overlay_event.publish_html(
+            'Vous remportez la victoire contre 小磊 !<br>Durée de votre duel : 30 s',
+            language='fra', kind='victory', opponent='小磊',
+            renderer=lambda language: 'Victory against 小磊!<br>Duel duration: 30 s')
+        options = overlay._scene_options({'show_status': False, 'show_peers': False,
+                                          'show_mode': False, 'text_opacity': 50})
+        for language, expected in (('fra', 'Durée de votre duel : 30 s'), ('eng', 'Duel duration: 30 s')):
+            with self.subTest(language=language):
+                snapshot = tracker_overlay_event.snapshot(language)
+                view = self.scene()
+                view.update(event=snapshot['text'], event_kind=snapshot['kind'],
+                            event_opponent=snapshot['opponent'], cards=[])
+                plan = overlay._scene_plan(view, options, (0, 0, 1920, 1080))
+                self.assertEqual(plan['event_banner'][1], 'victory')
+                self.assertTrue(all(color == '#c5d3a2' for _, _, color in plan['entries']))
+                text = ' '.join(value for value, _, _ in plan['entries'])
+                self.assertIn('小磊', text)
+                self.assertIn(expected, text)
+                self.assertEqual(options['text_opacity'], 50)
+
+    def test_event_banners_keep_type_and_opacity_preferences(self):
+        view = self.scene()
+        view.update(event='Texte de notification complet', cards=[])
+        options = overlay._scene_options({'show_peers': False, 'show_status': False, 'show_mode': False,
+                                          'background_opacity': 80, 'text_opacity': 100, 'text_color': '#c7c7c7'})
+        for kind, color in (('victory', '#c5d3a2'), ('defeat', '#c46b59'), ('unexpected', '#df9b59'),
+                            ('draw', '#c7c7c7'), ('default', '#c7c7c7')):
+            with self.subTest(kind=kind):
+                view['event_kind'] = kind
+                plan = overlay._scene_plan(view, options, (0, 0, 1920, 1080))
+                self.assertEqual(plan['event_banner'][1], kind)
+                self.assertIn(color, [entry[2] for entry in plan['entries']])
+                rect, _ = plan['event_banner']
+                x, y = (rect[0] + rect[2]) // 2, rect[1]
+                image = overlay._scene_base(plan, options, True)
+                self.assertNotEqual(image.getpixel((x, y)), overlay._rgb(options['background_color']) + (204,))
+                transparent = dict(options, text_opacity=0, background_opacity=0)
+                hidden = overlay._scene_base(plan, transparent, True)
+                # Text opacity only changes glyphs; decorative borders remain.
+                self.assertGreater(hidden.getpixel((x, y))[3], 0)
+                self.assertEqual(hidden.getpixel((x, (rect[1] + rect[3]) // 2))[3], 0)
+        self.assertIsNone(overlay._scene_plan(view, dict(options, show_event=False), (0, 0, 1920, 1080))['event_banner'])
+
+    def test_small_monitor_paginates_full_event_and_prioritizes_it_over_cards(self):
+        view = self.scene()
+        view.update(event=' '.join(['Une rencontre très longue'] * 30), event_kind='defeat')
+        options = overlay._scene_options({'font_size': 18, 'position': 'bottom_left'})
+        plan = overlay._scene_plan(view, options, (0, 0, 300, 240))
+        self.assertGreater(plan['event_page_count'], 1)
+        texts = []
+        for page in range(plan['event_page_count']):
+            part = overlay._scene_plan(view, options, (0, 0, 300, 240), page)
+            event = [value for value, _, color in part['entries'] if color == '#c46b59']
+            self.assertTrue(event)
+            self.assertEqual(event[-1], str(page + 1) + ' / ' + str(plan['event_page_count']))
+            texts.extend(event[:-1])
+            self.assertEqual(part['visible_cards'], 0)
+            self.assertEqual(part['bounds'], plan['bounds'])
+            self.assertLessEqual(part['bounds'][1] + part['bounds'][3], 240)
+        self.assertEqual(' '.join(texts), ' '.join(view['event'].split()))
+
+    def test_long_event_cycles_automatically_and_new_event_resets_the_page(self):
+        class Stop:
+            count = 0
+            def is_set(self): return self.count >= 3
+            def wait(self, _): self.count += 1
+        first = self.scene()
+        first['event'] = ' '.join(['Une rencontre très longue'] * 30)
+        first['event_kind'] = 'defeat'
+        changed = dict(first, event=first['event'] + ' autre événement')
+        provider = Mock(side_effect=[{'lines':['event'], 'view':first},
+                                     {'lines':['event'], 'view':first},
+                                     {'lines':['event'], 'view':changed}])
+        window = overlay.OverlayWindow(provider)
+        clock = SimpleNamespace(monotonic=Mock(side_effect=[0, 0, 7, 8]))
+        with ExitStack() as stack:
+            self._window_mocks(stack)
+            stack.enter_context(patch.object(overlay, 'time', clock))
+            stack.enter_context(patch.object(overlay, '_exclude_from_capture', return_value=True))
+            stack.enter_context(patch.object(overlay, '_monitor_rect', return_value=(0, 0, 300, 240)))
+            render = stack.enter_context(patch.object(overlay, '_render_scene_layer'))
+            window._run(Stop())
+            self.assertEqual(render.call_count, 3)
+            self.assertEqual([call.args[1]['event_page'] for call in render.call_args_list], [0, 1, 0])
+
+    def test_extremely_short_monitor_reserves_space_for_event_before_header_and_peers(self):
+        view = self.scene()
+        view.update(event='Texte vraiment important à afficher entièrement', event_kind='victory')
+        options = overlay._scene_options({'font_size': 18})
+        first = overlay._scene_plan(view, options, (0, 0, 300, 75))
+        self.assertIsNone(first['status_y'])
+        self.assertEqual(first['visible_cards'], 0)
+        result = []
+        for page in range(first['event_page_count']):
+            plan = overlay._scene_plan(view, options, (0, 0, 300, 75), page)
+            values = [value for value, _, color in plan['entries'] if color == '#c5d3a2']
+            self.assertTrue(values)
+            if first['event_page_count'] > 1 and values[-1] == str(page + 1) + ' / ' + str(first['event_page_count']):
+                values.pop()
+            result.extend(values)
+            self.assertLessEqual(plan['bounds'][1] + plan['bounds'][3], 75)
+        self.assertEqual(' '.join(result), view['event'])
+
     def test_personal_tags_and_favourite_are_independent(self):
         view = self.scene()
         view['cards'][0].update(favourite=True, tags=[{'name':'Ami Steam','color':'#3b8db7'}, {'name':'Rival','color':'#dc6a6a'}])
@@ -680,7 +898,7 @@ class OverlayWindowTests(unittest.TestCase):
              patch.object(overlay.ctypes, 'memmove', side_effect=record):
             for opacity in (0, 50, 100):
                 options = overlay._scene_options({'background_opacity': 0, 'show_status': False,
-                                                   'show_avatars': False, 'text_opacity': opacity})
+                                                   'show_event': False, 'show_avatars': False, 'text_opacity': opacity})
                 plan = overlay._scene_plan(view, options, (0, 0, 1920, 1080))
                 colors = {entry[2] for entry in plan['entries']}
                 self.assertGreaterEqual(len(colors), 2)  # General text and colored ping.

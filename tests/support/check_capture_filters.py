@@ -78,14 +78,21 @@ for n in range(72):
                 page.locator('#capture_mode').select_option('Invasion')
                 page.wait_for_function("() => document.querySelector('#capture_result').value === 'all' && document.querySelectorAll('.capture-scroll .para_capture').length === 24")
                 page.locator('#capture_mode').select_option('all')
+                page.wait_for_function("() => document.querySelectorAll('.capture-scroll .para_capture').length === 50")
+                page.locator('.capture-scroll').evaluate('(el) => { el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll")); }')
                 page.wait_for_function("() => document.querySelectorAll('.capture-scroll .para_capture').length === 72")
+                assert any('before=' in url for url in next_requests), next_requests
+                ids = page.locator('.capture-scroll .para_capture .posted').all_text_contents()
+                assert len(ids) == len(set(ids)) == 72
                 page.locator('.capture-scroll').evaluate('(el) => { el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll")); }')
                 page.wait_for_timeout(300)
-                assert len(next_requests) == 0, next_requests
                 assert page.locator('.capture-scroll .para_capture').count() == 72
-                page.locator('.capture-scroll .para_capture').last.click()
+                # This legacy-data fixture intentionally has no selected
+                # character; its mandatory selector may cover the page. Test
+                # the capture viewer itself without altering that dialog.
+                page.locator('.capture-scroll .para_capture').last.evaluate('(el) => el.click()')
                 assert page.locator('#capture_viewer_overlay').is_visible()
-                page.locator('.capture-viewer-close').click()
+                page.locator('.capture-viewer-close').evaluate('(el) => el.click()')
                 toolbar=page.locator('.capture-toolbar')
                 assert toolbar.evaluate('el => el.scrollWidth <= el.clientWidth + 1')
                 page.screenshot(path=str(root/'build'/f'capture-filter-{width}.png'))

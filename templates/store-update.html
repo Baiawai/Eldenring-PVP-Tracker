@@ -27,7 +27,26 @@
                 <dd><bdi id="update-available-version" data-source="{{ available_version_source | default('', true) }}">{{ available_version | default(unavailable_label | default('Indisponible', true), true) }}</bdi></dd>
             </div>
         </dl>
-        <a class="update-button" href="{{ store_url }}">{{ action }}</a>
+        <div class="update-actions"
+             data-checking="{{ direct_checking | default('Préparation de la mise à jour…', true) }}"
+             data-downloading="{{ direct_downloading | default('Téléchargement de la mise à jour…', true) }}"
+             data-installing="{{ direct_installing | default('Installation de la mise à jour…', true) }}"
+             data-completed="{{ direct_completed | default('Mise à jour téléchargée et installée. Fermez le tracker puis ouvrez-le depuis le menu Démarrer.', true) }}"
+             data-error="{{ direct_error | default('La mise à jour a échoué. Réessayez ou ouvrez Microsoft Store.', true) }}"
+             data-canceled="{{ direct_canceled | default('Mise à jour annulée. Réessayez ou ouvrez Microsoft Store.', true) }}"
+             data-unavailable="{{ direct_unavailable | default('La mise à jour directe est indisponible. Ouvrez Microsoft Store.', true) }}"
+             data-disconnected="{{ direct_disconnected | default('La connexion au tracker est interrompue. L’installation est peut-être en cours. Windows peut le relancer automatiquement ; sinon, ouvrez-le depuis le menu Démarrer.', true) }}"
+             data-retry="{{ direct_retry | default('Réessayer', true) }}">
+            <button class="update-button update-direct" type="button">{{ direct_action | default('Mettre à jour', true) }}</button>
+            <button class="update-button update-close" type="button" hidden>{{ direct_close | default('Fermer le tracker', true) }}</button>
+            <div class="update-progress" hidden>
+                <p class="update-progress-label" role="status" aria-live="polite"></p>
+                <progress class="update-progress-bar" max="100" aria-label="{{ direct_action | default('Mettre à jour', true) }}"></progress>
+                <span class="update-progress-value" aria-hidden="true"></span>
+            </div>
+            <p class="update-instruction">{{ direct_instruction | default('Windows peut demander deux confirmations : pour télécharger, puis installer. Il peut fermer et relancer le tracker pendant l’installation.', true) }}</p>
+        </div>
+        <a class="update-button update-store" href="{{ store_url }}">{{ action }}</a>
         <p class="update-instruction">{{ instruction }}</p>
     </main>
 </body>

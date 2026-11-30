@@ -39,6 +39,56 @@ from application.version import APP_VERSION
 from cryptography.fernet import Fernet
 client = module.app.test_client()
 
+# Character selection endpoints are registered on the real app, remain
+# session/origin protected, and do not copy a save merely by importing it.
+character_client = module.app.test_client()
+assert character_client.get('/characters/status').status_code == 403
+assert character_client.get('/', headers={'Accept-Language': 'fr'}).status_code == 200
+with patch.object(module.character_service_instance, 'status', return_value={'state': 'loading'}) as character_status:
+    assert character_client.get('/characters/status').get_json() == {'state': 'loading'}
+    character_status.assert_called_once_with()
+assert character_client.post('/characters/refresh', json={}, headers={'Origin':'https://example.com'}).status_code == 403
+
+# A copy still loading, an unconfirmed character, or failed recovery must
+# never start the capture worker (including starts requested by the tray).
+from application import character_recovery
+import threading
+gate_lock = threading.Lock()
+operation_lock = threading.Lock()
+gate_status = {'state': 'loading', 'requires_selection': True, 'selected': None}
+def simulated_character_status():
+    assert operation_lock.locked()
+    return gate_status.copy()
+character_gate = types.SimpleNamespace(_operation=operation_lock, _status_locked=simulated_character_status)
+with module.app.app_context(), \
+     patch.object(functions, 'character_service', character_gate), \
+     patch.object(functions, 'monitor_lock', gate_lock), \
+     patch.object(functions, 'run_monitor', False), \
+     patch.object(functions.store_update, 'is_pending', return_value=False), \
+     patch.object(functions.store_update, 'is_required', return_value=False), \
+     patch.object(functions.peer_tracking, 'passive_snapshot', return_value={}), \
+     patch.object(functions.peer_tracking, 'request_auto_ping'), \
+     patch('application.tracker_presence.notify_tracking'), \
+     patch.object(functions.threading, 'Thread') as capture_thread:
+    for state in ({'state': 'loading', 'requires_selection': True, 'selected': None},
+                  {'state': 'ready', 'requires_selection': True, 'selected': None}):
+        gate_status.update(state)
+        response, code = functions.start()
+        assert code == 409 and response.get_json()['error'] == 'character_selection_required'
+        assert not gate_lock.locked() and not operation_lock.locked()
+        capture_thread.assert_not_called()
+    gate_status.update(state='ready', requires_selection=False, selected={'id': 'fixture-character'})
+    with patch.object(character_recovery, 'startup_error', side_effect=[None, 'character_recovery_error']):
+        response, code = functions.start()
+        assert code == 409 and response.get_json()['error'] == 'character_recovery_error'
+        assert not gate_lock.locked() and not operation_lock.locked()
+        capture_thread.assert_not_called()
+    with patch.object(character_recovery, 'startup_error', return_value=None):
+        assert functions.start().get_json()['request'] == 'success'
+        assert gate_lock.locked() and not operation_lock.locked()
+        capture_thread.assert_called_once()
+        gate_lock.release()  # The mocked worker cannot release this lock.
+
 # Historical-avatar routes cannot be accessed by other pages or local clients
 # lacking the tracker session, and unknown Steam IDs never trigger a request.
 avatar_guard = module.app.test_client()
@@ -136,6 +186,8 @@ class OverlayTestWait:
 fake_tracking = types.SimpleNamespace(
     langue_select='eng', run_monitor=True, monitor_ready=True, monitor_error=False,
     game_running=True, game_detected=True, capture_available=True, fight=True, mode_select='Arena', mode_detected=True,
+    capture_session=types.SimpleNamespace(status={'backend': 'screen'}), steam_overlay_open=False,
+    capture_display=types.SimpleNamespace(overlay_blocks=lambda hwnd: fake_tracking.steam_overlay.has_overlay_indicators(hwnd)),
     get_foreground_window=lambda: 123,
     get_window_text=lambda hwnd: 'ELDEN RING™' if hwnd == 123 else '',
     steam_overlay=types.SimpleNamespace(has_overlay_indicators=lambda hwnd: False),
@@ -155,6 +207,9 @@ role_tracking.mode_select = 'Defense'
 role_tracking.langue_select = 'fra'
 role_tracking.peer_tracking = types.SimpleNamespace(passive_snapshot=lambda: {
     'status': 'active', 'enabled': True, 'peers': peer_data})
+# Load the notification worker before replacing threading.Event globally for
+# the overlay's single-cycle fixture; its wake event must stay a real event.
+from application import steam_observation_sync
 class OneOverlayCycle:
     def wait(self, _):
         raise StopIteration
@@ -237,11 +292,13 @@ with patch.object(functions, 'overlay_peer_roles', defense_roles), \
      patch.object(functions.cv2, 'imwrite', return_value=True), \
      patch.object(functions, 'record_sighting', side_effect=record_sighting_at_test_time) as record, \
      patch.object(functions, 'emit_tracking_event') as event, \
+     patch.object(functions.sound_notifications, 'notify') as sound, \
      patch.object(functions.time, 'time', return_value=1000) as clock:
     arrival = 'Le Doigt sanglant DuplicateTest a envahi votre monde !'
     functions.process_game_text(arrival, 'unused-test-image', None, notification_text=arrival)
     functions.process_game_text(arrival, 'unused-test-image', None, notification_text=arrival)
     assert [call.args[0] for call in event.call_args_list] == ['DuplicateTest a envahi votre monde']
+    sound.assert_called_once_with('defense_invader')
     assert record.call_count >= 1
     recorded = player_sightings.read_sightings()
     assert any(item['name'] == 'DuplicateTest' and item['role'] == 'invader' and
@@ -251,16 +308,19 @@ with patch.object(functions, 'overlay_peer_roles', defense_roles), \
     other = 'Le Doigt sanglant OtherTest a envahi votre monde !'
     functions.process_game_text(other, 'unused-test-image', None, notification_text=other)
     assert event.call_args.args[0] == 'Envahisseur arrivé : OtherTest'
+    assert sound.call_count == 2
 
     # A later independent arrival of the same name is not hidden indefinitely.
     clock.return_value = 1046
     functions.process_game_text(arrival, 'unused-test-image', None, notification_text=arrival)
     assert event.call_args.args[0] == 'Envahisseur arrivé : DuplicateTest'
+    assert sound.call_count == 3
 
     # The same observed name is a co-invader in Invasion, not a Defense start.
     functions.mode_select = 'Invasion'
     functions.process_game_text(arrival, 'unused-test-image', None, notification_text=arrival)
     assert event.call_args.args[0] == 'Autre envahisseur arrivé : DuplicateTest'
+    assert sound.call_count == 3
 
 # The overlay can use the unique, currently connected arena participant that
 # the existing history tracker observed, without reading or writing real data.
@@ -283,6 +343,7 @@ with patch.object(functions.steam_history, '_known', {}), \
     except StopIteration:
         pass
     assert tracker_overlay._view['cards'][0]['role'] == 'duelist'
+    assert tracker_overlay._view['status_kind'] == 'fight'
     arena_tracking.fight = False
     try:
         tracker_overlay._worker(arena_tracking)
@@ -294,6 +355,7 @@ with patch.object(functions.steam_history, '_known', {}), \
 # as soon as monitoring is stopped, starting, errored or unable to capture,
 # including when focus changes before the monitor has processed a new frame.
 overlay_window_fixtures = ExitStack()
+overlay_window_fixtures.enter_context(patch.object(tracker_overlay.win32gui, 'FindWindow', return_value=123))
 overlay_window_fixtures.enter_context(patch.object(tracker_overlay.win32gui, 'IsWindowVisible', side_effect=lambda hwnd: hwnd == 123))
 overlay_window_fixtures.enter_context(patch.object(tracker_overlay.win32gui, 'IsIconic', return_value=False))
 tracker_overlay._set_state(('test overlay',), 'running', options={'visibility_mode': 'capture'})
@@ -318,7 +380,7 @@ assert tracker_overlay._read_content(fake_tracking) == ('test overlay',)
 
 # Display policy uses independent foreground, window visibility and capture
 # signals. These are all mocked: no real window is opened or inspected.
-display_view = {'status': 'Running', 'labels': {'tracking': 'Tracker', 'capture_paused': 'Capture paused'}}
+display_view = {'status': 'Running', 'status_kind': 'tracking', 'labels': {'tracking': 'Tracker', 'capture_paused': 'Capture paused'}}
 def set_display_policy(mode):
     tracker_overlay._set_state(('Running', 'Mode : Arena'), 'running',
                                options={'visibility_mode': mode, 'show_status': True}, view=display_view)
@@ -326,12 +388,12 @@ def set_display_policy(mode):
 with patch.object(tracker_overlay.win32gui, 'FindWindow', return_value=123), \
      patch.object(tracker_overlay.win32gui, 'IsWindowVisible', return_value=True), \
      patch.object(tracker_overlay.win32gui, 'IsIconic', return_value=False):
-    for policy in ('capture', 'game_visible', 'always'):
+    for policy in ('capture', 'capture_background', 'game_foreground', 'game_visible', 'tracking', 'always'):
         set_display_policy(policy)
         content = tracker_overlay._window_content(fake_tracking)
         assert content['capture_active'] is True and content['view']['status'] == 'Running', policy
         assert tracker_overlay._read_content(fake_tracking) == content['lines']
-    # A lost foreground hides only capture mode; other modes show a red state.
+    # Screen capture cannot continue after losing focus; WGC can.
     with patch.object(fake_tracking, 'get_foreground_window', return_value=456):
         set_display_policy('capture')
         assert tracker_overlay._window_content(fake_tracking) == []
@@ -339,16 +401,36 @@ with patch.object(tracker_overlay.win32gui, 'FindWindow', return_value=123), \
             set_display_policy(policy)
             content = tracker_overlay._window_content(fake_tracking)
             assert content['capture_active'] is False and content['view']['status'] == 'Capture paused', policy
+            assert content['view']['status_kind'] == 'capture_paused'
             assert content['lines'][0] == 'Capture paused'
-            assert display_view['status'] == 'Running'  # shared state was not changed
+            assert display_view['status'] == 'Running' and display_view['status_kind'] == 'tracking'  # shared state was not changed
+        for policy in ('capture', 'capture_background', 'game_foreground'):
+            set_display_policy(policy)
+            assert tracker_overlay._window_content(fake_tracking) == [], policy
+        for policy in ('game_visible', 'tracking', 'always'):
+            set_display_policy(policy)
+            assert tracker_overlay._window_content(fake_tracking)['capture_active'] is False, policy
+        with patch.object(fake_tracking.capture_session, 'status', {'backend': 'wgc'}):
+            for policy in ('capture', 'game_foreground'):
+                set_display_policy(policy)
+                assert tracker_overlay._window_content(fake_tracking) == [], policy
+            for policy in ('capture_background', 'game_visible', 'tracking', 'always'):
+                set_display_policy(policy)
+                content = tracker_overlay._window_content(fake_tracking)
+                assert content['capture_active'] is True and content['view']['status'] == 'Running', policy
     # Steam overlay or stale/paused capture must turn the indicator red even
     # if Windows still considers the game window to be in the foreground.
     for context in (patch.object(fake_tracking.steam_overlay, 'has_overlay_indicators', return_value=True),
-                    patch.object(fake_tracking, 'capture_available', False)):
+                    patch.object(fake_tracking, 'capture_available', False),
+                    patch.object(fake_tracking, 'steam_overlay_open', True),
+                    patch.object(fake_tracking.capture_display, 'overlay_blocks', side_effect=OSError('unavailable')),
+                    patch.object(fake_tracking.capture_session, 'status', {'backend': 'waiting'}),
+                    patch.object(fake_tracking, 'capture_session', None)):
         with context:
-            set_display_policy('capture')
-            assert tracker_overlay._window_content(fake_tracking) == []
-            for policy in ('game_visible', 'always'):
+            for policy in ('capture', 'capture_background'):
+                set_display_policy(policy)
+                assert tracker_overlay._window_content(fake_tracking) == []
+            for policy in ('game_foreground', 'game_visible', 'tracking', 'always'):
                 set_display_policy(policy)
                 assert tracker_overlay._window_content(fake_tracking)['capture_active'] is False
     # Minimized or invisible game cannot produce capture, even if the last
@@ -356,7 +438,7 @@ with patch.object(tracker_overlay.win32gui, 'FindWindow', return_value=123), \
     for context in (patch.object(tracker_overlay.win32gui, 'IsWindowVisible', return_value=False),
                     patch.object(tracker_overlay.win32gui, 'IsIconic', return_value=True)):
         with context:
-            for policy in ('capture', 'game_visible'):
+            for policy in ('capture', 'capture_background', 'game_foreground', 'game_visible'):
                 set_display_policy(policy)
                 assert tracker_overlay._window_content(fake_tracking) == []
             set_display_policy('always')
@@ -370,6 +452,29 @@ with patch.object(tracker_overlay.win32gui, 'FindWindow', return_value=123), \
             for policy in ('game_visible', 'always'):
                 set_display_policy(policy)
                 assert tracker_overlay._window_content(fake_tracking)['capture_active'] is False
+            set_display_policy('tracking')
+            assert bool(tracker_overlay._window_content(fake_tracking)) is (attribute != 'run_monitor')
+    # A missing/unknown game is not a paused capture, and specific startup,
+    # error and waiting messages must survive asynchronous state changes.
+    for game_running in (False, None):
+        with patch.object(fake_tracking, 'game_running', game_running), \
+             patch.object(fake_tracking, 'capture_available', False):
+            set_display_policy('tracking')
+            content = tracker_overlay._window_content(fake_tracking)
+            assert content['capture_active'] is False
+            assert content['view']['status'] == 'Running' and content['view']['status_kind'] == 'tracking'
+    for kind in ('stopped', 'starting', 'error', 'waiting_game'):
+        specific = {'status': 'Specific state', 'status_kind': kind,
+                    'labels': {'capture_paused': 'Capture paused'}}
+        tracker_overlay._set_state(('Specific state',), 'running',
+                                   options={'visibility_mode': 'tracking', 'show_status': True}, view=specific)
+        with patch.object(fake_tracking, 'capture_available', False):
+            content = tracker_overlay._window_content(fake_tracking)
+            assert content['view']['status'] == 'Specific state' and content['view']['status_kind'] == kind
+            assert content['lines'] == ('Specific state',)
+    with patch.object(fake_tracking, 'game_running', True), patch.object(fake_tracking, 'capture_available', False):
+        set_display_policy('tracking')
+        assert tracker_overlay._window_content(fake_tracking)['view']['status_kind'] == 'capture_paused'
     with patch.object(fake_tracking, 'get_foreground_window', side_effect=OSError('unavailable')):
         set_display_policy('capture')
         assert tracker_overlay._window_content(fake_tracking) == []
@@ -391,7 +496,7 @@ with patch.object(tracker_overlay.win32gui, 'FindWindow', side_effect=OSError('u
     set_display_policy('game_visible')
     assert tracker_overlay._window_content(fake_tracking) == []
     set_display_policy('always')
-    assert tracker_overlay._window_content(fake_tracking)['capture_active'] is True
+    assert tracker_overlay._window_content(fake_tracking)['capture_active'] is False
 set_display_policy('unknown')
 assert tracker_overlay._window_content(fake_tracking) == []
 tracker_overlay._set_state((), 'disabled', options={'visibility_mode': 'always'})
@@ -674,7 +779,49 @@ with patch.dict(functions.array_stats, {'text': ''}), \
     assert 'message technique' in functions.array_stats['text']
     functions.emit_tracking_event('Victoire<br> Time: 12 s', opponent='A & B', opponent_source='game', outcome='victory')
     assert 'A & B' in tracker_overlay_event.latest()
+    assert tracker_overlay_event.snapshot().get('opponent') == 'A & B'
     assert 'Temps: 12 s' in tracker_overlay_event.latest(), repr(tracker_overlay_event.latest())
+tracker_overlay_event.clear()
+with patch.dict(functions.array_stats, {'text': ''}), \
+     patch.object(functions, 'langue_select', 'fra'), \
+     patch.object(functions, 'correspondly_active', functions.correspondly_fr), \
+     patch.object(functions, 'mode_detected', True), \
+     patch.object(functions, 'record_detection', return_value=1) as record:
+    for mode, label in (('Arena', 'Durée de votre duel'), ('Invasion', 'Durée de l’invasion'),
+                        ('Defense', 'Durée de présence de l’envahisseur')):
+        with patch.object(functions, 'mode_select', mode):
+            functions.emit_tracking_event(functions.correspondly_fr[0] + '<br> Time: 37 s', unexpected=True)
+            queued = functions.tracking_events[-1][1]
+            assert queued.startswith('<!--unexpected-end--><!--duration-mode:' + mode + '-->'), queued
+            assert tracker_overlay_event.snapshot()['kind'] == 'unexpected'
+            assert label + ': 37 s' in tracker_overlay_event.latest(), tracker_overlay_event.latest()
+            assert record.call_args.kwargs['metadata']['event_type'] == 'unexpected_end'
+    with patch.object(functions, 'mode_select', 'Invasion'):
+        functions.emit_tracking_event('<!--connection-correction-->Une erreur de connexion est survenue.', unexpected=True)
+        assert functions.tracking_events[-1][1].startswith('<!--connection-correction--><!--unexpected-end-->')
+        functions.emit_tracking_event('<!--invasion-no-result-->Retour dans votre monde…', unexpected=True)
+        assert functions.tracking_events[-1][1].startswith('<!--invasion-no-result--><!--unexpected-end-->')
+        functions.emit_tracking_event(functions.correspondly_fr[2])
+        assert '<!--unexpected-end-->' not in functions.tracking_events[-1][1]
+        assert tracker_overlay_event.snapshot()['kind'] == 'default'
+# Only future results with a known outcome receive structured result metadata.
+with patch.dict(functions.array_stats, {'text': ''}), \
+     patch.object(functions, 'correspondly_active', functions.correspondly_fr), \
+     patch.object(functions, 'record_detection', return_value=1) as record:
+    for index, outcome in ((10, 'victory'), (12, 'defeat'), (20, 'draw')):
+        functions.emit_tracking_event(functions.correspondly_fr[index], show_in_overlay=False)
+        assert record.call_args.kwargs['metadata'] == {'outcome': outcome}
+        functions.emit_tracking_event('résultat', opponent='Exemple', opponent_source='game',
+                                      outcome=outcome, show_in_overlay=False)
+        assert record.call_args.kwargs['metadata'] == {
+            'opponent': 'Exemple', 'opponent_source': 'game', 'outcome': outcome}
+    functions.emit_tracking_event('événement ordinaire', show_in_overlay=False)
+    assert record.call_args.kwargs['metadata'] is None
+    functions.emit_tracking_event(functions.correspondly_fr[10], unexpected=True, show_in_overlay=False)
+    assert record.call_args.kwargs['metadata'] == {'event_type': 'unexpected_end'}
+    functions.emit_tracking_event('résultat', outcome='victory', unexpected=True, show_in_overlay=False)
+    assert record.call_args.kwargs['metadata'] == {'event_type': 'unexpected_end'}
+
 tracker_overlay_event.clear()
 assert init.get_selected_language() == 'fra'
 with patch.object(functions, 'langue_select', 'eng'), \
@@ -813,6 +960,17 @@ for store_build in (False, True):
 state = client.get('/interval').get_json()
 assert state['fight'] is False and state['monitor_running'] is False
 
+# A failed character recovery must stop tracking before acquiring its lock or
+# changing session state, even when automatic game detection calls start itself.
+from application import character_recovery
+with patch.object(character_recovery, 'startup_error', return_value='character_recovery_error'):
+    response = client.post('/start')
+    assert response.status_code == 409 and response.get_json()['error'] == 'character_recovery_error'
+    assert functions.run_monitor is False and not functions.monitor_lock.locked()
+    with module.app.app_context():
+        response, status = functions.start()
+        assert status == 409 and response.get_json()['error'] == 'character_recovery_error'
+
 # Starting has to wait for a confirmed capture, and stopping hides it again.
 with patch.object(functions.peer_tracking, 'request_auto_ping'), \
      patch.object(functions.peer_tracking, 'cancel_auto_ping'), \
@@ -852,9 +1010,20 @@ with patch.object(functions, 'tracking_events', functions.deque(maxlen=512)), \
     assert second_client.get('/interval', headers={'X-Tracker-Events-After':'1'}).get_json()['datas']['text'] == 'synthetic-event'
     assert client.get('/interval', headers={'X-Tracker-Events-After':'-1'}).status_code == 400
     assert client.get('/interval', headers={'X-Tracker-Events-After':'invalid'}).status_code == 400
+    with patch.object(functions, 'mode_detected', True), patch.object(functions, 'mode_select', 'Arena'):
+        for mode in ('Arena', 'Invasion', 'Defense'):
+            functions.emit_tracking_event(functions.correspondly_active[10] + '<br> Time: 26 s', mode_override=mode)
+        functions.emit_tracking_event(functions.correspondly_active[10] + '<br> Time: 26 s', mode_override='Unknown')
+        mixed = client.get('/interval', headers={'X-Tracker-Events-After':'2'}).get_json()['datas']['text']
+        for mode in ('Arena', 'Invasion', 'Defense'):
+            assert '<!--duration-mode:' + mode + '-->' in mixed
+        assert '<!--duration-mode:Unknown-->' not in mixed
+        # Canonical history and legacy buffers keep the Time marker unchanged.
+        assert '<!--duration-mode:' not in functions.record_detection.call_args.args[0]
+        assert '<!--duration-mode:' not in functions.array_stats['text']
 
-# The Windows overlay signals gate capture without a separate Steam screenshot.
-# The first frame attempt is interrupted before any real images or OCR are used.
+# Screen rollback keeps the original foreground/Steam policy. Only synthetic
+# pixels are used; interrupt the first OCR attempt without touching the screen.
 for foreground, blocked, expected in ((True, False, True), (False, False, False), (True, True, False)):
     detector = types.SimpleNamespace(capture_blocked=blocked, update=lambda *a, **kw: blocked)
     game_window = types.SimpleNamespace(title='ELDEN RING™', _hWnd=123)
@@ -862,7 +1031,7 @@ for foreground, blocked, expected in ((True, False, True), (False, False, False)
     with ExitStack() as stack:
         for key, value in (('run_monitor', True), ('monitor_ready', False), ('game_running', None),
                            ('game_detected', True), ('steam_overlay_open', False), ('capture_available', False),
-                           ('count', 0), ('cout_total', 0), ('fight', False), ('capture_interval_seconds', 0),
+                           ('count', 0), ('cout_total', 0), ('fight', False),
                            ('width_screen', 1366), ('height_screen', 768)):
             stack.enter_context(patch.object(functions, key, value))
         for mocked in (
@@ -872,9 +1041,16 @@ for foreground, blocked, expected in ((True, False, True), (False, False, False)
                 patch.object(functions, 'get_foreground_window', return_value=window_id),
                 patch.object(functions, 'get_window_text', return_value='ELDEN RING™' if foreground else 'Other'),
                 patch.object(functions.steam_overlay, 'OverlayDetector', return_value=detector),
+                patch.object(functions.capture_backend, 'load', return_value='screen'),
+                patch.object(functions, 'active_capture_display', {'x':0, 'y':0, 'width':1366, 'height':768}),
+                patch.object(functions.capture_display, 'window_state', return_value={'pid':7, 'client':[0,0,1366,768]}),
+                patch.object(functions.capture_display, 'foreground_game', return_value=foreground),
+                patch.object(functions.capture_display, 'overlay_blocks', return_value=blocked),
+                patch.object(functions.capture_display, 'game_geometry', return_value=['test-screen']),
+                patch.object(functions.capture_display, 'tracker_crop', side_effect=functions._CaptureStopped()),
                 patch.object(functions.steam_overlay, 'is_steam_overlay_window', return_value=False)):
             stack.enter_context(mocked)
-        screenshot = stack.enter_context(patch.object(functions, 'screenshot_with_retry', side_effect=functions._CaptureStopped()))
+        screenshot = stack.enter_context(patch.object(functions.capture_display, 'capture', return_value=Image.new('RGB',(1366,768),'red')))
         try:
             functions.monitor(None)
         except functions._CaptureStopped:
@@ -887,7 +1063,7 @@ for foreground, blocked, expected in ((True, False, True), (False, False, False)
 # A blocked secure desktop must never cause a false game-closed result.
 with ExitStack() as stack:
     for key, value in (('run_monitor', True), ('fight', True), ('mode_select', 'Invasion'),
-                       ('game_detected', True), ('count', 0), ('capture_interval_seconds', 0)):
+                       ('game_detected', True), ('count', 0)):
         stack.enter_context(patch.object(functions, key, value))
     for mocked in (patch.object(functions, 'emit_tracking_event'), patch.object(functions, 'update_game_display'),
                    patch.object(functions.pygetwindow, 'getAllWindows', return_value=[]),
@@ -907,7 +1083,7 @@ with ExitStack() as stack:
 game_window = types.SimpleNamespace(title='ELDEN RING™', _hWnd=123)
 with ExitStack() as stack:
     for key, value in (('run_monitor', True), ('fight', True), ('mode_select', 'Invasion'),
-                       ('game_detected', True), ('count', 0), ('capture_interval_seconds', 0)):
+                       ('game_detected', True), ('count', 0)):
         stack.enter_context(patch.object(functions, key, value))
     for mocked in (patch.object(functions, 'emit_tracking_event'),
                    patch.object(functions, 'update_game_display', side_effect=[None, functions._CaptureStopped()]),
@@ -931,7 +1107,7 @@ with ExitStack() as stack:
 # When the screen is accessible and the game remains absent, record closure.
 with ExitStack() as stack:
     for key, value in (('run_monitor', True), ('fight', True), ('mode_select', 'Invasion'),
-                       ('game_detected', False), ('count', 0), ('capture_interval_seconds', 0)):
+                       ('game_detected', False), ('count', 0)):
         stack.enter_context(patch.object(functions, key, value))
     for mocked in (patch.object(functions, 'emit_tracking_event'), patch.object(functions, '_seal_pvp_participant'),
                    patch.object(functions, 'update_game_display', side_effect=[None, functions._CaptureStopped()]),
@@ -951,6 +1127,34 @@ with ExitStack() as stack:
     assert functions.fight is False and functions.game_running is False
 
 # A monitor error remains visible even when its log cannot be written.
+from application import character_bootstrap
+for stopped in (functions._CaptureStopped(), RuntimeError('synthetic monitor error')):
+    observed = []
+    def recover_stopped(tracking, ranking, database_path, settings_path, reload_profile):
+        observed.append((tracking.monitor_lock.locked(), tracking.run_monitor, tracking.recent_invasion_no_result))
+        return True
+    def stop_with_last_event(*args):
+        # The worker can finish an event after /stop has already cleared the
+        # prior pointer, or fail before the normal stop handler is invoked.
+        functions.recent_invasion_no_result = {'id': 'fixture-event', 'deadline': float('inf')}
+        raise stopped
+    with patch.object(functions, 'monitor', side_effect=stop_with_last_event), \
+         patch.object(character_bootstrap, 'recover_after_monitor', side_effect=recover_stopped), \
+         patch.object(functions, 'record_detection'), \
+         patch.object(functions, 'correct_invasion_no_result') as correction, \
+         patch.object(functions.tracker_notifications, 'notify'), \
+         patch.object(functions, 'data_dir', return_value=Path(os.environ['APPDATA'])):
+        assert functions.monitor_lock.acquire(blocking=False)
+        functions.run_monitor = True
+        functions.monitor_error = False
+        functions._run_monitor()
+        assert observed == [(True, False, None)]
+        assert functions.recent_invasion_no_result is None
+        correction.assert_not_called()
+        assert not functions.monitor_lock.locked()
+functions.monitor_error = False
+functions.monitor_error_detail = ''
+
 with tempfile.TemporaryDirectory(dir=os.environ['APPDATA']) as directory:
     blocked_parent = Path(directory) / 'not-a-directory'
     blocked_parent.write_text('fixture', encoding='utf-8')
@@ -1069,7 +1273,7 @@ with patch.object(tracker_overlay, 'status', return_value='capture_exclusion_una
     assert invalid_opacity.status_code == 400
     assert client.get('/overlay-settings').json['options']['text_opacity'] == 32
     assert client.get('/overlay-settings').json['options']['border_radius'] == 30
-    for visibility in ('capture', 'game_visible', 'always'):
+    for visibility in ('capture', 'capture_background', 'game_foreground', 'game_visible', 'tracking', 'always'):
         result = client.post('/overlay-settings', json={'options': {'visibility_mode': visibility}})
         assert result.status_code == 200 and result.json['options']['visibility_mode'] == visibility
         assert client.get('/overlay-settings').json['options']['visibility_mode'] == visibility
@@ -1082,8 +1286,17 @@ with patch.object(tracker_overlay, 'status', return_value='capture_exclusion_una
 with patch.dict(functions.array_stats, {'text':'pending-event'}):
     assert client.get('/monitor-status').get_json()['running'] is False
     assert functions.array_stats['text'] == 'pending-event'
-assert client.post('/capture-speed', data={'interval': '2'}).get_json()['interval'] == 2.0
-assert client.post('/capture-speed', data={'interval': '999'}).status_code == 400
+# A legacy saved interval must not slow down this version or be writable by old UI.
+with closing(sqlite3.connect(init.database_setting)) as db, db:
+    db.execute('CREATE TABLE IF NOT EXISTS capture_speed (id INTEGER PRIMARY KEY, interval_seconds REAL NOT NULL)')
+    db.execute('INSERT OR REPLACE INTO capture_speed(id,interval_seconds) VALUES(1,5)')
+from application import capture_speed
+assert capture_speed.load() == 0.0
+assert client.get('/capture-speed').get_json()['intervals'] == [0.0]
+assert client.post('/capture-speed', data={'interval': '0'}).get_json()['interval'] == 0.0
+for invalid in ('0.5', '1', '2', '3', '5', '999', '-1', 'nan', 'inf', ''):
+    assert client.post('/capture-speed', data={'interval': invalid}).status_code == 400
+    assert client.get('/capture-speed').get_json()['interval'] == 0.0
 # Publish each preview frame and its own detected box atomically; changing
 # images must never consume tracking events or retain an old rectangle.
 with patch.object(functions, 'run_monitor', True), patch.object(functions, 'game_detected', True), \
@@ -1097,10 +1310,22 @@ with patch.object(functions, 'run_monitor', True), patch.object(functions, 'game
     assert functions.array_stats == before
     assert functions._publish_preview_frame('following-frame', None)
     assert client.get('/live-preview?after=91').get_json()['notification'] is None
+    # Late OCR attaches to the existing revision without resending image data.
+    assert functions._publish_preview_box(92, (.1, .2, .8, .4))
+    annotated = client.get('/live-preview?after=92').get_json()
+    assert annotated['capture'] is None
+    assert annotated['notification'] == {'frame':92, 'box':[.1, .2, .8, .4]}
+    version = annotated['boxVersion']
+    assert functions._publish_preview_box(92, (.1, .2, .8, .4))
+    assert functions.preview_notification_version == version
+    assert not functions._publish_preview_box(91, (.1, .3, .8, .5))
+    assert not functions._publish_preview_box(False, (.1, .3, .8, .5))
     with patch.object(functions, 'game_detected', False):
+        assert not functions._publish_preview_box(92, (.1, .2, .8, .4))
         assert not functions._publish_preview_frame('hidden-frame', (.1, .2, .8, .4))
         assert client.get('/live-preview?after=90').get_json()['notification'] is None
     with patch.object(functions, 'run_monitor', False):
+        assert not functions._publish_preview_box(92, (.1, .2, .8, .4))
         assert not functions._publish_preview_frame('stopped-frame', (.1, .2, .8, .4))
         assert client.get('/live-preview?after=90').get_json()['notification'] is None
 assert client.get('/live-preview?boxAfter=invalid').status_code == 400
@@ -1274,7 +1499,26 @@ assert (single['bounds'][1] - single['bounds'][0]) >= (auto['bounds'][1] - auto[
 assert functions.notification_region.detected_bounds({'text':['nothing']}, 1000, 'frafr') == (0.0, 1.0)
 assert functions.notification_region.detected_bounds({}, 1000, 'frafr') == (0.0, 1.0)
 assert client.post('/notification-ocr-test', headers={'Origin':'https://example.com'}).status_code == 403
-assert client.get('/modeStats?mode=Invasion').status_code == 200
+assert client.get('/modeStats?mode=Invasion').status_code == 409
+from application import character_data_scope
+with patch.object(functions.character_view, 'project_with_owner', return_value=(['0'] * 20, 'first')), \
+     patch.object(character_data_scope, 'current_character', return_value='first'):
+    response = client.get('/modeStats?mode=Invasion')
+    assert response.status_code == 200 and response.get_json()['character_id'] == 'first'
+with patch.object(functions.character_view, 'project_with_owner', return_value=(['0'] * 20, 'first')), \
+     patch.object(character_data_scope, 'current_character', return_value='second'):
+    assert client.get('/modeStats?mode=Invasion').status_code == 409
+with patch.object(init, 'capture_owner_for_scope', return_value=None), \
+     patch.object(init, '_load_captures') as capture_reader:
+    assert client.get('/allCapturesChart?character_required=1').status_code == 409
+    capture_reader.assert_not_called()
+with patch.object(init, 'capture_owner_for_scope', side_effect=['first', 'second']), \
+     patch.object(init, '_load_captures', return_value=[[1]]):
+    assert client.get('/allCapturesChart?character_required=1').status_code == 409
+with patch.object(init, 'capture_owner_for_scope', side_effect=['first', 'first']), \
+     patch.object(init, '_load_captures', return_value=[[1]]):
+    response = client.get('/allCapturesChart?character_required=1')
+    assert response.status_code == 200 and response.get_json()['capture_owner'] == 'first'
 for removed in ('/character-profiles', '/close-behavior', '/dependency-status', '/data-restore-status'):
     assert client.get(removed).status_code == 404
 
@@ -1309,6 +1553,57 @@ assert system['ocr_count'] == 2 and system['ocr_errors'] == 1
 assert system['sync_ok'] == 0 and system['sync_failed'] == 0
 assert system['steam_ping_ms'] is None
 assert client.post('/usage-visit', data={'feature':'statistics'}, headers={'Origin':'https://example.com'}).status_code == 403
+
+# Preferences and previews are session-protected and never play real audio here.
+assert anonymous.post('/sound-notifications/preview', json={'sound': 'bell'}).status_code == 403
+sounds = client.get('/sound-notifications').get_json()['settings']
+assert sounds == {'defense_invader': False, 'arena_assembled': False, 'invasion_started': False, 'sound': 'bell'}
+assert client.post('/sound-notifications', json={'name':'arena_assembled', 'value':True}).get_json()['settings']['arena_assembled']
+assert client.post('/sound-notifications', json={'name':'sound', 'value':'chime'}).get_json()['settings']['sound'] == 'chime'
+assert client.post('/sound-notifications', json={'name':'sound', 'value':'../../file'}).status_code == 400
+assert client.post('/sound-notifications/preview', json={'sound':'../../file'}).status_code == 400
+with patch.object(functions.sound_notifications, 'play') as preview:
+    assert client.post('/sound-notifications/preview', json={'sound':'chime'}).status_code == 200
+    preview.assert_called_once_with('chime')
+assert client.post('/sound-notifications', json={'name':'arena_assembled', 'value':False}).status_code == 200
+
+# Count a complete synchronization once, regardless of its API request count.
+# The network executor is mocked and the databases above are isolated.
+from application import online_leaderboard as leaderboard
+from application import leaderboard_characters, leaderboard_characters_sync
+local_site = 'http://127.0.0.1:8000'
+with ExitStack() as stack:
+    stack.enter_context(patch.dict(leaderboard._STATUS, {'state': 'idle'}, clear=True))
+    settings = stack.enter_context(patch.object(leaderboard, '_settings', return_value=(True, 'test-installation', 'test-cipher', False, local_site)))
+    for name, value in (('_login_cancel_pending', False), ('_language_remove_pending', False),
+                        ('_steam_settings', (False, False)), ('_event_permission', True),
+                        ('_base_url', local_site), ('_credentials', 'test-token'),
+                        ('_verified_steam', 'test-steam-id'), ('_language_permission', 0),
+                        ('_profile', {'name': 'test', 'language': None})):
+        stack.enter_context(patch.object(leaderboard, name, return_value=value))
+    for name in ('_ensure_event_consent', '_ensure_baseline', '_send_events'):
+        stack.enter_context(patch.object(leaderboard, name))
+    stack.enter_context(patch.object(leaderboard_characters, 'state', return_value={'phase': 'adopted'}))
+    stack.enter_context(patch.object(leaderboard, '_remote_steam_status', return_value={
+        'connected': True, 'steam_id': 'test-steam-id', 'capabilities': []}))
+    execute = stack.enter_context(patch.object(leaderboard.network_retry, 'execute', return_value={}))
+    def simulated_character_sync(*args, **kwargs):
+        leaderboard._call('GET', '/simulated', root=local_site)
+        leaderboard._call('GET', '/simulated', root=local_site)
+    stack.enter_context(patch.object(leaderboard_characters_sync, 'synchronize', side_effect=simulated_character_sync))
+    leaderboard._sync()
+    system = client.get('/system-metrics').get_json()['system']
+    assert (system['sync_ok'], system['sync_failed']) == (1, 0)
+    assert system['sync_seconds'] >= 0
+    execute.side_effect = OSError('simulated network error')
+    leaderboard._sync()
+    system = client.get('/system-metrics').get_json()['system']
+    assert (system['sync_ok'], system['sync_failed']) == (1, 1)
+    settings.return_value = (False, None, None, False, local_site)
+    leaderboard._sync()
+    system = client.get('/system-metrics').get_json()['system']
+    assert (system['sync_ok'], system['sync_failed']) == (1, 1)
+    assert execute.call_count == 3
 
 # A single OCR invocation supplies both text and positions for the chosen zone.
 words = {'text':['Vous', 'avez', 'gagné', 'Deuxième', 'ligne'],
@@ -1405,6 +1700,7 @@ frame = np.zeros((30, 30, 3), dtype=np.uint8)
 with patch.object(functions, 'apply_score') as score, \
      patch.object(functions, 'emit_tracking_event', return_value=123) as event, \
      patch.object(functions, 'add_capture') as capture, \
+     patch.object(functions.sound_notifications, 'notify') as play_sound, \
      patch.object(functions.cv2, 'imread', return_value=frame), \
      patch.object(functions.cv2, 'imwrite', return_value=True):
     functions.fight = False
@@ -1419,6 +1715,7 @@ with patch.object(functions, 'apply_score') as score, \
     functions.handle_invasion(start, str(image_path), frame)
     functions.handle_invasion(start, str(image_path), frame)
     assert functions.fight and functions.mode_select == 'Invasion' and score.call_count == 1
+    assert [call.args[0] for call in play_sound.call_args_list] == ['invasion_started']
     functions.handle_invasion(win, str(image_path), frame)
     functions.handle_invasion(win, str(image_path), frame)
     assert not functions.fight and capture.call_count == 1 and score.call_count == 2
@@ -1434,6 +1731,7 @@ with patch.object(functions, 'apply_score') as score, \
 
     functions.handle_invasion('Le Doigt sanglant Test a envahi votre monde !', str(image_path), frame)
     assert functions.fight and functions.mode_select == 'Defense'
+    assert [call.args[0] for call in play_sound.call_args_list].count('defense_invader') == 1
     assert event.call_args.args[0] == 'Test a envahi votre monde'
     functions.handle_invasion('Le Doigt sanglant Autre est mort.', str(image_path), frame)
     assert functions.fight
@@ -1465,13 +1763,24 @@ with patch.object(functions, 'apply_score') as score, \
         functions.invasion_phase = None
         functions.mode_select = 'Arena'
         functions.stape = 1
+        functions.fighter_find = False
+        play_sound.reset_mock()
+        functions.process_game_text(functions.detect_text_active[3], str(image_path), frame)
+        functions.process_game_text(functions.detect_text_active[3], str(image_path), frame)
+        play_sound.assert_called_once_with('arena_assembled')
         functions.process_game_text(functions.detect_text_active[0], str(image_path), frame)
         assert functions.fight and functions.mode_select == 'Arena'
+        play_sound.assert_called_once_with('arena_assembled')
         functions.process_game_text(functions.detect_text_active[15], str(image_path), frame)
         assert not functions.fight and capture.call_args.args[3] == 1
         score_count = score.call_count
         functions.process_game_text(functions.detect_text_active[15], str(image_path), frame)
         assert score.call_count == score_count
+        play_sound.reset_mock()
+        functions.fighter_find = False
+        functions.process_game_text(functions.detect_text_active[0], str(image_path), frame)
+        play_sound.assert_called_once_with('arena_assembled')
+        functions.fight = False
 # An invader death can be observed even when its arrival was missed. A
 # repeated OCR frame must not add another sighting or victory.
 with patch.object(functions, 'game_locale', 'frafr'), \
@@ -1709,6 +2018,20 @@ with tempfile.TemporaryDirectory() as temporary:
         assert not functions._recent_saved_defense_victory(functions._defense_name_key('OtherPlayer'))
 
 # Exercise actual isolated capture, mode counters and online outbox together.
+# These scenarios model an explicitly authorized character, not an implicit
+# installation-wide permission. All tables are in each temporary fixture.
+def allow_fixture_character(path):
+    from application import character_consent
+    ident = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute('CREATE TABLE tracker_characters (id TEXT PRIMARY KEY)')
+        db.execute('INSERT INTO tracker_characters VALUES (?)', (ident,))
+        db.execute('CREATE TABLE tracker_character_selection (id INTEGER PRIMARY KEY, selected_id TEXT)')
+        db.execute('INSERT INTO tracker_character_selection VALUES (1,?)', (ident,))
+        db.execute('CREATE TABLE leaderboard_character_protocol (id INTEGER PRIMARY KEY, phase TEXT)')
+        db.execute("INSERT INTO leaderboard_character_protocol VALUES (1,'pending')")
+        character_consent.set_decision(db, ident, True)
+
 with tempfile.TemporaryDirectory() as temporary:
     tmp = Path(temporary)
     captures_db, user_db, settings_db = tmp / 'captures.db', tmp / 'user.db', tmp / 'settings.db'
@@ -1720,6 +2043,7 @@ with tempfile.TemporaryDirectory() as temporary:
     with closing(sqlite3.connect(settings_db)) as db, db:
         db.execute('CREATE TABLE online_leaderboard(id INTEGER PRIMARY KEY, enabled INTEGER, delete_pending INTEGER, event_permission INTEGER)')
         db.execute('INSERT INTO online_leaderboard VALUES(1,1,0,1)')
+    allow_fixture_character(user_db)
     with patch.object(init, 'database_capture', str(captures_db)), \
          patch.object(mode_stats, 'DATABASE', str(user_db)), \
          patch.object(mode_stats, 'database_setting', str(settings_db)), \
@@ -1757,6 +2081,7 @@ with tempfile.TemporaryDirectory() as temporary:
     with closing(sqlite3.connect(settings_db)) as db, db:
         db.execute('CREATE TABLE online_leaderboard(id INTEGER PRIMARY KEY, enabled INTEGER, delete_pending INTEGER, event_permission INTEGER)')
         db.execute('INSERT INTO online_leaderboard VALUES(1,1,0,1)')
+    allow_fixture_character(user_db)
     with ExitStack() as patches:
         for change in (
             patch.object(init, 'database_capture', str(captures_db)),
@@ -2058,7 +2383,7 @@ with patch.object(functions, 'apply_score') as score, \
             events = client.get('/detection-history', query_string={'mode':combat_mode}).get_json()['events']
             matching = [entry for entry in events if expected_label + ' ' + expected_name in entry['message']]
             assert matching, label
-            assert matching[0]['metadata'] == {'opponent': expected_name, 'opponent_source': 'game' if expected_name == game_name else 'steam'}, label
+            assert matching[0]['metadata'] == {'opponent': expected_name, 'opponent_source': 'game' if expected_name == game_name else 'steam', 'outcome': {'win':'victory', 'loss':'defeat', 'draw':'draw'}[outcome]}, label
         else:
             assert 'combat-result-text' not in queue and 'victory-opponent-detail' not in queue, (label, queue)
 functions.detect_text_active = functions.detect_text_fr
@@ -2109,7 +2434,7 @@ with patch.object(functions, 'apply_score') as score, \
         assert score.call_args.args[4] == 1, locale
         shown = event.call_args.args[0]
         assert shown.startswith('<!--invasion-no-result-->'), (locale, shown)
-        display_goal = functions.display_game_text(goal)
+        display_goal = functions.localize_return_notice(goal, functions.langue_select, source_locale=locale)
         assert functions.message_text(shown) == display_goal, (locale, shown, display_goal)
         with patch.object(functions.time, 'monotonic', return_value=110):
             functions.handle_invasion('Une erreur de connexion est survenue.', str(image_path), frame)
@@ -2191,6 +2516,62 @@ with patch.object(win32gui, 'FindWindow', return_value=42), \
     assert client.post('/profile-capture', data={'action':'save','token':captured['token']}).status_code == 400
     saved_user = init.load_user()[0]
     assert saved_user[1] == '勇者' and saved_user[6] == 'image-test' and saved_user[19] == '150'
+
+# A confirmed profile capture belongs only to the selected character. Use a
+# separate copied database so later tests and the original profile stay intact.
+from application import character_profiles
+from application.elden_save_reader import CharacterSummary, SaveSummary
+avatar_database = Path(os.environ['APPDATA']) / 'isolated-character-avatar.db'
+with closing(sqlite3.connect(init.database_user)) as original, closing(sqlite3.connect(avatar_database)) as copied:
+    original.backup(copied)
+    # The previous capture test uses an intentionally fake image and a
+    # different name. This independent fixture represents the selected
+    # character's legacy profile and has no historical avatar.
+    with copied:
+        copied.execute('UPDATE tabel_user SET name=?,base64=? WHERE id=1',
+                       (secur.encrypt_value('Test Avatar'), secur.encrypt_value('')))
+fake_save = SaveSummary(76561197960265730, (CharacterSummary(0, 'Test Avatar', 150, 'samurai', 100),
+                                           CharacterSummary(1, 'Autre personnage', 80, 'hero', 100)))
+# Existing totals in this disposable copy are associated explicitly.
+first_id = character_profiles.select(avatar_database, fake_save, 0, associate_legacy=True)
+avatar_out = BytesIO()
+Image.new('RGB', (3, 3), (60, 70, 80)).save(avatar_out, format='JPEG')
+encoded_avatar = base64.b64encode(avatar_out.getvalue()).decode('ascii')
+correct_profile = {'name':'Test Avatar', 'level':150, 'avatar':encoded_avatar}
+with patch.object(init, 'database_user', str(avatar_database)), \
+     patch.object(win32gui, 'FindWindow', return_value=42), \
+     patch.object(win32gui, 'GetForegroundWindow', return_value=42), \
+     patch.object(win32gui, 'IsIconic', return_value=False), \
+     patch.object(functions.capture_display, 'game_display', return_value=display), \
+     patch.object(functions.capture_display, 'capture', return_value='image'), \
+     patch.object(functions.profile_capture, 'read', return_value={**correct_profile, 'name':'Autre personnage'}) as reader:
+    original_profile = init.load_user()[0]
+    mismatch = client.post('/profile-capture', data={'action':'read'}).get_json()
+    response = client.post('/profile-capture', data={'action':'save', 'token':mismatch['token']})
+    assert response.status_code == 409 and response.get_json()['reason'] == 'captured_character_mismatch'
+    assert init.load_user()[0] == original_profile
+    with closing(sqlite3.connect(avatar_database)) as db:
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tracker_character_avatars'").fetchone()
+    reader.return_value = correct_profile
+    stale = client.post('/profile-capture', data={'action':'read'}).get_json()
+    second_id = character_profiles.select(avatar_database, fake_save, 1)
+    response = client.post('/profile-capture', data={'action':'save', 'token':stale['token']})
+    assert response.status_code == 409 and response.get_json()['reason'] == 'character_selection_changed'
+    character_profiles.select(avatar_database, fake_save, 0, existing_id=first_id)
+    accepted = client.post('/profile-capture', data={'action':'read'}).get_json()
+    assert client.post('/profile-capture', data={'action':'save', 'token':accepted['token']}).status_code == 200
+    assert client.post('/profile-capture', data={'action':'save', 'token':accepted['token']}).status_code == 400
+    assert init.load_user()[0] == original_profile
+    # Re-selecting and refreshing the character rewrites metadata but must not
+    # lose its capture or show it for another character.
+    character_profiles.select(avatar_database, fake_save, 0, existing_id=first_id)
+    with closing(sqlite3.connect(avatar_database)) as db:
+        assert character_profiles.avatar_for(db, first_id) == encoded_avatar
+        assert character_profiles.avatar_for(db, second_id) == ''
+        raw = db.execute('SELECT avatar FROM tracker_character_avatars WHERE character_id=?', (first_id,)).fetchone()[0]
+        assert encoded_avatar.encode('ascii') not in raw
+    assert client.post('/monitor_user', data={'mode':'img_avatar'}).status_code == 409
+# The containing temporary APPDATA is removed after this test process exits.
 
 # Archive, purge and restore only the isolated history; capture and user data survive.
 from application import detection_history, steam_history
@@ -2280,7 +2661,7 @@ for hunter_mode, detected, in_fight, hunter_relation, hunter_name, hunter_langua
     ui_game_language = 'frafr' if ui_language == 'fra' else 'engus'
     expected_message = game_messages()[ui_game_language]['2610304'].replace('<?leaveName?>', hunter_name)
     expected_html = html.escape(expected_message, quote=False).replace('\n', '<br>').replace(',', '&#44;')
-    expected_overlay = ' '.join(expected_message.split())
+    expected_overlay = '\n'.join(' '.join(line.split()) for line in expected_message.splitlines() if line.strip())
     expected_mode = hunter_mode if detected and in_fight else 'Unknown'
     with closing(mode_stats._connect()) as db:
         scores_before = db.execute('SELECT * FROM mode_stats ORDER BY mode').fetchall()
@@ -2323,3 +2704,67 @@ for name, mode, relation in (('ContextAlly', 'Defense', 'ally'), ('ContextEnemy'
     assert {entry['mode'] for entry in player['history']} == {mode}
     assert {entry['relation'] for entry in player['history']} == {relation}
     assert client.get('/players', query_string={'limit':30, 'q':name, 'filter':relation}).get_json()['filtered_count'] == 1
+
+# Trace synthetic events from the tracker publisher through the overlay worker.
+# Only in-memory queues are changed; no real game, window, data or network is used.
+from collections import deque
+class StopAfterOverlayCycle:
+    def wait(self, _seconds):
+        raise StopIteration
+
+test_tracking = types.SimpleNamespace(**vars(fake_tracking))
+test_tracking.langue_select = 'fra'
+test_tracking.fight = False
+test_tracking.overlay_peer_roles = types.SimpleNamespace(annotate=lambda cards: cards)
+test_tracking.peer_tracking = types.SimpleNamespace(passive_snapshot=lambda: {})
+test_options = dict(tracker_overlay.overlay_settings.DEFAULT_OPTIONS,
+                    show_event=True, show_peers=False, show_player_count=False,
+                    show_player_stats=False, show_tracker_user=False)
+with patch.object(functions, 'array_stats', {'text': ''}), \
+     patch.object(functions, 'tracking_events', deque(maxlen=512)), \
+     patch.object(functions, 'tracking_event_sequence', 0), \
+     patch.object(functions, 'record_detection', return_value=None), \
+     patch.object(functions, 'langue_select', 'fra'), \
+     patch.object(functions, 'correspondly_active', functions.correspondly_fr), \
+     patch.object(functions, 'mode_select', 'Arena'), \
+     patch.object(functions, 'mode_detected', True), \
+     patch.object(tracker_overlay.overlay_settings, 'enabled', return_value=True), \
+     patch.object(tracker_overlay.overlay_settings, 'options', return_value=test_options), \
+     patch.object(tracker_overlay.tracker_overlay_window, 'OverlayWindow', OverlayTestWindow), \
+     patch.object(tracker_overlay.overlay_player_tags, 'annotate'), \
+     patch.object(tracker_overlay.steam_encounter_counts, 'snapshot', return_value={}), \
+     patch.object(tracker_overlay.peer_rankings, 'tracker_members', return_value={}), \
+     patch.object(tracker_overlay.threading, 'Event', return_value=StopAfterOverlayCycle()), \
+     patch.object(tracker_overlay, '_set_state') as state:
+    long_opponent = 'Joueur' * 50
+    for outcome, index in (('victory', 10), ('defeat', 12), ('draw', 20)):
+        tracker_overlay_event.clear()
+        functions.emit_tracking_event(functions.correspondly_fr[index] + '<br> Time: 42 s',
+                                      opponent=long_opponent, opponent_source='game', outcome=outcome)
+        expected = tracker_overlay_event.snapshot('fra')
+        assert expected['kind'] == outcome
+        assert long_opponent in expected['text'] and '\n' in expected['text'], expected
+        assert len(expected['text']) > 240
+        translated = tracker_overlay_event.snapshot('eng')
+        assert translated['kind'] == outcome and long_opponent in translated['text'] and '\n' in translated['text']
+        state.reset_mock()
+        try:
+            tracker_overlay._worker(test_tracking)
+        except StopIteration:
+            pass
+        view = state.call_args.args[3]
+        assert view['event'] == expected['text'], view
+        assert view['event_kind'] == outcome, view
+    tracker_overlay_event.clear()
+    long_system_event = 'Message du système ' + ('information ' * 30) + '<br>Suite de la notification'
+    functions.emit_tracking_event(long_system_event)
+    expected = tracker_overlay_event.snapshot('fra')
+    assert expected['kind'] == 'default' and '\n' in expected['text'] and len(expected['text']) > 240
+    state.reset_mock()
+    try:
+        tracker_overlay._worker(test_tracking)
+    except StopIteration:
+        pass
+    view = state.call_args.args[3]
+    assert view['event'] == expected['text'] and view['event_kind'] == 'default', view
+    tracker_overlay_event.clear()

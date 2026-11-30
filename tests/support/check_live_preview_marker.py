@@ -25,6 +25,11 @@ with sync_playwright() as p:
     page.wait_for_function("document.querySelector('.live-preview img').dataset.previewRevision === '2'")
     assert page.locator('.live-preview-notification').is_hidden()
     assert page.locator('.live-preview img').get_attribute('src').endswith(second)
+    # Delayed recognition annotates the image already visible, with no reload.
+    page.evaluate('v => updateLivePreview(v, true, 2, {frame:2, box:[.1,.2,.8,.65]})', second)
+    assert page.locator('.live-preview-notification').is_visible()
+    page.evaluate('v => updateLivePreview(v, true, 2, {frame:1, box:[.1,.2,.8,.65]})', second)
+    assert page.locator('.live-preview-notification').is_hidden()
     page.evaluate('v => updateLivePreview(v, true, 3, {frame:3, box:[.2,.3,.7,.6]})', first)
     page.wait_for_function("document.querySelector('.live-preview-notification').hidden === false")
     page.evaluate('() => updateLivePreview("", false, 4, null)')

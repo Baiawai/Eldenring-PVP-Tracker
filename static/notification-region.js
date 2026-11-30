@@ -19,7 +19,7 @@
     if (!top || !bottom || !section) return;
 
     // Refresh the French fallback even when the running server cached an older template.
-    autoIntro.dataset.i18nFr = 'Lorsque cette option est activée, le tracker repère le bandeau à partir des messages du jeu reconnus et ajuste la zone pour les notifications d’une ou deux lignes. Si sa position est incertaine, toute l’image est analysée. Choisis Non pour régler toi-même les limites supérieure et inférieure.';
+    autoIntro.dataset.i18nFr = 'Lorsque cette option est activée, le tracker repère le bandeau à partir des messages du jeu reconnus et ajuste la zone pour les notifications d’une ou deux lignes. Si sa position est incertaine, toute l’image est analysée. Choisissez Non pour régler vous-même les limites supérieure et inférieure.';
     autoIntro.textContent = window.uiT ? window.uiT('notification_auto_intro', autoIntro.dataset.i18nFr) : autoIntro.dataset.i18nFr;
 
     // Update a page already served by the running tracker without resetting its session.
@@ -152,7 +152,7 @@
             if (!response.ok) {
                 if (data.reason === 'preview_changed' || data.reason === 'no_preview') {
                     await fetchSettings(false);
-                    window.uiSetStatus(testStatus, 'notification_ocr_changed', 'Un nouvel exemple est disponible. Lance à nouveau le test.');
+                    window.uiSetStatus(testStatus, 'notification_ocr_changed', 'Un nouvel exemple est disponible. Lancez à nouveau le test.');
                     return;
                 }
                 throw new Error('ocr');

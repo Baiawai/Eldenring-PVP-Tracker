@@ -40,6 +40,7 @@
 .storage-details h3 { margin:20px 0 12px; color:#e8dfcd; font-size:18px; font-weight:normal; }
 .environment-row { display:flex; justify-content:space-between; align-items:baseline; gap:15px; padding:10px 0; border-bottom:1px solid rgba(212,189,143,.13); font-size:18px; line-height:1.4; }
 .environment-row strong { min-width:0; max-width:65%; text-align:right; color:#f1dfba; font-weight:normal; overflow-wrap:anywhere; }
+.environment-row strong[data-environment="data_path"] { white-space:pre-line !important; }
 .environment-rows[hidden], #storage_content[hidden] { display:none; }
 .environment-status:empty, #storage_status:empty { display:none; }
 @media (max-width:480px) { .environment-row { flex-direction:column; gap:3px; } .environment-row strong { max-width:100%; text-align:left; } }
@@ -53,4 +54,7 @@
 .error-log-status { display:block; margin-top:4px; color:#c0b29a; }
 .error-log-status:empty { display:none; }
 
-body .app-content .environment-row button.error-log-link { background-image:none !important; border:0; box-shadow:none; }
+body .app-content .environment-row button.error-log-link,
+body .app-content .environment-row button.error-log-link:hover:not(:disabled) {
+    background:transparent !important; border:0; box-shadow:none;
+}

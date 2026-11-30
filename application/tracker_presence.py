@@ -1,4 +1,5 @@
 """Minimal installation heartbeat independent of the optional leaderboard."""
+from application import service_contract
 import json
 import sqlite3
 import sys
@@ -11,8 +12,9 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from application.runtime_paths import database_path
 from application import network_retry
+from application import local_test
 
-ENDPOINT = 'https://eldenringpvp.com/api/v1/tracker-presence'
+ENDPOINT = 'remote:presence'
 INTERVAL_SECONDS = 300
 TIMEOUT_SECONDS = 5
 _start_lock = threading.Lock()
@@ -37,8 +39,12 @@ def installation_id():
 
 
 def send_heartbeat(active=False):
+    if local_test.public_transport_blocked():
+        return False
     payload = json.dumps({'installation_id': installation_id(), 'active': bool(active)}).encode('utf-8')
-    request = Request(ENDPOINT, data=payload, headers={'Content-Type': 'application/json', 'Accept': 'application/json'}, method='POST')
+    if local_test.public_transport_blocked():
+        return False
+    request = Request(service_contract.public_url(ENDPOINT), data=payload, headers={'Content-Type': 'application/json', 'Accept': 'application/json'}, method='POST')
     with build_opener(_NoRedirect()).open(request, timeout=TIMEOUT_SECONDS) as response:
         return response.status == 204
 
@@ -105,6 +111,8 @@ def notify_tracking():
 
 
 def start(is_tracking=None):
+    # This worker also sends leaderboard activity to the configured server.
+    # Only the independent public heartbeat is suppressed in local mode.
     global _started, _is_tracking
     with _start_lock:
         if _started:

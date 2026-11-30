@@ -36,6 +36,42 @@ class ErrorLogTests(unittest.TestCase):
             private.parent.mkdir(); private.write_text('error')
             self.assertEqual(error_log.selected_log(), (private, True))
 
+    def test_store_missing_log_uses_the_active_private_database_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            logical = Path(temp) / 'roaming'
+            private = Path(temp) / 'package'
+            logical.mkdir(); private.mkdir()
+            with patch.object(error_log, 'data_dir', return_value=logical), \
+                 patch.object(error_log, '_private_data_dir', return_value=private), \
+                 patch.object(error_log, 'database_path', return_value=private / 'database_user.db'), \
+                 patch.object(error_log.tempfile, 'gettempdir', return_value=temp):
+                self.assertEqual(error_log.selected_log(), (private / 'tracker-errors.log', False))
+                self.assertFalse(error_log.open_log())
+                self.assertFalse((private / 'tracker-errors.log').exists())
+
+    def test_store_missing_log_does_not_switch_from_a_distinct_logical_database(self):
+        with tempfile.TemporaryDirectory() as temp:
+            logical = Path(temp) / 'roaming'
+            private = Path(temp) / 'package'
+            logical.mkdir(); private.mkdir()
+            with patch.object(error_log, 'data_dir', return_value=logical), \
+                 patch.object(error_log, '_private_data_dir', return_value=private), \
+                 patch.object(error_log, 'database_path', return_value=logical / 'database_user.db'), \
+                 patch.object(error_log.tempfile, 'gettempdir', return_value=temp):
+                self.assertEqual(error_log.selected_log(), (logical / 'tracker-errors.log', False))
+
+    def test_distinct_existing_logs_do_not_override_the_logical_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            logical = Path(temp) / 'roaming'
+            private = Path(temp) / 'package'
+            logical.mkdir(); private.mkdir()
+            (logical / 'tracker-errors.log').write_text('logical')
+            (private / 'tracker-errors.log').write_text('private')
+            with patch.object(error_log, 'data_dir', return_value=logical), \
+                 patch.object(error_log, '_private_data_dir', return_value=private), \
+                 patch.object(error_log.tempfile, 'gettempdir', return_value=temp):
+                self.assertEqual(error_log.selected_log(), (logical / 'tracker-errors.log', True))
+
 
 if __name__ == '__main__':
     unittest.main()

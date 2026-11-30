@@ -30,7 +30,7 @@
         "copy": "Copie",
         "copyTitle": "Copie în Clipboard",
         "colvisRestore": "Resetare vizibilitate",
-        "copyKeys": "Apasă ctrl sau u2318 + C pentru a copia datele din tabel în clipboard-ul sistemului.<br \/><br \/>Pentru a anula, dați clic pe acest mesaj sau apăsați pe Escape.",
+        "copyKeys": "Apăsați Ctrl sau u2318 + C pentru a copia datele din tabel în clipboard-ul sistemului.<br \/><br \/>Pentru a anula, dați clic pe acest mesaj sau apăsați pe Escape.",
         "createState": "Creează Stare",
         "removeAllStates": "Înlătură Toate Stările",
         "removeState": "Înlătură",

@@ -75,7 +75,7 @@ class StoreUpdateVersionTests(unittest.TestCase):
         self.assertTrue(store_update.is_pending())
         self.assertEqual(store_update.available_version(), '1.0.12.0')
 
-    def test_timed_out_startup_does_not_expose_late_version(self):
+    def test_timed_out_startup_retains_late_version_without_immediate_block(self):
         entered, release, complete = threading.Event(), threading.Event(), threading.Event()
 
         def delayed():
@@ -99,7 +99,8 @@ class StoreUpdateVersionTests(unittest.TestCase):
                     store_update._CHECK_LOCK.release()
                 self.assertTrue(acquired)
         self.assertFalse(store_update.is_required())
-        self.assertIsNone(store_update.available_version())
+        self.assertTrue(store_update.is_pending())
+        self.assertEqual(store_update.available_version(), '1.0.12.0')
 
 
 if __name__ == '__main__':

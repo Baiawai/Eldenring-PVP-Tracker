@@ -17,19 +17,92 @@ def packs():
     return json.loads((Path(__file__).with_name('locales') / 'ui_packs.json').read_text(encoding='utf-8'))
 
 
-def localize_overlay_time(text, language):
+def localize_overlay_time(text, language, *, mode=None):
     """Translate only a generated result-duration suffix for overlay display.
 
     History and the live browser translate their own display; their persisted
     canonical messages must retain the existing Time: marker.
     """
-    label = packs().get(language, {}).get('modern', {}).get('time', 'Temps')
+    modern = packs().get(language, {}).get('modern', {})
+    key = {'Arena': 'duration_arena', 'Invasion': 'duration_invasion', 'Defense': 'duration_defense'}.get(mode, 'time')
+    fallback = {'Arena': 'Durée de votre duel', 'Invasion': 'Durée de l’invasion',
+                'Defense': 'Durée de présence de l’envahisseur'}.get(mode, 'Temps')
+    label = modern.get(key, fallback)
     suffix = r'(<br\s*/?>)\s*Time:\s*(?=(?:—|-?\d+\s*s)\s*(?:$|<))'
     return re.sub(suffix, lambda match: match.group(1) + ' ' + html.escape(label, quote=False) + ': ', text)
 
 
-def localize_overlay_event(text, source_backend, target_backend, language, *, opponent='', outcome=''):
+# Generic return has priority over host-objective notices, and ordinary
+# host-objective notices over the more specific distant-location variant.  If
+# a source locale uses identical strings, never invent the extra detail.
+_RETURN_NOTICE_KEYS = (
+    ('2631200', 'tracking_return_world'), ('2631210', 'tracking_return_world'),
+    ('2661210', 'tracking_host_objective_return'), ('2661220', 'tracking_host_objective_return'),
+    ('2661225', 'tracking_host_objective_return'), ('2611010', 'tracking_host_objective_far_return'),
+)
+
+
+def _return_notice_text(text):
+    return ' '.join(html.unescape(re.sub(r'<br\s*/?>', '\n', text, flags=re.IGNORECASE)).split())
+
+
+@lru_cache(maxsize=1)
+def _return_notice_index():
+    """Build one bounded exact-match index; never inspect or store user data."""
+    index = {}
+    catalogs = messages()
+    for ident, key in _RETURN_NOTICE_KEYS:
+        for catalog in catalogs.values():
+            value = display_game_text(catalog.get(ident, ''))
+            if value:
+                index.setdefault(_return_notice_text(value), (ident, key))
+        for pack in packs().values():
+            value = pack.get('modern', {}).get(key, '')
+            if value:
+                index.setdefault(_return_notice_text(value), (ident, key))
+    return index
+
+
+def return_notice_key(text):
+    """Identify a whole known notice for translating a historical event."""
+    if not isinstance(text, str):
+        return None
+    match = _return_notice_index().get(_return_notice_text(text))
+    return match[1] if match else None
+
+
+def localize_return_notice(text, language, *, source_locale=None):
+    """Translate a complete known game return notice without guessing OCR text.
+
+    The optional source locale keeps matching confined to the original game
+    catalog. None also recognizes known UI-only translations so the overlay
+    can update an already-published notice when the UI language changes.
+    Returns None when the text is not an exact, known notice.
+    """
+    if not isinstance(text, str):
+        return None
+    normalized = _return_notice_text(display_game_text(text))
+    catalogs = messages()
+    if source_locale is None:
+        match = _return_notice_index().get(normalized)
+    else:
+        source = catalogs.get(source_locale, {})
+        match = next(((ident, key) for ident, key in _RETURN_NOTICE_KEYS
+                      if source.get(ident) and _return_notice_text(display_game_text(source[ident])) == normalized), None)
+    if not match:
+        return None
+    ident, key = match
+    target_locale = UI_TO_GAME.get(language)
+    if target_locale and target_locale in catalogs:
+        return display_game_text(catalogs[target_locale][ident])
+    return packs().get(language, packs().get('eng', {})).get('modern', {}).get(key)
+
+
+def localize_overlay_event(text, source_backend, target_backend, language, *, opponent='', outcome='', mode=None):
     """Render one in-memory event in another UI language without touching history."""
+    return_notice = localize_return_notice(text, language)
+    if return_notice is not None:
+        return html.escape(return_notice, quote=False).replace('\n', '<br>')
     if opponent and outcome in ('victory', 'defeat', 'draw'):
         keys = {'victory': ('victory_against', 'Vous remportez la victoire contre {opponent} !'),
                 'defeat': ('defeat_against', 'Vous avez perdu contre {opponent}.'),
@@ -38,7 +111,7 @@ def localize_overlay_event(text, source_backend, target_backend, language, *, op
         template = packs().get(language, {}).get('modern', {}).get(key, fallback)
         result = html.escape(template, quote=False).replace('{opponent}', html.escape(str(opponent), quote=False))
         duration = text.partition('<br>')[2]
-        return localize_overlay_time(result + ('<br>' + duration if duration else ''), language)
+        return localize_overlay_time(result + ('<br>' + duration if duration else ''), language, mode=mode)
     # Backend messages may already be translated. Match complete known phrases
     # only; never rewrite player names or arbitrary OCR text by resemblance.
     candidates = sorted(((len(value), index, value) for index, value in enumerate(source_backend)
@@ -50,8 +123,8 @@ def localize_overlay_event(text, source_backend, target_backend, language, *, op
         if suffix.strip() and not suffix.lstrip().startswith('<br>'):
             continue
         translated = target_backend[index] + suffix
-        return localize_overlay_time(translated, language)
-    return localize_overlay_time(localize_counter(text, language), language)
+        return localize_overlay_time(translated, language, mode=mode)
+    return localize_overlay_time(localize_counter(text, language), language, mode=mode)
 
 
 def localize_counter(text, language):

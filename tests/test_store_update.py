@@ -1,6 +1,7 @@
 import threading
 import unittest
 import json
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -23,9 +24,14 @@ class StoreUpdateTests(unittest.TestCase):
         lookup = patch.object(store_update, '_start_indicative_version_lookup')
         lookup.start()
         self.addCleanup(lookup.stop)
+        diagnostic = patch.object(store_update, '_record_check_failure')
+        diagnostic.start()
+        self.addCleanup(diagnostic.stop)
 
     def tearDown(self):
         store_update._REQUIRED = False
+        store_update._PENDING = False
+        store_update._PENDING_WAKE.clear()
 
     def test_only_our_store_signed_package_is_eligible(self):
         self.assertTrue(store_update._is_store_package(package()))
@@ -56,7 +62,7 @@ class StoreUpdateTests(unittest.TestCase):
             with patch.object(store_update, '_query_store_update', return_value=False):
                 self.assertFalse(store_update.check_at_start())
 
-    def test_late_result_cannot_interrupt_the_running_application(self):
+    def test_late_result_is_retained_without_immediate_blocking(self):
         release, completed = threading.Event(), threading.Event()
         def delayed():
             release.wait(2)
@@ -66,7 +72,11 @@ class StoreUpdateTests(unittest.TestCase):
             self.assertFalse(store_update.check_at_start(timeout=0.01))
             release.set()
             self.assertTrue(completed.wait(2))
+            with store_update._CHECK_LOCK:
+                pass
             self.assertFalse(store_update.is_required())
+            self.assertTrue(store_update.is_pending())
+            self.assertTrue(store_update._PENDING_WAKE.is_set())
 
     def test_blocked_screen_and_routes(self):
         app = Flask(__name__, template_folder=str(Path(__file__).resolve().parents[1] / 'templates'))
@@ -101,6 +111,22 @@ class StoreUpdateTests(unittest.TestCase):
             with self.subTest(language=language):
                 for key in keys:
                     self.assertTrue(pack['modern'].get(key))
+
+
+class StoreDiagnosticTests(unittest.TestCase):
+    def test_failures_are_local_rate_limited_and_do_not_include_exception_text(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(store_update, 'data_dir', return_value=Path(tmp)), \
+                patch.object(store_update, '_LAST_DIAGNOSTIC', 0.0), \
+                patch.object(store_update.time, 'monotonic', side_effect=[100, 101, 2000]):
+            store_update._record_check_failure('startup', OSError('private account detail'))
+            store_update._record_check_failure('periodic', OSError('private account detail'))
+            store_update._record_check_failure('periodic', TimeoutError('private account detail'))
+            text = (Path(tmp) / 'tracker-errors.log').read_text(encoding='utf-8')
+            self.assertEqual(len(text.splitlines()), 2)
+            self.assertIn('OSError', text)
+            self.assertIn('TimeoutError', text)
+            self.assertNotIn('private account detail', text)
 
 
 if __name__ == '__main__':

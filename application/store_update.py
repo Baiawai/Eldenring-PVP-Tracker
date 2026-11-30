@@ -3,12 +3,15 @@ import asyncio
 import logging
 import math
 import threading
+import time
+from datetime import datetime
 from typing import NamedTuple, Optional
 
 from flask import jsonify, render_template
 
 from application.browser_language import browser_language
-from application.runtime_paths import FROZEN
+from application import local_test
+from application.runtime_paths import FROZEN, data_dir
 from application.version import APP_VERSION
 
 STORE_FAMILY = 'Baiawai.EldenRingPvPTracker_edd608y7v4rk6'
@@ -23,7 +26,48 @@ _STATE_LOCK = threading.Lock()
 _CHECK_LOCK = threading.Lock()
 _PERIODIC_START_LOCK = threading.Lock()
 _PERIODIC_STARTED = False
+_PENDING_WAKE = threading.Event()
+_DIAGNOSTIC_LOCK = threading.Lock()
+_LAST_DIAGNOSTIC = 0.0
 _LOGGER = logging.getLogger(__name__)
+_INSTALL_LOCK = threading.Lock()
+_INSTALL_STATUS = {'state': 'idle', 'progress': None}
+
+
+def _record_check_failure(stage, error):
+    """Keep bounded local diagnostics without recording account or network data."""
+    global _LAST_DIAGNOSTIC
+    now = time.monotonic()
+    with _DIAGNOSTIC_LOCK:
+        if _LAST_DIAGNOSTIC and now - _LAST_DIAGNOSTIC < 1800:
+            return
+        _LAST_DIAGNOSTIC = now
+    code = getattr(error, 'hresult', None)
+    detail = type(error).__name__
+    if isinstance(code, int):
+        detail += f' (HRESULT 0x{code & 0xffffffff:08X})'
+    _LOGGER.warning('Microsoft Store update check failed (%s): %s', stage, detail)
+    try:
+        directory = data_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        with (directory / 'tracker-errors.log').open('a', encoding='utf-8') as log:
+            log.write(f'{datetime.now().isoformat(timespec="seconds")} - Store update check ({stage}): {detail}\n')
+    except (OSError, KeyError):
+        _LOGGER.warning('Unable to save Microsoft Store update diagnostic')
+
+
+def _mark_pending(result):
+    """Retain a confirmed update until it is safe to require it."""
+    global _PENDING, _AVAILABLE_VERSION, _AVAILABLE_VERSION_SOURCE
+    with _STATE_LOCK:
+        if _REQUIRED:
+            return
+        _PENDING = True
+        _AVAILABLE_VERSION = result.version
+        _AVAILABLE_VERSION_SOURCE = 'store' if result.version else None
+    _PENDING_WAKE.set()
+    if result.version is None:
+        _start_indicative_version_lookup()
 
 
 class _StoreUpdateResult(NamedTuple):
@@ -61,6 +105,8 @@ def _newer_version_text(value):
 def _start_indicative_version_lookup():
     """Ask the optional private provider once, after Store confirmation only."""
     global _METADATA_STARTED, _METADATA_LOOKUP_PENDING
+    if local_test.public_transport_blocked():
+        return False
     with _STATE_LOCK:
         if not (_REQUIRED or _PENDING) or _AVAILABLE_VERSION is not None or _METADATA_STARTED:
             return False
@@ -71,8 +117,9 @@ def _start_indicative_version_lookup():
         global _AVAILABLE_VERSION, _AVAILABLE_VERSION_SOURCE, _METADATA_LOOKUP_PENDING
         version = None
         try:
-            from application._private_store_version import fetch_version
-            version = _newer_version_text(fetch_version(APP_VERSION, timeout=3.0))
+            if not local_test.public_transport_blocked():
+                from application._private_store_version import fetch_version
+                version = _newer_version_text(fetch_version(APP_VERSION, timeout=3.0))
         except Exception:
             # This optional provider never determines Store availability.
             pass
@@ -139,6 +186,175 @@ def _has_main_package_update(package, updates):
     return bool(_main_package_update(package, updates))
 
 
+def _matching_package_updates(package, updates):
+    """Only pass updates for this Store-signed application to the Store API."""
+    if not _is_store_package(package):
+        return []
+    family = package.id.family_name.casefold()
+    matches = []
+    for update in updates:
+        try:
+            if update.package.id.family_name.casefold() == family:
+                matches.append(update)
+        except (AttributeError, TypeError):
+            continue
+    return matches
+
+
+def get_install_status():
+    with _INSTALL_LOCK:
+        return dict(_INSTALL_STATUS)
+
+
+def install_active():
+    with _INSTALL_LOCK:
+        return _INSTALL_STATUS['state'] in ('checking', 'downloading', 'installing')
+
+
+def _set_install_status(state, progress=None):
+    with _INSTALL_LOCK:
+        _INSTALL_STATUS.update(state=state, progress=progress)
+
+
+def _install_progress(status, multiple=False):
+    """Expose only phases and progress actually reported by the Store."""
+    try:
+        state = int(status.package_update_state)
+    except (AttributeError, TypeError, ValueError):
+        return
+    if state in (1, 2):
+        try:
+            # The per-package figure includes deployment, but is not a total
+            # when Store returns several packages. Its total figure describes
+            # downloads only, so leave multi-package deployment indeterminate.
+            if multiple and state == 2:
+                value = float('nan')
+            else:
+                value = float(status.total_download_progress if multiple else status.package_download_progress)
+            progress = max(0, min(100, round(value * 100))) if math.isfinite(value) else None
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            progress = None
+        with _INSTALL_LOCK:
+            if _INSTALL_STATUS['state'] in ('checking', 'downloading', 'installing'):
+                _INSTALL_STATUS.update(state='downloading' if state == 1 else 'installing', progress=progress)
+    # Completion is determined by the overall result, not one package status.
+
+
+async def _install_updates(context, package):
+    updates = await asyncio.wait_for(
+        context.get_app_and_optional_store_package_updates_async(), timeout=30)
+    matches = _matching_package_updates(package, updates)
+    if not matches:
+        return 'unavailable'
+    from application import store_update_confirmation
+    store_update_confirmation.mark_requested()
+    operation = context.request_download_and_install_store_package_updates_async(matches)
+    # Keep a Python reference to the delegate for the lifetime of the native
+    # operation, even if the projection's event registration changes.
+    def report_progress(_operation, status):
+        _install_progress(status, multiple=len(matches) > 1)
+    operation.progress = report_progress
+    result = await operation
+    overall = int(result.overall_state)
+    if overall == 3:
+        return 'completed'
+    if overall == 4:
+        return 'canceled'
+    return 'error'
+
+
+def _run_store_install():
+    """Use a window on a dedicated STA for Store consent and progress callbacks."""
+    import pythoncom
+    import win32api
+    import win32gui
+    import winrt.runtime
+    import winrt.windows.foundation
+    import winrt.windows.foundation.collections
+    import winrt.windows.storage.streams
+    from winrt.runtime.interop import initialize_with_window
+    from winrt.windows.applicationmodel import Package
+    from winrt.windows.services.store import StoreContext
+    from application import store_restart
+
+    winrt.runtime.init_apartment(winrt.runtime.ApartmentType.SINGLE_THREADED)
+    hwnd = None
+    context = None
+    restart_registered = False
+    package = None
+    try:
+        try:
+            package = Package.current
+        except OSError:
+            return 'unavailable'
+        if not _is_store_package(package):
+            return 'unavailable'
+        # Registration is best-effort: Store installation remains available if
+        # Windows cannot promise to relaunch this process.
+        restart_registered = store_restart.register()
+        hwnd = win32gui.CreateWindowEx(0, 'STATIC', '', 0, 0, 0, 0, 0,
+                                      0, 0, win32api.GetModuleHandle(None), None)
+        context = StoreContext.get_default()
+        initialize_with_window(context, hwnd)
+
+        async def pump_messages():
+            while True:
+                pythoncom.PumpWaitingMessages()
+                await asyncio.sleep(0.05)
+
+        async def install():
+            pump = asyncio.create_task(pump_messages())
+            try:
+                return await _install_updates(context, package)
+            finally:
+                pump.cancel()
+                try:
+                    await pump
+                except asyncio.CancelledError:
+                    pass
+
+        return asyncio.run(install())
+    finally:
+        if restart_registered:
+            store_restart.unregister()
+        context = None
+        package = None
+        if hwnd:
+            win32gui.DestroyWindow(hwnd)
+        winrt.runtime.uninit_apartment()
+
+
+def start_install():
+    """Start at most one user-requested Store operation after tracking stops."""
+    if not FROZEN or not is_required():
+        return False
+    with _INSTALL_LOCK:
+        if _INSTALL_STATUS['state'] in ('checking', 'downloading', 'installing', 'completed'):
+            return False
+        _INSTALL_STATUS.update(state='checking', progress=None)
+
+    def worker():
+        from application import store_update_confirmation
+        try:
+            state = _run_store_install()
+            if state not in ('completed', 'canceled', 'unavailable', 'error'):
+                state = 'error'
+            if state != 'completed':
+                store_update_confirmation.clear_request()
+            _set_install_status(state, 100 if state == 'completed' else None)
+        except Exception as error:
+            store_update_confirmation.clear_request()
+            _record_check_failure('install', error)
+            _set_install_status('error')
+
+    try:
+        threading.Thread(target=worker, name='store-update-install', daemon=True).start()
+    except Exception:
+        _set_install_status('error')
+        return False
+    return True
+
+
 def _query_store_update():
     # Desktop Bridge apps must associate StoreContext with a window owned by
     # the thread making the request, even though this application has no GUI.
@@ -181,7 +397,7 @@ def _query_store_update():
 
 def check_at_start(timeout=10):
     """Bound startup time; an unavailable Store must never prevent offline use."""
-    global _REQUIRED, _AVAILABLE_VERSION, _AVAILABLE_VERSION_SOURCE
+    global _REQUIRED, _PENDING, _AVAILABLE_VERSION, _AVAILABLE_VERSION_SOURCE
     if is_required():
         return True
     if not FROZEN:
@@ -196,22 +412,28 @@ def check_at_start(timeout=10):
             if not _CHECK_LOCK.acquire(blocking=False):
                 return
             try:
-                result.append(_normalize_result(_query_store_update()))
+                value = _normalize_result(_query_store_update())
+                result.append(value)
+                if value:
+                    _mark_pending(value)
             finally:
                 _CHECK_LOCK.release()
-        except Exception:
-            result.append(False)
+        except Exception as error:
+            _record_check_failure('startup', error)
         finally:
             finished.set()
 
     threading.Thread(target=check, name='store-update-check', daemon=True).start()
-    if finished.wait(timeout) and result and result[0]:
+    completed = finished.wait(timeout)
+    if not completed:
+        _record_check_failure('startup', TimeoutError())
+    if completed and result and result[0]:
         with _STATE_LOCK:
             _REQUIRED = True
-            _AVAILABLE_VERSION = result[0].version
-            _AVAILABLE_VERSION_SOURCE = 'store' if result[0].version else None
-        if result[0].version is None:
-            _start_indicative_version_lookup()
+            _PENDING = False
+            if result[0].version:
+                _AVAILABLE_VERSION = result[0].version
+                _AVAILABLE_VERSION_SOURCE = 'store'
     return is_required()
 
 
@@ -244,7 +466,6 @@ def get_version_status():
 
 def _check_periodic_once():
     """Detect an update without blocking the caller on an overlapping query."""
-    global _PENDING, _AVAILABLE_VERSION, _AVAILABLE_VERSION_SOURCE
     if not FROZEN:
         return False
     with _STATE_LOCK:
@@ -255,24 +476,24 @@ def _check_periodic_once():
     try:
         try:
             result = _normalize_result(_query_store_update())
-        except Exception:
+        except Exception as error:
+            _record_check_failure('periodic', error)
             return False
     finally:
         _CHECK_LOCK.release()
     if result:
-        with _STATE_LOCK:
-            if not _REQUIRED:
-                _PENDING = True
-                _AVAILABLE_VERSION = result.version
-                _AVAILABLE_VERSION_SOURCE = 'store' if result.version else None
-        if result.version is None:
-            _start_indicative_version_lookup()
+        _mark_pending(result)
     return bool(result)
 
 
 def _periodic_worker(interval, prepare_block, stop_event):
     global _PENDING, _REQUIRED
-    while not stop_event.wait(interval):
+    while not stop_event.is_set():
+        if not is_pending():
+            _PENDING_WAKE.wait(interval)
+            _PENDING_WAKE.clear()
+        if stop_event.is_set():
+            return
         if is_required():
             return
         if not _check_periodic_once():
@@ -320,7 +541,8 @@ def start_periodic_check(interval=600, prepare_block=None):
 def gate_response(request, selected_language, all_packs):
     """Prevent local operations when a Store update has been confirmed."""
     if (not _REQUIRED or request.path.startswith('/static/') or request.path == '/exit' or
-            (request.path == '/store-update-status' and request.method == 'GET')):
+            (request.path in ('/store-update-status', '/store-update-install-status') and request.method == 'GET') or
+            (request.path == '/store-update-install' and request.method == 'POST')):
         return None
     if request.path == '/' and request.method in ('GET', 'HEAD'):
         try:
@@ -336,8 +558,8 @@ def gate_response(request, selected_language, all_packs):
         return render_template('store-update.html',
             language='fr' if french else pack.get('html_lang', 'en'),
             title=text.get('store_update_title', 'Mise à jour requise' if french else 'Update required'),
-            message=text.get('store_update_message', 'Une nouvelle version est disponible. Mets le tracker à jour depuis le Microsoft Store pour continuer.' if french else 'A new version is available. Update the tracker in Microsoft Store to continue.'),
-            instruction=text.get('store_update_instruction', 'Le bouton ouvre le Microsoft Store et ferme le tracker. Installe la mise à jour, puis relance le tracker.' if french else 'The button opens Microsoft Store and closes the tracker. Install the update, then restart the tracker.'),
+            message=text.get('store_update_message', 'Une nouvelle version est disponible. Mettez le tracker à jour depuis le Microsoft Store pour continuer.' if french else 'A new version is available. Update the tracker in Microsoft Store to continue.'),
+            instruction=text.get('store_update_instruction', 'Le bouton ouvre le Microsoft Store et ferme le tracker. Installez la mise à jour, puis relancez le tracker.' if french else 'The button opens Microsoft Store and closes the tracker. Install the update, then restart the tracker.'),
             action=text.get('store_update_action', 'Ouvrir le Microsoft Store' if french else 'Open Microsoft Store'),
             current_version=APP_VERSION,
             available_version=status['available_version'],
@@ -346,5 +568,17 @@ def gate_response(request, selected_language, all_packs):
             new_version_label=text.get('store_update_new_version', 'Nouvelle version' if french else 'New version'),
             unavailable_label=text.get('store_update_version_unavailable', 'Indisponible' if french else 'Unavailable'),
             indicative_version_label=text.get('store_update_latest_published_indicative', 'Dernière version publiée (indicative)' if french else 'Latest published version (indicative)'),
+            direct_action=text.get('store_update_direct_action', 'Mettre à jour' if french else 'Update now'),
+            direct_instruction=text.get('store_update_direct_instruction', 'Windows peut demander deux confirmations, puis fermer le tracker. Il peut se relancer automatiquement ; sinon, ouvrez-le depuis le menu Démarrer.' if french else 'Windows may ask for two confirmations, then close the tracker. It may restart automatically; otherwise, open it from the Start menu.'),
+            direct_disconnected=text.get('store_update_direct_disconnected', 'La connexion au tracker est interrompue. L’installation est peut-être en cours. Windows peut le relancer automatiquement ; sinon, ouvrez-le depuis le menu Démarrer.' if french else 'Connection to the tracker was lost. Installation may still be in progress. Windows may restart it automatically; otherwise, open it from the Start menu.'),
+            direct_checking=text.get('store_update_direct_checking', 'Recherche de la mise à jour…' if french else 'Checking for the update…'),
+            direct_downloading=text.get('store_update_direct_downloading', 'Téléchargement…' if french else 'Downloading…'),
+            direct_installing=text.get('store_update_direct_installing', 'Installation…' if french else 'Installing…'),
+            direct_completed=text.get('store_update_direct_completed', 'Mise à jour terminée. Fermez le tracker, puis relancez-le depuis le menu Démarrer.' if french else 'Update completed. Close the tracker, then reopen it from the Start menu.'),
+            direct_close=text.get('store_update_direct_close', 'Fermer le tracker' if french else 'Close the tracker'),
+            direct_error=text.get('store_update_direct_error', 'La mise à jour a échoué.' if french else 'The update failed.'),
+            direct_canceled=text.get('store_update_direct_canceled', 'Mise à jour annulée.' if french else 'Update canceled.'),
+            direct_unavailable=text.get('store_update_direct_unavailable', 'Mise à jour indisponible.' if french else 'Update unavailable.'),
+            direct_retry=text.get('store_update_direct_retry', 'Réessayer' if french else 'Try again'),
             store_url=STORE_URL)
     return jsonify(error='store_update_required'), 423

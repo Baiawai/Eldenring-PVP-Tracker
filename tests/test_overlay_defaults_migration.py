@@ -44,7 +44,7 @@ class OverlayDefaultMigrationTests(unittest.TestCase):
                 db.execute('INSERT INTO overlay_defaults_version VALUES (1, ?)', (generation,))
 
     def assert_upgraded(self, module):
-        self.assertEqual(module.options(), module.UPGRADE_V2_DEFAULT_OPTIONS)
+        self.assertEqual(module.options(), dict(module.UPGRADE_V2_DEFAULT_OPTIONS, event_style='styled'))
         self.assertFalse(module.enabled())
         with closing(sqlite3.connect(module.database_setting)) as db:
             self.assertEqual(db.execute('SELECT version FROM overlay_defaults_version WHERE id=1').fetchone(), ('v2',))
@@ -71,14 +71,14 @@ class OverlayDefaultMigrationTests(unittest.TestCase):
             'ping_bad_color': '#de7777',
         }
         self.assertEqual(module.UPGRADE_V2_DEFAULT_OPTIONS, expected)
-        self.assertEqual(set(expected), set(module.DEFAULT_OPTIONS))
+        self.assertEqual(set(expected) | {'event_style'}, set(module.DEFAULT_OPTIONS))
         module.initialize_defaults(False)
-        self.assertEqual(module.options(), expected)
+        self.assertEqual(module.options(), dict(expected, event_style='styled'))
         with closing(sqlite3.connect(db_path)) as db:
             saved = {row[0] for row in db.execute('SELECT name FROM overlay_options')}
         self.assertTrue(set(expected).issubset(saved))
         self.assertFalse(module.enabled())
-        changed = dict(expected)
+        changed = dict(expected, event_style='styled')
         changed.update({key: not value for key, value in expected.items() if isinstance(value, bool)})
         changed.update({'background_opacity': 20, 'text_opacity': 30, 'font_size': 22,
                         'border_radius': 12, 'width_percent': 72, 'avatar_size': 64,
@@ -117,9 +117,11 @@ class OverlayDefaultMigrationTests(unittest.TestCase):
         module.initialize_defaults(first_run.uses_new_overlay_defaults(),
                                    generation=first_run.overlay_defaults_generation())
         self.assertEqual(module.options(), module.DEFAULT_OPTIONS)
+        self.assertEqual(module.options()['visibility_mode'], 'capture')
         self.assertTrue(module.enabled())
         module.set_options({'font_size': 22, 'show_country': True})
         self.module(Path(module.database_setting)).initialize_defaults(False)
+        self.assertEqual(module.options()['visibility_mode'], 'capture')
         self.assertEqual(module.options()['font_size'], 22)
         self.assertTrue(module.options()['show_country'])
 
@@ -132,6 +134,14 @@ class OverlayDefaultMigrationTests(unittest.TestCase):
         self.assertEqual(module.options()['background_opacity'], 10)
         self.assertFalse(module.options()['show_mode'])
         self.assertFalse(module.enabled())
+        self.assertEqual(module.options()['visibility_mode'], 'game_visible')
+        with closing(sqlite3.connect(db_path)) as db:
+            self.assertIsNone(db.execute("SELECT value FROM overlay_options WHERE name='visibility_mode'").fetchone())
+        for visibility in ('always', 'capture', 'game_visible'):
+            module.set_options({'visibility_mode': visibility})
+            restarted = self.module(db_path)
+            restarted.initialize_defaults(False)
+            self.assertEqual(restarted.options()['visibility_mode'], visibility)
 
     def test_interrupted_old_first_run_receives_upgrade_preset(self):
         runtime_paths.data_dir().mkdir(parents=True)
@@ -140,7 +150,7 @@ class OverlayDefaultMigrationTests(unittest.TestCase):
         module = self.module(runtime_paths.database_path('database_setting.db'))
         module.initialize_defaults(first_run.uses_new_overlay_defaults(),
                                    generation=first_run.overlay_defaults_generation())
-        self.assertEqual(module.options(), dict(module.UPGRADE_V2_DEFAULT_OPTIONS, show_player_tags=True, show_player_favourite=True))
+        self.assertEqual(module.options(), dict(module.UPGRADE_V2_DEFAULT_OPTIONS, show_player_tags=True, show_player_favourite=True, event_style='styled'))
 
     def test_failed_first_start_keeps_new_install_preset_for_retry(self):
         self.assertTrue(first_run.begin())
@@ -158,7 +168,7 @@ class OverlayDefaultMigrationTests(unittest.TestCase):
         self.assertFalse(first_run.begin())
         module = self.module(runtime_paths.database_path('database_setting.db'))
         module.initialize_defaults(first_run.uses_new_overlay_defaults())
-        self.assertEqual(module.options(), dict(module.UPGRADE_V2_DEFAULT_OPTIONS, show_player_tags=True, show_player_favourite=True))
+        self.assertEqual(module.options(), dict(module.UPGRADE_V2_DEFAULT_OPTIONS, show_player_tags=True, show_player_favourite=True, event_style='styled'))
         module.set_options({'show_country': False})
         module.initialize_defaults(False)
         self.assertFalse(module.options()['show_country'])

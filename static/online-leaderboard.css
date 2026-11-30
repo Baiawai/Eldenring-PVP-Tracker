@@ -1,25 +1,36 @@
 .online-settings p { color:#d0c2a3; font-size:18px; line-height:1.5; }
-.online-event-review[hidden], .online-server-consent-review[hidden], .online-server-move[hidden], .online-server-move-notice[hidden] { display:none !important; }
+.online-event-review[hidden], .online-server-consent-review[hidden], .online-server-move[hidden], .online-server-move-notice[hidden], .online-observation-conflict[hidden] { display:none !important; }
+.online-settings p.online-observation-conflict { box-sizing:border-box; margin:16px 0; padding:12px 16px; border:1px solid #ae8255; background:#302218; color:#f3ddc2; overflow-wrap:anywhere; }
+.online-local-migration-notice[hidden] { display:none !important; }
+.online-settings p.online-local-migration-notice, .leaderboard-shell p.online-local-migration-notice {
+  box-sizing:border-box; width:100%; margin:16px 0; padding:14px 16px;
+  border:1px solid #ae8255; background:#302218; color:#f3ddc2;
+  font-size:18px; line-height:1.5; overflow-wrap:anywhere;
+}
+.online-settings > [inert] { opacity:.55; }
+.ranking-mode-tabs[inert] { opacity:.55; }
 .settings-panel .online-settings .online-server-move .form_single_right > button { min-width:0; height:auto; min-height:42px; white-space:normal; overflow-wrap:anywhere; line-height:1.3; }
 .online-settings .online-steam-state { color:#d0b789; font-size:18px; line-height:1.35; text-align:right; }
 .online-settings .online-steam-state[data-state="connected"] { color:#bbd0a5; }
 .online-settings .online-steam-state[data-state="unavailable"] { color:#dfb099; }
 .settings-panel .contente_settings:not([setting="4"]) .form_single.online-steam-state-row:not(.setting_user_detail):not(.setting_user_level):not(.form_btn) { align-items:center; }
 .settings-panel .contente_settings:not([setting="4"]) .form_single.online-steam-state-row:not(.setting_user_detail):not(.setting_user_level):not(.form_btn) > .form_single_right:not(.auto_start) { min-height:42px; justify-content:center; }
+.settings-panel .online-settings #online_steam_login_button[hidden] { display:none !important; }
+.settings-panel .online-settings #online_steam_login_button:not([hidden]) { min-height:42px; height:auto; padding:8px 12px; color:#eee4ce; background:#191711; border:1px solid #766542; font-size:18px; line-height:1.3; white-space:normal; overflow-wrap:anywhere; cursor:pointer; }
 .online-dialog-actions button[hidden] { display:none; }
-.online-dialog { box-sizing:border-box; width:min(620px, calc(100vw - 32px)); max-width:none; max-height:calc(100dvh - 32px); overflow:auto; padding:28px 30px; background:linear-gradient(145deg,#211c13,#12110d); color:#eee4ce; border:1px solid #a68c59; box-shadow:0 18px 60px #000a; font-size:18px; }
-.online-dialog::backdrop { background: #000b; }
-.online-dialog h2 { margin:0 0 16px; padding:0; color:#e2c995; font-size:clamp(24px,3vw,30px); line-height:1.2; font-weight:normal; text-align:left; }
-.online-dialog p { margin:0 0 24px; color:#eee4ce; font-size:18px; line-height:1.5; text-align:left; }
-.online-dialog #online_steam_code:not([hidden]) { box-sizing:border-box; width:100%; max-width:260px; margin:0 0 24px; padding:10px; color:#eee4ce; background:#191711; border:1px solid #766542; font-size:22px; letter-spacing:.12em; }
-.online-dialog #online_recovery_select:not([hidden]) { box-sizing:border-box; width:100%; margin:0 0 24px; padding:10px; color:#eee4ce; background:#191711; border:1px solid #766542; font-size:18px; }
+:is(.online-dialog,.online-character-dialog) { box-sizing:border-box; width:min(620px, calc(100vw - 32px)); max-width:none; max-height:calc(100dvh - 32px); overflow:auto; padding:28px 30px; background:linear-gradient(145deg,#211c13,#12110d); color:#eee4ce; border:1px solid #a68c59; box-shadow:0 18px 60px #000a; font-size:18px; }
+:is(.online-dialog,.online-character-dialog)::backdrop { background: #000b; }
+:is(.online-dialog,.online-character-dialog) h2 { margin:0 0 16px; padding:0; color:#e2c995; font-size:clamp(24px,3vw,30px); line-height:1.2; font-weight:normal; text-align:left; }
+:is(.online-dialog,.online-character-dialog) p { margin:0 0 24px; color:#eee4ce; font-size:18px; line-height:1.5; text-align:left; }
+:is(.online-dialog,.online-character-dialog) #online_steam_code:not([hidden]) { box-sizing:border-box; width:100%; max-width:260px; margin:0 0 24px; padding:10px; color:#eee4ce; background:#191711; border:1px solid #766542; font-size:22px; letter-spacing:.12em; }
+:is(.online-dialog,.online-character-dialog) #online_recovery_select:not([hidden]) { box-sizing:border-box; width:100%; margin:0 0 24px; padding:10px; color:#eee4ce; background:#191711; border:1px solid #766542; font-size:18px; }
 .online-dialog-actions, .online-ranking-controls { display:flex; gap:12px; flex-wrap:wrap; align-items:center; }
 .online-dialog-actions { justify-content:flex-end; }
-.online-dialog button, .online-ranking-controls button, .online-ranking-controls select { min-height:44px; padding:8px 14px; color:#eee4ce; background:#191711; border:1px solid #766542; font-size:18px; cursor:pointer; }
-.online-dialog button:hover { border-color:#d4bd8f; color:#fff0d3; }
-.online-dialog button:focus-visible { outline:2px solid #e1c487; outline-offset:3px; }
-.online-dialog button[hidden] { display:none; }
-@media(max-width:480px) { .online-dialog { padding:24px 20px; } .online-dialog-actions button { flex:1 1 auto; } }
+:is(.online-dialog,.online-character-dialog) button, .online-ranking-controls button, .online-ranking-controls select { min-height:44px; padding:8px 14px; color:#eee4ce; background:#191711; border:1px solid #766542; font-size:18px; cursor:pointer; }
+:is(.online-dialog,.online-character-dialog) button:hover { border-color:#d4bd8f; color:#fff0d3; }
+:is(.online-dialog,.online-character-dialog) button:focus-visible { outline:2px solid #e1c487; outline-offset:3px; }
+:is(.online-dialog,.online-character-dialog) button[hidden] { display:none; }
+@media(max-width:480px) { :is(.online-dialog,.online-character-dialog) { padding:24px 20px; } .online-dialog-actions button { flex:1 1 auto; } }
 .online-ranking-controls { margin-top:20px; color:#d8cdbb; font-size:18px; }
 .online-ranking-pagination { justify-content:flex-end; }
 .online-ranking-controls select { appearance:none; padding-right:38px; background-image:linear-gradient(45deg,transparent 50%,#d3b77d 50%),linear-gradient(135deg,#d3b77d 50%,transparent 50%),url("settings-field-texture.png"); background-position:right 16px center,right 11px center,center; background-size:5px 5px,5px 5px,cover; background-repeat:no-repeat; }
@@ -60,17 +71,7 @@ body .app-content p.online-main-status button.online-profile-action {
 body .app-content p.online-main-status button.online-profile-action:hover { color:#fff0c8; background:transparent !important; }
 body .app-content p.online-main-status button.online-profile-action:focus-visible { outline:2px solid #e1c487; outline-offset:3px; }
 
-/* Mode switching keeps the existing leaderboard table and its controls. */
-.cadre_multi .ranking-mode-tabs { display:flex; gap:10px; flex-wrap:wrap; margin-top:20px; }
-.cadre_multi .ranking-mode-tabs button { min-height:44px; margin:0; padding:10px 18px; color:#e8d5ad; background:#191711; border:1px solid #766542; font-size:18px; cursor:pointer; }
-.cadre_multi .ranking-mode-tabs button[aria-pressed="true"] { color:#fff0d3; border-color:#d4bd8f; box-shadow:inset 0 -3px 0 #e2c58c, inset 0 0 8px rgba(0,0,0,.25); }
-.cadre_multi .ranking-mode-tabs button:focus-visible { outline:2px solid #e1c487; outline-offset:3px; }
-body .app-content .cadre_multi .ranking-mode-tabs button,
-body .app-content .cadre_multi #leaderboard_refresh { border-radius:0; box-shadow:none; }
-body .app-content .cadre_multi .ranking-mode-tabs button[aria-pressed="true"] {
-    color:#fff4da; border-color:#e2c58c; border-bottom-width:3px; padding-bottom:8px;
-    background-image:linear-gradient(rgba(128,94,42,.36),rgba(128,94,42,.36)),url("settings-button-texture.png") !important;
-}
+/* Ranking controls are styled together in leaderboard.css. */
 .cadre_multi .leaderboard-header .leaderboard-eyebrow { text-transform:uppercase; }
 
 .leaderboard-steam-link { display:inline-block; margin-top:10px; color:#e3cca1; font-size:18px; text-decoration:underline; }
@@ -83,4 +84,4 @@ body .app-content .cadre_multi .ranking-mode-tabs button[aria-pressed="true"] {
   top: -22px;
 }
 
-.online-dialog .online-diagnostic:not([hidden]) { box-sizing:border-box; max-height:180px; margin:0 0 24px; padding:12px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; color:#eee4ce; background:#0f0e0a; border:1px solid #766542; font:16px/1.45 monospace; user-select:text; }
+:is(.online-dialog,.online-character-dialog) .online-diagnostic:not([hidden]) { box-sizing:border-box; max-height:180px; margin:0 0 24px; padding:12px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; color:#eee4ce; background:#0f0e0a; border:1px solid #766542; font:16px/1.45 monospace; user-select:text; }

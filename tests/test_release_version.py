@@ -1,5 +1,6 @@
 """Store version checks operate before any package or user data is touched."""
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -20,6 +21,10 @@ class ReleaseVersionTests(unittest.TestCase):
         self.assertIn("version=str(root / 'file_version_info.txt')",
                       (ROOT / 'store/tracker.spec').read_text(encoding='utf-8'))
 
+    def test_build_default_matches_the_application_version(self):
+        script = (ROOT / 'store/build.ps1').read_text(encoding='utf-8')
+        self.assertEqual(re.findall(r"\$Version = '([^']+)'", script), [APP_VERSION])
+
     def test_store_version_components_are_validated(self):
         self.assertEqual(validate_store_version('1.0.10.0'), (1, 0, 10, 0))
         self.assertEqual(validate_store_version('1.1.0.0'), (1, 1, 0, 0))
@@ -32,10 +37,11 @@ class ReleaseVersionTests(unittest.TestCase):
         metadata = (ROOT / 'file_version_info.txt').read_text(encoding='utf-8')
         with self.assertRaises(ValueError):
             validate_release('1.1.0.0', APP_VERSION, metadata)
-        for old, new in (('filevers=(1,0,11,0)', 'filevers=(1,0,0,0)'),
-                         ('prodvers=(1,0,11,0)', 'prodvers=(1,0,0,0)'),
-                         ("StringStruct(u'FileVersion', u'1.0.11.0')", "StringStruct(u'FileVersion', u'1.0.0.0')"),
-                         ("StringStruct(u'ProductVersion', u'1.0.11.0')", "StringStruct(u'ProductVersion', u'1.0.0.0')")):
+        components = ','.join(APP_VERSION.split('.'))
+        for old, new in ((f'filevers=({components})', 'filevers=(1,0,0,0)'),
+                         (f'prodvers=({components})', 'prodvers=(1,0,0,0)'),
+                         (f"StringStruct(u'FileVersion', u'{APP_VERSION}')", "StringStruct(u'FileVersion', u'1.0.0.0')"),
+                         (f"StringStruct(u'ProductVersion', u'{APP_VERSION}')", "StringStruct(u'ProductVersion', u'1.0.0.0')")):
             with self.subTest(field=old), self.assertRaises(ValueError):
                 self.assertIn(old, metadata)
                 validate_release(APP_VERSION, APP_VERSION, metadata.replace(old, new))

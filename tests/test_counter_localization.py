@@ -47,6 +47,44 @@ class CounterLocalizationTests(unittest.TestCase):
                 self.assertEqual(named, html.escape(pack['modern']['hunter_arrived'], quote=False) + ' : A&lt;B&gt;')
         self.assertEqual(localization.localize_overlay_event('Début du combat signé Joueur', french_backend,
                          ['Commencing combat', 'Victory'], 'eng'), 'Début du combat signé Joueur')
+    def test_game_return_notices_follow_interface_language_not_game_language(self):
+        language, localization = load_localization()
+        source = messages()['engus']
+        cases = (('2631200', 'tracking_return_world'),
+                 ('2661210', 'tracking_host_objective_return'),
+                 ('2611010', 'tracking_host_objective_far_return'))
+        for interface in ['fra', *localization.packs()]:
+            for ident, key in cases:
+                with self.subTest(language=interface, notice=ident):
+                    actual = localization.localize_return_notice(source[ident], interface, source_locale='engus')
+                    if interface in language.UI_TO_GAME:
+                        expected = localization.display_game_text(messages()[language.UI_TO_GAME[interface]][ident])
+                    else:
+                        expected = localization.packs()[interface]['modern'][key]
+                    self.assertEqual(actual, expected)
+        # Unknown or extended OCR text never becomes a guessed result.
+        self.assertIsNone(localization.localize_return_notice(source['2631200'] + ' Player', 'fra', source_locale='engus'))
+        self.assertIsNone(localization.localize_return_notice(source['2631200'], 'fra', source_locale='invalid'))
+        self.assertEqual(localization.localize_return_notice(messages()['thath']['2661210'], 'eng', source_locale='thath'), messages()['engus']['2661210'])
+
+    def test_every_language_return_notice_is_recognized_without_collisions(self):
+        _, localization = load_localization()
+        for interface, pack in localization.packs().items():
+            for key in ('tracking_return_world', 'tracking_host_objective_return',
+                        'tracking_host_objective_far_return'):
+                with self.subTest(language=interface, key=key):
+                    text = pack['modern'][key]
+                    self.assertTrue(text.strip())
+                    self.assertEqual(localization.return_notice_key(text), key)
+                    self.assertIsNone(localization.return_notice_key(text + ' unrelated'))
+
+    def test_return_notice_overlay_relocalizes_known_text_only(self):
+        _, localization = load_localization()
+        text = html.escape(messages()['engus']['2661210'], quote=False).replace('\n', '<br>')
+        expected = html.escape(messages()['frafr']['2661210'], quote=False).replace('\n', '<br>')
+        self.assertEqual(localization.localize_overlay_event(text, [], [], 'fra'), expected)
+        self.assertEqual(localization.localize_overlay_event(text + ' stranger', [], [], 'fra'), text + ' stranger')
+
     def test_hunter_objective_uses_complete_localized_sentence_and_safe_name(self):
         language, localization = load_localization()
         name = 'A&lt;B&gt;&amp;C&#x27;s,Test'
@@ -80,6 +118,18 @@ class CounterLocalizationTests(unittest.TestCase):
                 # Text belonging to a player or a different notification is untouched.
                 untouched = 'Time: Player &lt;br&gt; <br> Time: combat'
                 self.assertEqual(localization.localize_overlay_time(untouched, interface), untouched)
+
+    def test_overlay_result_duration_uses_the_recorded_mode(self):
+        _, localization = load_localization()
+        fallbacks = {'Arena': 'Durée de votre duel', 'Invasion': 'Durée de l’invasion',
+                     'Defense': 'Durée de présence de l’envahisseur'}
+        keys = {'Arena': 'duration_arena', 'Invasion': 'duration_invasion', 'Defense': 'duration_defense'}
+        for interface in ['fra', *localization.packs()]:
+            for mode, key in keys.items():
+                with self.subTest(language=interface, mode=mode):
+                    label = localization.packs().get(interface, {}).get('modern', {}).get(key, fallbacks[mode])
+                    self.assertEqual(localization.localize_overlay_time('Résultat<br> Time: 23 s', interface, mode=mode),
+                                     'Résultat<br> ' + html.escape(label, quote=False) + ': 23 s')
 
     def test_defense_arrival_uses_localized_player_first_message(self):
         _, localization = load_localization()

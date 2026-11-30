@@ -4,6 +4,7 @@ import threading
 import types
 import unittest
 from unittest.mock import Mock, patch
+from application.leaderboard_namespaces import LeaderboardNamespace
 
 try:
     from application import _private_peer_badges as adapter
@@ -25,6 +26,7 @@ class PrivatePeerBadgeTests(unittest.TestCase):
         self.online = types.SimpleNamespace(
             _LOCK=threading.RLock(), _settings=lambda: self.state,
             _base_url=Mock(return_value=self.origin), _event_permission=Mock(return_value=True),
+            _table=lambda name: '"' + name + '"',
             _db=Mock(return_value=self.db),
             win32crypt=types.SimpleNamespace(CryptUnprotectData=Mock(return_value=('', b'a' * 64))),
             _call=Mock(return_value={'entries': [{'steam_id': self.peer}]}))
@@ -42,6 +44,26 @@ class PrivatePeerBadgeTests(unittest.TestCase):
 
     def lookup(self):
         return adapter.request_badges((self.peer,), self.origin)
+
+    def test_badge_lookup_reads_the_active_origin_identity_table(self):
+        self.online._table = lambda name: '"dev_example_online_leaderboard"'
+        self.lookup()
+        sql = self.db.execute.call_args.args[0]
+        self.assertIn('"dev_example_online_leaderboard"', sql)
+
+    def test_local_badges_require_consent_bound_to_the_exact_origin(self):
+        local = LeaderboardNamespace.development('http://127.0.0.1:8000')
+        self.origin = local.origin
+        self.state = (True, 'synthetic-installation', self.encrypted, False, self.origin)
+        self.online._base_url.return_value = self.origin
+        self.row = (self.encrypted, None, None, self.origin, None, None)
+        with patch.object(adapter, 'active_namespace', return_value=local):
+            with self.assertRaises(RuntimeError):
+                self.lookup()
+            self.online._call.assert_not_called()
+            self.row = (self.encrypted, None, None, self.origin, self.origin, None)
+            self.lookup()
+            self.online._call.assert_called_once()
 
     def test_existing_credential_is_sent_only_to_its_exact_origin(self):
         self.assertEqual(self.lookup(), {'entries': [{'steam_id': self.peer}]})

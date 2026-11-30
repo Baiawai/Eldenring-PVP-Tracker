@@ -17,6 +17,17 @@ class _Response(io.BytesIO):
 
 @unittest.skipIf(adapter is None, 'Private Store metadata adapter not present')
 class OptionalStoreVersionTests(unittest.TestCase):
+    def setUp(self):
+        guard = patch.object(adapter.local_test, 'public_transport_blocked', return_value=False)
+        guard.start()
+        self.addCleanup(guard.stop)
+
+    def test_non_store_never_opens_public_metadata(self):
+        with patch.object(adapter.local_test, 'public_transport_blocked', return_value=True), \
+             patch.object(adapter.urllib.request, 'build_opener') as opener:
+            self.assertIsNone(adapter.fetch_version('1.0.10.0'))
+            opener.assert_not_called()
+
     def fetch(self, payload, installed='1.0.10.0'):
         response = _Response(payload)
         opener = Mock()

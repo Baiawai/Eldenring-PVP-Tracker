@@ -11,6 +11,7 @@ from contextlib import closing
 from urllib.error import HTTPError
 
 from application import network_retry
+from application.leaderboard_namespaces import active_namespace
 
 _MODES = frozenset(('Arena', 'Invasion', 'Defense', 'All'))
 _LOW = '76561197960265729'
@@ -36,7 +37,13 @@ def locally_permitted():
             return False
         with closing(online._db()) as db:
             consent_url, transition_nonce = db.execute(
-                'SELECT server_consent_url,server_transition_nonce FROM online_leaderboard WHERE id=1').fetchone()
+                'SELECT server_consent_url,server_transition_nonce FROM ' +
+                online._table('online_leaderboard') + ' WHERE id=1').fetchone()
+        namespace = active_namespace()
+        if (not namespace.network_allowed or
+                (namespace.origin is not None and
+                 (origin != namespace.origin or consent_url != namespace.origin))):
+            return False
         if transition_nonce or (server and server != origin) or (consent_url and consent_url != origin):
             return False
         if online.FROZEN:
@@ -51,7 +58,7 @@ def locally_permitted():
 
 def _request(mode, ids, origin):
     from application import online_leaderboard
-    return online_leaderboard._call('POST', '/api/v1/leaderboards/peers',
+    return online_leaderboard._call('POST', 'remote:peer_ranking',
                                     {'mode': mode, 'steam_ids': list(ids)}, root=origin)
 
 

@@ -24,7 +24,7 @@ def decrypt_value(donnees_chiffrees):
     if raw.startswith(b'v2:'):
         active = active_data_key()
         if not active:
-            raise RuntimeError('La clé des données est absente. Restaure-la depuis ta sauvegarde sécurisée.')
+            raise RuntimeError('La clé des données est absente. Restaurez-la depuis votre sauvegarde sécurisée.')
         return Fernet(active).decrypt(raw[3:])
     return _fernet.decrypt(raw)
 

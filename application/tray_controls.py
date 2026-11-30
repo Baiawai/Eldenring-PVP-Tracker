@@ -12,7 +12,7 @@ def prepare_store_update(app, functions):
 
 def change_tracking(app, functions, store_update, icon, start, translate):
     if store_update.is_required():
-        icon.notify(translate('store_update_message', 'Mets le tracker à jour pour continuer.'))
+        icon.notify(translate('store_update_message', 'Mettez le tracker à jour pour continuer.'))
         return
     if bool(functions.run_monitor) == start:
         return

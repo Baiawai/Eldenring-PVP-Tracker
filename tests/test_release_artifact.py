@@ -31,6 +31,8 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.game_catalog = {'frafr': {'2610304': 'Test'}, 'engus': {'2610304': 'Test'}}
         (self.locales / 'network_messages.json').write_text(
             json.dumps(self.game_catalog), encoding='utf-8')
+        self.weapon_catalog = {'revision': 'synthetic', 'languages': {'eng': {'1000000': 'Example weapon'}}}
+        (self.locales / 'weapon_names.json').write_text(json.dumps(self.weapon_catalog), encoding='utf-8')
         self.models = self.locales / 'tessdata'
         self.models.mkdir()
         for model in verifier.GAME_OCR_MODELS:
@@ -44,11 +46,15 @@ class ReleaseArtifactTests(unittest.TestCase):
         version.start()
         self.addCleanup(root.stop)
         self.addCleanup(version.stop)
+        executable = patch.object(verifier, 'verify_store_executable')
+        self.inspect_executable = executable.start()
+        self.addCleanup(executable.stop)
         self.files = {name: b'synthetic fixture' for name in verifier.REQUIRED}
         self.files['AppxManifest.xml'] = self.manifest()
         catalog = json.dumps(self.catalog, ensure_ascii=False).encode('utf-8')
         self.files['_internal/application/locales/ui_packs.json'] = catalog
         self.files['_internal/application/locales/network_messages.json'] = json.dumps(self.game_catalog).encode('utf-8')
+        self.files['_internal/application/locales/weapon_names.json'] = (self.locales / 'weapon_names.json').read_bytes()
         self.files['_internal/static/ui-packs.js'] = b'window.ELDEN_UI_PACKS = ' + catalog + b';\n'
         self.files['_internal/application/steam_peers/TrackerSteamPeersV9.exe'] = self.helper.read_bytes()
         for model in verifier.GAME_OCR_MODELS:
@@ -66,7 +72,23 @@ class ReleaseArtifactTests(unittest.TestCase):
         resources = ET.SubElement(root, '{' + namespace + '}Resources')
         for language in languages:
             ET.SubElement(resources, '{' + namespace + '}Resource', {'Language': language})
+        applications = ET.SubElement(root, '{' + namespace + '}Applications')
+        app = ET.SubElement(applications, '{' + namespace + '}Application', {'Id': 'Tracker'})
+        extensions = ET.SubElement(app, '{' + namespace + '}Extensions')
+        desktop = verifier.NS['desktop']
+        extension = ET.SubElement(extensions, '{' + desktop + '}Extension', {
+            'Category': 'windows.startupTask', 'Executable': 'EldenRingTrackerLauncher.exe',
+            'EntryPoint': 'Windows.FullTrustApplication'})
+        ET.SubElement(extension, '{' + desktop + '}StartupTask', {
+            'TaskId': 'EldenRingTrackerGameLauncher', 'Enabled': 'false'})
         return ET.tostring(root, encoding='utf-8', xml_declaration=True)
+
+    def test_rejects_startup_task_enabled_by_default_or_missing(self):
+        for manifest in (self.manifest().replace(b'Enabled="false"', b'Enabled="true"'),
+                         self.manifest().replace(b'windows.startupTask', b'windows.other')):
+            self.write_package({'AppxManifest.xml': manifest})
+            with self.assertRaisesRegex(ValueError, 'StartupTask'):
+                verifier.verify(self.package, self.identity, self.publisher)
 
     def write_package(self, updates=None, remove=()):
         files = dict(self.files)
@@ -101,11 +123,25 @@ class ReleaseArtifactTests(unittest.TestCase):
     def test_rejects_private_data_and_generated_tracker_images(self):
         for path in ('_internal/application/database_capture.db', 'nested/User.SQLITE3',
                      'logs/tracker.log', 'keys/certificate.PFX', 'nested/runtime_images/user.png',
-                     '_internal/application/user.jpg', '_internal/application/simple_notif_2.jpg'):
+                     '_internal/application/user.jpg', '_internal/application/simple_notif_2.jpg',
+                     '_internal/application/leaderboard-config.json',
+                     '_internal/application/tools/development_launcher.py',
+                     '_internal/application/local-test-steam-min-id.txt'):
             with self.subTest(path=path):
                 self.write_package({path: b'synthetic private data'})
                 with self.assertRaisesRegex(ValueError, 'Unexpected local-data files'):
                     verifier.verify(self.package)
+
+    def test_rejects_development_endpoint_in_packaged_resources_and_python_constants(self):
+        self.write_package({'_internal/static/synthetic.js': b'const api="http://127.0.0.1:8000";'})
+        with self.assertRaisesRegex(ValueError, 'Development endpoint'):
+            verifier.verify(self.package)
+        code = compile('def f():\n    return "http://localhost:8000"\n', '<synthetic>', 'exec')
+        with self.assertRaisesRegex(ValueError, 'Development endpoint'):
+            verifier._check_development_references(code)
+        with self.assertRaisesRegex(ValueError, 'Development endpoint'):
+            verifier._check_development_references(compile('file = "leaderboard-config.json"', '<synthetic>', 'exec'))
+        verifier._check_development_references(compile('url = "http://localhost:5000"', '<synthetic>', 'exec'))
 
     def test_rejects_missing_required_files(self):
         for path in verifier.REQUIRED:
@@ -143,6 +179,15 @@ class ReleaseArtifactTests(unittest.TestCase):
     def test_rejects_changed_game_message_catalog(self):
         self.write_package({'_internal/application/locales/network_messages.json': b'{}'})
         with self.assertRaisesRegex(ValueError, 'game-message catalog'):
+            verifier.verify(self.package)
+
+    def test_rejects_missing_or_changed_weapon_catalog(self):
+        path = '_internal/application/locales/weapon_names.json'
+        self.write_package({path: b'{}'})
+        with self.assertRaisesRegex(ValueError, 'weapon-name catalog'):
+            verifier.verify(self.package)
+        self.write_package(remove=(path,))
+        with self.assertRaisesRegex(ValueError, 'Missing required package files'):
             verifier.verify(self.package)
 
     def test_rejects_each_missing_or_modified_ocr_model(self):

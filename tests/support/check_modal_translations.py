@@ -18,6 +18,26 @@ CONSENT_KEYS = ['online_consent_text', 'online_presence_notice', 'tracker_member
                 'online_event_new_only', 'online_player_content_risk']
 
 
+def mock_character(context):
+    character_id = '5a2f5355-3ff2-4b20-85a6-3f12742384c1'
+    context.route('**/characters/status', lambda route: route.fulfill(json={
+        'state': 'ready', 'snapshot_token': 'fixture', 'requires_selection': False,
+        'legacy_association_required': False,
+        'selected': {'id': character_id, 'name': 'Fixture', 'starting_class': 'samurai', 'ranking_consent': False},
+        'characters': []}))
+    context.route('**/character-data-scope-status', lambda route: route.fulfill(json={'supported': False}))
+    context.route('**/local-migration-status', lambda route: route.fulfill(json={'state': None}))
+
+    def init(route):
+        response = route.fetch()
+        body = response.json()
+        if response.ok and 'character_id' in body:
+            body['character_id'] = character_id
+        route.fulfill(response=response, json=body)
+
+    context.route('**/init?**', init)
+
+
 def change_language(page, language):
     page.evaluate('''async language => {
         launchLanguages(language);
@@ -26,8 +46,14 @@ def change_language(page, language):
 
 
 def check_consent(page):
-    page.wait_for_selector('#online_enabled', state='attached')
-    page.evaluate("() => document.getElementById('online_enabled').dispatchEvent(new Event('change'))")
+    # Participation now opens from the invitation, while the checkbox edits
+    # the selected character's separate consent.
+    page.wait_for_function('''() => {
+        const invitation = document.querySelector('.carde_info[info="online-leaderboard"]');
+        return invitation && !invitation.hidden;
+    }''')
+    # The sidebar is collapsed at the mobile test viewport.
+    page.evaluate('() => document.querySelector(\'.carde_info[info="online-leaderboard"]\').click()')
     dialog = page.locator('.online-dialog')
     dialog.wait_for(state='visible')
     assert dialog.get_attribute('data-action') == 'participation'
@@ -95,9 +121,13 @@ def check_consent(page):
 
 
 def check_disabling(page):
-    page.wait_for_function("() => document.getElementById('online_enabled')?.checked === true")
+    page.wait_for_selector('#online_steam_login_button:not([hidden])', state='attached')
     change_language(page, 'fra')
-    page.evaluate("() => document.getElementById('online_enabled').dispatchEvent(new Event('change'))")
+    # Exercise the retained disable-rendering branch without starting a real
+    # Steam login: a blocked popup keeps the connection attempt synchronous.
+    page.evaluate("() => { window.open = () => null; document.getElementById('online_steam_login_button').click(); }")
+    page.locator('.online-dialog').wait_for(state='visible')
+    page.evaluate("() => document.getElementById('online_keep').click()")
     dialog = page.locator('.online-dialog')
     dialog.wait_for(state='visible')
     assert dialog.get_attribute('data-disabling') == '1'
@@ -195,6 +225,7 @@ def main():
                         context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url + '/') else route.abort())
                         context.route('**/onboarding-status', lambda route: route.fulfill(json={'first_capture': False, 'first_event': False}))
                         context.route('**/online-leaderboard/settings', lambda route: route.fulfill(json={'enabled': False, 'configured': True, 'state': 'idle', 'steam_status_observe': False}))
+                        mock_character(context)
                         page = context.new_page()
                         errors = []
                         page.on('pageerror', lambda error: errors.append(str(error)))
@@ -210,7 +241,8 @@ def main():
 
                         context = browser.new_context(viewport={'width': width, 'height': height})
                         context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url + '/') else route.abort())
-                        context.route('**/online-leaderboard/settings', lambda route: route.fulfill(json={'enabled': True, 'configured': True, 'state': 'success', 'steam_status_observe': False}))
+                        context.route('**/online-leaderboard/settings', lambda route: route.fulfill(json={'enabled': True, 'configured': True, 'state': 'idle', 'steam_status_observe': False}))
+                        mock_character(context)
                         page = context.new_page()
                         page.goto(url, wait_until='load')
                         page.wait_for_selector('.sprit', state='detached', timeout=30000)

@@ -8,6 +8,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 class InterfaceTranslationTests(unittest.TestCase):
+    def test_arena_waiting_text_and_history_alias_cover_all_languages(self):
+        packs = json.loads((ROOT / 'application/locales/ui_packs.json').read_text(encoding='utf-8'))
+        catalog = json.loads((ROOT / 'application/locales/network_messages.json').read_text(encoding='utf-8'))
+        game_languages = {'deu':'deude', 'ita':'itait', 'por':'porbr', 'pol':'polpl', 'rus':'rusru',
+                          'jap':'jpnjp', 'kor':'korkr', 'chi':'zhocn', 'zht':'zhotw', 'tha':'thath',
+                          'ara':'araae', 'eng':'engus', 'spaes':'spaes', 'spaar':'spaar'}
+        for language, pack in packs.items():
+            with self.subTest(language=language):
+                self.assertTrue(pack['backend'][4].strip())
+                self.assertTrue(pack['modern']['arena_waiting_legacy'].strip())
+                self.assertNotEqual(pack['backend'][4], pack['modern']['arena_waiting_legacy'])
+                if language in game_languages:
+                    self.assertEqual(pack['backend'][4], catalog[game_languages[language]]['2341413'].split('\n')[0])
+
     def test_steam_labels_use_natural_localized_word_order(self):
         packs = json.loads((ROOT / 'application/locales/ui_packs.json').read_text(encoding='utf-8'))
         expected = {'eng':'Steam avatars', 'deu':'Steam-Avatare', 'jap':'Steamアバター',
@@ -45,6 +59,8 @@ class InterfaceTranslationTests(unittest.TestCase):
                 'steam_peer_connection_quality', 'steam_peer_quality_unknown', 'steam_peer_duration',
                 'steam_peer_ping_average', 'steam_peer_jitter', 'overlay_visibility_mode',
                 'overlay_visibility_capture', 'overlay_visibility_game_visible', 'overlay_visibility_always',
+                'overlay_visibility_capture_background', 'overlay_visibility_game_foreground',
+                'overlay_visibility_tracking',
                 'overlay_visibility_help', 'overlay_capture_paused', 'overlay_border_radius',
                 'overlay_border_color', 'overlay_text_transparency')
         for language, pack in packs.items():
@@ -108,6 +124,12 @@ class InterfaceTranslationTests(unittest.TestCase):
                         if not key.endswith('_'))
         html = (ROOT / 'templates/index.html').read_text(encoding='utf-8')
         keys.update(re.findall(r'data-i18n(?:-aria|-placeholder|-title)?="([\w-]+)"', html))
+        # The class name is assembled dynamically from a validated save value.
+        keys.update('character_class_' + name for name in (
+            'vagabond', 'warrior', 'hero', 'bandit', 'astrologer', 'prophet',
+            'confessor', 'samurai', 'prisoner', 'wretch'))
+        keys.update('character_select_' + name for name in (
+            'legacy_name_mismatch', 'legacy_name_missing', 'legacy_profile_unreadable'))
         self.assertTrue({'nld', 'tur', 'ukr', 'ces', 'ron', 'hun', 'ell', 'swe', 'dan', 'nor', 'fin', 'ind', 'vie', 'hin', 'ptpt'}.issubset(packs))
         for language, pack in packs.items():
             with self.subTest(language=language):
@@ -176,6 +198,32 @@ class InterfaceTranslationTests(unittest.TestCase):
         self.assertTrue(source.startswith(prefix) and source.endswith(';'))
         self.assertEqual(backend, json.loads(source[len(prefix):-1]))
 
+    def test_legacy_controls_use_contextual_translations_in_every_pack(self):
+        packs = json.loads((ROOT / 'application/locales/ui_packs.json').read_text(encoding='utf-8'))
+        aliases = {15:'profile_legend_save', 19:'profile_legend_save', 24:'leaderboard_language',
+                   31:'leaderboard_avatar', 33:'leaderboard_level', 34:'stats_score',
+                   39:'fights', 40:'leaderboard_language', 56:'online_steam_finish',
+                   60:'leaderboard_level', 62:'store_update_direct_close', 85:'stats_score'}
+        for language, pack in packs.items():
+            with self.subTest(language=language):
+                for index, key in aliases.items():
+                    self.assertEqual(pack['legacy'][index], pack['modern'][key], key)
+                for index, key in ((1, 'detection_disabled'), (3, 'monitor_tracking_active'),
+                                   (10, 'victory'), (11, 'defeat'), (13, 'draw')):
+                    self.assertEqual(pack['counter'][index], pack['modern'][key], key)
+                for key in ('tracking_return_world', 'tracking_host_objective_return', 'tracking_host_objective_far_return'):
+                    self.assertTrue(pack['modern'][key].strip())
+        self.assertEqual(packs['ind']['legacy'][2], 'SERI')
+        self.assertEqual(packs['dan']['legacy'][2], 'UAFGJORT')
+        self.assertEqual(packs['ron']['legacy'][1], 'ÎNFRÂNGERE')
+
+    def test_legacy_rename_confirmation_is_translated_in_every_pack(self):
+        packs = json.loads((ROOT / 'application/locales/ui_packs.json').read_text(encoding='utf-8'))
+        for language, pack in packs.items():
+            with self.subTest(language=language):
+                self.assertTrue(pack['modern']['character_select_legacy_rename_name'].strip())
+                self.assertTrue(pack['modern']['character_select_legacy_rename_confirm'].strip())
+
     def test_overlay_encounter_count_is_translated_without_remote_notice(self):
         packs = json.loads((ROOT / 'application/locales/ui_packs.json').read_text(encoding='utf-8'))
         for language, pack in packs.items():
@@ -231,16 +279,26 @@ class InterfaceTranslationTests(unittest.TestCase):
     def test_faq_order_and_ocr_explanation_are_available_in_every_language(self):
         html = (ROOT / 'templates/index.html').read_text(encoding='utf-8')
         questions = re.findall(r'<summary data-i18n="faq_q_(\d+)">', html)
-        self.assertEqual(questions, ['12', '01', '05', '03', '19', '02', '06', '20',
-                                     '04', '07', '15', '08', '17', '09', '11', '18',
-                                     '21', '22', '23', '10', '14', '16', '13'])
+        self.assertEqual(questions, ['12', '01', '24', '25', '26', '05', '03', '19',
+                                     '02', '06', '20', '04', '07', '15', '33', '08',
+                                     '29', '30', '17', '09', '28', '32', '27', '11',
+                                     '18', '21', '22', '23', '10', '14', '16', '31', '13'])
         packs = json.loads((ROOT / 'application/locales/ui_packs.json').read_text(encoding='utf-8'))
         for language, pack in packs.items():
             with self.subTest(language=language):
                 self.assertIn('OCR', pack['modern']['faq_a_19'])
-                for number in range(19, 24):
-                    self.assertTrue(pack['modern'][f'faq_q_{number}'])
-                    self.assertTrue(pack['modern'][f'faq_a_{number}'])
+                for number in range(1, 34):
+                    self.assertTrue(pack['modern'][f'faq_q_{number:02}'])
+                    self.assertTrue(pack['modern'][f'faq_a_{number:02}'])
+
+    def test_faq_translations_match_the_shared_reviewed_catalog(self):
+        catalog = json.loads((ROOT / 'application/locales/faq.json').read_text(encoding='utf-8'))
+        packs = json.loads((ROOT / 'application/locales/ui_packs.json').read_text(encoding='utf-8'))
+        self.assertEqual(set(catalog['languages']), set(packs) | {'fra'})
+        for language, pack in packs.items():
+            actual = {key: value for key, value in pack['modern'].items()
+                      if re.fullmatch(r'faq_[qa]_\d+', key)}
+            self.assertEqual(actual, catalog['languages'][language], language)
 
     def test_match_results_and_settings_are_readable_in_asian_languages(self):
         packs = json.loads((ROOT / 'application/locales/ui_packs.json').read_text(encoding='utf-8'))
@@ -281,6 +339,18 @@ class InterfaceTranslationTests(unittest.TestCase):
             self.assertEqual(packs[language]['legacy'][77], 'Combates totales')
             self.assertEqual(packs[language]['legacy'][87], 'Racha de derrotas')
 
+    def test_game_waiting_and_window_lost_messages_are_translated(self):
+        packs = json.loads((ROOT / 'application/locales/ui_packs.json').read_text(encoding='utf-8'))
+        for language, pack in packs.items():
+            with self.subTest(language=language):
+                for key in ('monitor_waiting_launch_hint', 'monitor_game_closed_hint', 'monitor_launch_game'):
+                    value = pack['modern'].get(key)
+                    self.assertIsInstance(value, str)
+                    self.assertTrue(value.strip())
+                    self.assertNotIn('\ufffd', value)
+        self.assertIn('game window', packs['eng']['modern']['monitor_game_closed_hint'])
+        self.assertIn('If the game is closed', packs['eng']['modern']['monitor_game_closed_hint'])
+
     def test_player_and_event_labels_are_not_corrupted(self):
         packs = json.loads((ROOT / 'application/locales/ui_packs.json').read_text(encoding='utf-8'))
         self.assertEqual(packs['jap']['modern']['defeated_players'], '倒したプレイヤー')
@@ -288,7 +358,7 @@ class InterfaceTranslationTests(unittest.TestCase):
         self.assertEqual(packs['kor']['modern']['hunter'], '사냥꾼')
         self.assertEqual(packs['ara']['modern']['hunter_opponent'], 'صياد الخصم')
         self.assertEqual(packs['chi']['modern']['invader_died'], '入侵者死亡')
-        self.assertEqual(packs['pol']['legacy'][79], 'Poddania')
+        self.assertEqual(packs['pol']['legacy'][79], 'Niesklasyfikowane walki')
         self.assertEqual(packs['deu']['modern']['online_level'], 'Stufe')
         self.assertEqual(packs['deu']['modern']['ally_dismissed'], 'Verbündeter zurückgeschickt')
         self.assertEqual(packs['kor']['modern']['ally'], '아군')

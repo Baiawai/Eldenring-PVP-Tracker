@@ -77,7 +77,7 @@
             try {
                 const response = await fetch('/steam-profile', {method:'POST', body:new URLSearchParams({steam_id:item.dataset.steamId})});
                 if (!response.ok) throw new Error('request');
-                window.uiSetStatus(profileStatus, 'steam_profile_sent', 'Profil demandé : reviens dans le jeu pour voir Steam.');
+                window.uiSetStatus(profileStatus, 'steam_profile_sent', 'Profil demandé : revenez dans le jeu pour voir Steam.');
             } catch (_) { window.uiSetStatus(profileStatus, 'steam_profile_error', 'Impossible d’ouvrir ce profil Steam.'); }
         });
         item._peerNodes = {identity, avatar, info, name, badge, role, trackerUser, steamId, ping, quality, country,
@@ -173,7 +173,7 @@
         }
         return ({
             starting: tr('steam_starting', 'Connexion à Steam…'),
-            game_closed: tr('steam_game_closed', 'Lance Elden Ring pour détecter les joueurs.'),
+            game_closed: tr('steam_game_closed', 'Lancez Elden Ring pour détecter les joueurs.'),
             waiting_log: tr('steam_waiting_log', 'En attente du journal Steam…'),
             steam_unavailable: tr('steam_unavailable', 'Steam est indisponible ou non connecté.'),
             helper_error: tr('steam_error', 'La connexion à Steam a échoué.'),
@@ -198,7 +198,7 @@
             active: tr('steam_ping_active', 'Mesure avancée des pings active.'),
             unavailable: tr('steam_ping_unavailable', 'La mesure réseau Windows est indisponible.'),
             denied: tr('steam_ping_denied', 'Autorisation administrateur refusée ou mesure indisponible.'),
-            requesting: tr('steam_ping_requesting', 'Confirme la demande administrateur Windows.'),
+            requesting: tr('steam_ping_requesting', 'Confirmez la demande administrateur Windows.'),
             admin_required: tr('steam_ping_required', 'Mesure avancée désactivée.')
         };
         const pingMode = storeBuild ? 'steam_only' : state.ping_mode;
@@ -248,17 +248,17 @@
             const r = await fetch('/steam-ping', {method:'POST'});
             if (!r.ok) throw new Error('request');
             pingPending = true;
-            pingStatus.textContent = tr('steam_ping_requesting', 'Confirme la demande administrateur Windows.');
+            pingStatus.textContent = tr('steam_ping_requesting', 'Confirmez la demande administrateur Windows.');
             setTimeout(function() { pingPending = false; refresh(); }, 30000);
         } catch (_) {
             pingPending = false;
-            pingStatus.textContent = tr('steam_ping_start_game', 'Lance le jeu et active la détection Steam avant de continuer.');
+            pingStatus.textContent = tr('steam_ping_start_game', 'Lancez le jeu et activez la détection Steam avant de continuer.');
             pingButton.disabled = false;
         }
     });
     document.getElementById('steam_copy_command').addEventListener('click', async function() {
         try { await navigator.clipboard.writeText(document.getElementById('steam_command').textContent); settingsStatus.textContent = tr('steam_copied', 'Commande copiée.'); }
-        catch (_) { settingsStatus.textContent = tr('steam_copy_error', 'Sélectionne et copie la commande.'); }
+        catch (_) { settingsStatus.textContent = tr('steam_copy_error', 'Sélectionnez et copiez la commande.'); }
     });
     document.addEventListener('ui-language-change', render);
     document.addEventListener('tracker-overlay-options-change', function (event) {

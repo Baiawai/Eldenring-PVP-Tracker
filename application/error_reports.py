@@ -1,4 +1,5 @@
 """Bounded, privacy-preserving diagnostics, independent of Steam and the leaderboard."""
+from application import service_contract
 import hashlib
 import ipaddress
 import json
@@ -15,7 +16,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from application.runtime_paths import database_path
 from application.version import APP_VERSION
 
-ENDPOINT = 'https://eldenringpvp.com/api/v1/tracker-errors'
+ENDPOINT = 'remote:errors'
 MAX_PENDING = 100
 MAX_AGE = 7 * 86400
 REPEAT_INTERVAL = 600
@@ -153,6 +154,9 @@ def _enqueue(payload):
 
 
 def _send_pending():
+    from application import local_test
+    if local_test.public_transport_blocked():
+        return
     if not enabled():
         return
     with closing(_connect()) as db, db:
@@ -162,9 +166,9 @@ def _send_pending():
         # Serialize disabling with in-flight sends; when disabling returns, no
         # previously queued request can start afterwards.
         with _lock:
-            if not enabled():
+            if local_test.public_transport_blocked() or not enabled():
                 break
-            request = Request(ENDPOINT, data=payload.encode(), headers={'Content-Type': 'application/json', 'Accept': 'application/json'}, method='POST')
+            request = Request(service_contract.public_url(ENDPOINT), data=payload.encode(), headers={'Content-Type': 'application/json', 'Accept': 'application/json'}, method='POST')
             try:
                 with build_opener(_NoRedirect()).open(request, timeout=5) as response:
                     if response.status != 204:
@@ -186,6 +190,9 @@ def _worker():
 
 
 def start():
+    from application import local_test
+    if local_test.public_transport_blocked():
+        return
     global _started
     with _lock:
         if not _started:
@@ -195,6 +202,9 @@ def start():
 
 
 def report(stage, category='other', error=None, status=None):
+    from application import local_test
+    if local_test.public_transport_blocked():
+        return
     payload = _payload(stage, category, error, status)
     def queue():
         try:

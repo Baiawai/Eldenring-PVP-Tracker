@@ -41,7 +41,14 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
             raise RuntimeError('Isolated server did not start')
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(executable_path=str(CHROME), headless=True)
-            for width, height in [(1440, 900), (900, 700), (390, 844)]:
+            def init_fixture(route):
+                response = route.fetch()
+                body = response.json()
+                if response.ok and 'character_id' in body:
+                    body['character_id'] = '5a2f5355-3ff2-4b20-85a6-3f12742384c1'
+                route.fulfill(response=response, json=body)
+            viewports = [] if '--post-stats-only' in sys.argv else [(1440, 900), (900, 700), (390, 844)]
+            for width, height in viewports:
                 page = browser.new_page(viewport={'width':width, 'height':height})
                 page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url + '/') else route.abort())
                 # Simulate a template cached before the card report link was removed.
@@ -53,6 +60,12 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
                 page.route(url + '/', cached_template)
                 page.route('**/online-leaderboard/settings', lambda route: route.fulfill(json={'enabled':True, 'configured':True, 'state':'idle'}))
                 page.route('**/online-leaderboard/sync', lambda route: route.fulfill(json={'state':'success'}))
+                page.route('**/characters/status', lambda route: route.fulfill(json={
+                    'state':'ready', 'requires_selection':False, 'legacy_association_required':False,
+                    'selected':{'id':'5a2f5355-3ff2-4b20-85a6-3f12742384c1', 'starting_class':'samurai'},
+                    'characters':[]}))
+                page.route('**/character-data-scope-status', lambda route: route.fulfill(json={'supported':False}))
+                page.route('**/init?**', init_fixture)
                 errors = []
                 leaderboard_reads = []
                 page.on('pageerror', lambda error: errors.append(str(error)))
@@ -62,8 +75,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
                 for selector in ('.online-server-move', '.online-server-consent-review'):
                     if page.locator(selector).evaluate('(element) => getComputedStyle(element).display') != 'none':
                         raise AssertionError(('Inactive server transition control is visible', width, selector))
-                previous_interval = page.locator('#capture_speed').input_value()
-                page.evaluate("document.getElementById('capture_speed').value = '0.5'")
+                assert page.locator('#capture_speed').count() == 0
                 for code in ['fra', *LANGUAGES]:
                     page.evaluate('(code) => launchLanguages(code)', code)
                     if page.locator('.leaderboard-report').get_attribute('href') != 'https://discord.gg/y79z83D2Ua':
@@ -95,16 +107,9 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
                         expected_period = page.evaluate('() => new Intl.NumberFormat(document.documentElement.lang, {style: "unit", unit: "day", unitDisplay: "long"}).format(30)')
                         if actual_period != expected_period:
                             raise AssertionError((width, code, selector, actual_period, expected_period))
-                    interval = page.locator('#capture_speed option[value="0.5"]').text_content()
-                    expected_interval = page.evaluate('() => new Intl.NumberFormat(document.documentElement.lang, {style: "unit", unit: "second", unitDisplay: "short"}).format(0.5)')
-                    if interval != expected_interval:
-                        raise AssertionError((width, code, 'capture interval', interval, expected_interval))
-                    if page.locator('#capture_speed').input_value() != '0.5':
-                        raise AssertionError((width, code, 'capture interval selection changed'))
                     actual = page.locator('.scoreboard .victory').first.text_content()
                     if actual != expected:
                         raise AssertionError((width, code, actual, expected))
-                page.evaluate('(value) => { document.getElementById("capture_speed").value = value; }', previous_interval)
                 page.evaluate("() => { launchLanguages('fra'); launchLanguages('spaes'); }")
                 page.wait_for_timeout(500)
                 if errors:
@@ -113,11 +118,25 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
                 if page.locator('.online-settings > [data-online=online_explain]').count() or page.locator('.online-settings .settings-info').count() != 3:
                     raise AssertionError(('Leaderboard settings help is missing or misplaced', width))
                 today = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                character_id = '5a2f5355-3ff2-4b20-85a6-3f12742384c1'
+                page.route('**/api/statistics/last-mode', lambda route: route.fulfill(json={
+                    'character_id':character_id, 'mode':'Arena'}))
                 page.route('**/allCapturesChart?**', lambda route: route.fulfill(json={
-                    'request':'success', 'captures':[[1, '', 1, 0, 0, '10', today, 'Arena']]}))
+                    'request':'success', 'capture_owner':character_id, 'captures':[[1, '', 1, 0, 0, '10', today, 'Arena']]}))
                 user = ['0'] * 20
                 user[2], user[3], user[4], user[7], user[9] = '2', '1', '1', '99', '4'
-                page.route('**/modeStats?**', lambda route: route.fulfill(json={'request':'success', 'user':user}))
+                page.route('**/modeStats?**', lambda route: route.fulfill(json={'request':'success', 'character_id':character_id, 'user':user}))
+                def statistics_dashboard_response(route):
+                    from urllib.parse import parse_qs, urlparse
+                    params = parse_qs(urlparse(route.request.url).query)
+                    mode = params['mode'][0]
+                    draws = 1 if mode == 'Arena' else 0
+                    route.fulfill(json={'character_id':character_id, 'mode':mode, 'period':params['period'][0],
+                                        'sample_count':3 + draws, 'timeline':[],
+                                        'outcomes':{'victory':2, 'defeat':1, 'draw':draws, 'unknown':0},
+                                        'duration':{'count':0, 'mean_seconds':None, 'median_seconds':None},
+                                        'dominance':None, 'rivals':[]})
+                page.route('**/api/statistics/dashboard?**', statistics_dashboard_response)
                 page.locator('#menu_button_info').click()
                 page.wait_for_timeout(700)
                 if page.locator('#stats_panel .stats-explanation').count():
@@ -126,25 +145,21 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
                     raise AssertionError(('Incorrect win rate', width))
                 if not page.locator('#stats_user').is_visible():
                     raise AssertionError(('Chart not visible', width, errors))
-                page.locator('#stats_mode_choice').select_option('Invasion')
+                page.locator('#stats_panel [data-stats-mode="Invasion"]').click()
                 page.wait_for_timeout(500)
                 if page.locator('#stats_panel .arena-draw-row').is_visible():
                     raise AssertionError(('Draw visible in invasion', width))
                 if page.locator('#stats_panel .ratio_count').text_content() != '66,67':
                     raise AssertionError(('Incorrect invasion win rate', width))
-                page.locator('#stats_panel .btn-chart button[mode="30j"]').click()
+                page.locator('#stats_panel [data-stats-period="30j"]').click()
                 page.wait_for_timeout(400)
                 if page.evaluate('myChart.data.labels.length') != 30:
                     raise AssertionError(('Chart period incorrect', width))
                 page.screenshot(path=str(ROOT / 'build' / ('stats-ui-' + str(width) + '.png')), full_page=True)
-                page.locator('#stats_panel .chartResize').click()
-                page.wait_for_timeout(400)
-                if not page.locator('.modal_chart #stats_user').is_visible():
-                    raise AssertionError(('Expanded chart unavailable', width))
-                page.locator('.modal_chart .chartResize').click()
-                page.wait_for_timeout(400)
-                page.route('**/allCapturesChart?**', lambda route: route.fulfill(json={'request':'success', 'captures':[]}))
-                page.locator('#stats_panel .btn-chart button[mode="7j"]').click()
+                if page.locator('.modal_chart, .chartResize').count():
+                    raise AssertionError(('Removed chart expansion still present', width))
+                page.route('**/allCapturesChart?**', lambda route: route.fulfill(json={'request':'success', 'capture_owner':character_id, 'captures':[]}))
+                page.locator('#stats_panel [data-stats-period="7j"]').click()
                 page.wait_for_timeout(400)
                 if not page.locator('#stats_panel .chart-status').is_visible():
                     raise AssertionError(('Empty chart message unavailable', width))
@@ -202,6 +217,23 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
                     raise AssertionError('Legacy score must be identified as unverified')
                 if page.locator('.leaderboard-player-report').count():
                     raise AssertionError(('Player card must not contain the report action', width))
+                icons = page.locator('.leaderboard-player-grid .tracker-info-button')
+                if icons.count() != 13:
+                    raise AssertionError(('Every leaderboard statistic needs an information button', width, icons.count()))
+                score_info = page.locator('[data-player-stat="score"]').locator('..').locator('.tracker-info-button')
+                score_info.focus()
+                tooltip = page.locator('#tracker-info-tooltip')
+                if not tooltip.is_visible() or '÷ 30' not in tooltip.inner_text():
+                    raise AssertionError(('Score explanation unavailable on keyboard focus', width))
+                box = tooltip.bounding_box()
+                if box['x'] < 0 or box['y'] < 0 or box['x'] + box['width'] > width + 1 or box['y'] + box['height'] > height + 1:
+                    raise AssertionError(('Leaderboard tooltip clipped by viewport', width, box))
+                page.keyboard.press('Escape')
+                if tooltip.is_visible():
+                    raise AssertionError(('Escape should close the tooltip', width))
+                score_info.click()
+                if not tooltip.is_visible() or score_info.get_attribute('aria-describedby') != 'tracker-info-tooltip':
+                    raise AssertionError(('Score explanation unavailable on click', width))
                 meta = page.locator('.leaderboard-player-meta')
                 if meta.evaluate('(node) => getComputedStyle(node).justifyContent') != 'center':
                     raise AssertionError(('Player rank and level must be centered', width))
@@ -258,7 +290,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
                 page.locator('#menu_button_settings').click()
                 information = page.locator('#information_panel')
                 page.locator('#menu_button_information').click()
-                if not information.is_visible() or information.locator('.faq-item').count() != 23:
+                if not information.is_visible() or information.locator('.faq-item').count() != 33:
                     raise AssertionError(('Information FAQ unavailable', width))
                 discord = information.locator('.information-discord')
                 if discord.count() != 1 or not discord.is_visible() or discord.get_attribute('href') != 'https://discord.gg/y79z83D2Ua':
@@ -316,8 +348,35 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
                 page.screenshot(path=str(ROOT / 'build' / ('audit-ui-' + str(width) + '.png')), full_page=True)
                 print('UI OK', width, height, len(LANGUAGES) + 1, 'languages', flush=True)
                 page.close()
+            if '--stats-only' in sys.argv:
+                browser.close()
+                print('Leaderboard statistic help verified on all viewports.', flush=True)
+                sys.exit(0)
+            def context_with_selected_character():
+                ctx = browser.new_context()
+                selected = {'id': '5a2f5355-3ff2-4b20-85a6-3f12742384c1',
+                            'name': 'Fictif', 'starting_class': 'samurai', 'ranking_consent': True}
+                character_status = {
+                    'state': 'ready', 'requires_selection': False, 'legacy_association_required': False,
+                    'snapshot_token': 'test-token', 'selected': selected, 'characters': [],
+                    'tracking_active': False, 'change_blocked': False}
+                ctx.route('**/characters/status', lambda route: route.fulfill(json=character_status))
+                def save_character_consent(route):
+                    body = route.request.post_data_json
+                    assert body['character_id'] == selected['id'] and body['snapshot_token'] == 'test-token'
+                    selected['ranking_consent'] = body['consent']
+                    route.fulfill(json={'success': True, 'status': character_status})
+                ctx.route('**/characters/consent', save_character_consent)
+                ctx.route('**/character-data-scope-status', lambda route: route.fulfill(json={'supported': False}))
+                ctx.route('**/init?**', init_fixture)
+                return ctx
+            def open_participation_dialog(page):
+                page.locator('#online_enabled').evaluate('(element) => element.click()')
+                character_dialog = page.locator('dialog[aria-labelledby="online_character_dialog_title"]')
+                character_dialog.locator('[data-character-yes]').click()
+                page.locator('.online-dialog').wait_for(state='visible')
             # A running backend may still serve its older cached HTML template.
-            context = browser.new_context()
+            context = context_with_selected_character()
             page = context.new_page()
             def serve_cached_template(route):
                 response = route.fetch()
@@ -335,7 +394,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
             context.close()
             # Reproduce a running server without its newer limiter: the UI must
             # still suppress repeat uploads and notices across tabs and reloads.
-            context = browser.new_context()
+            context = context_with_selected_character()
             sync_calls = []
             legacy_steam_checks = []
             context.route('**/online-leaderboard/settings', lambda route: route.fulfill(json={'enabled': True, 'configured': True, 'state': 'idle'}))
@@ -379,7 +438,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
 
             # A requested refresh waits out the cooldown, then synchronizes and
             # reloads the table before enabling the button again.
-            context = browser.new_context()
+            context = context_with_selected_character()
             sync_state = {'state': 'idle', 'posts': 0, 'reads': 0}
             context.route('**/online-leaderboard/settings', lambda route: route.fulfill(json={'enabled': True, 'configured': True, 'state': sync_state['state'], 'retry_after_ms': 0}))
             def queued_sync(route):
@@ -424,7 +483,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
             context.close()
 
             # Consent opens Steam and sync only follows verified connection.
-            context = browser.new_context()
+            context = context_with_selected_character()
             login_state = {'enabled': False, 'verified': False, 'pending': False, 'syncs': 0}
             sharing_choices = []
             def login_settings(route):
@@ -449,7 +508,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
                 route.fulfill(json={'state':'success'})
             context.route('**/online-leaderboard/settings', login_settings)
             from urllib.parse import urlencode, urlparse, parse_qs
-            callback = 'https://tracker.example/api/v1/steam/callback?state=fixture&lang=eng'
+            callback = 'https://tracker.example/fixture-callback?state=fixture&lang=eng'
             steam_login_url = 'https://steamcommunity.com/openid/login?' + urlencode({'openid.return_to':callback})
             context.route('**/online-leaderboard/steam-login', lambda route: route.fulfill(json={'url':steam_login_url}))
             context.route('**/online-leaderboard/steam-status**', login_status)
@@ -476,7 +535,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
             page.evaluate("() => launchLanguages('fra')")
             page.locator('#menu_button_settings').click()
             page.locator('.btn_menu_settings[menu="7"]').click()
-            page.locator('#online_enabled').evaluate('(element) => element.click()')
+            open_participation_dialog(page)
             if not page.locator('#online_dialog_text').is_visible():
                 raise AssertionError('Leaderboard consent dialog did not open')
             consent_text = page.locator('#online_dialog_text').text_content()
@@ -556,7 +615,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
 
             # An older running backend cannot confirm codes: explain that a
             # restart is needed before opening a Steam login that cannot finish.
-            context = browser.new_context()
+            context = context_with_selected_character()
             context.route('**/online-leaderboard/settings', lambda route: route.fulfill(json={'enabled':True, 'configured':True, 'state':'idle'}))
             context.route('**/online-leaderboard/steam-status**', lambda route: route.fulfill(json={'connected':False}))
             login_attempts = []
@@ -565,8 +624,8 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
             page.goto(url, wait_until='load')
             page.locator('#menu_button_settings').click()
             page.locator('.btn_menu_settings[menu="7"]').click()
-            page.locator('#online_enabled').evaluate('(element) => element.click()')
-            page.locator('#online_accept').click()
+            page.wait_for_function("() => document.querySelector('#online_steam_state').dataset.state === 'disconnected'")
+            page.locator('#online_steam_login_button').click()
             page.wait_for_function("() => document.querySelector('.online-dialog').dataset.step === 'restart_required'")
             if login_attempts:
                 raise AssertionError('An incompatible backend started an unusable Steam login')
@@ -574,7 +633,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
 
             # Closing Steam offers retry inside the same dialog; cancelling a
             # newly started participation keeps previously published data.
-            context = browser.new_context()
+            context = context_with_selected_character()
             cancelled = {'enabled': False, 'requests': []}
             def cancel_settings(route):
                 if route.request.method == 'POST':
@@ -591,7 +650,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
             page.goto(url, wait_until='load')
             page.locator('#menu_button_settings').click()
             page.locator('.btn_menu_settings[menu="7"]').click()
-            page.locator('#online_enabled').evaluate('(element) => element.click()')
+            open_participation_dialog(page)
             with page.expect_popup() as popup_event:
                 page.locator('#online_accept').click()
             popup = popup_event.value
@@ -609,9 +668,10 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
                 page.wait_for_timeout(100)
             if cancelled['enabled'] or cancelled['requests'][-1].get('remove') is not False or not retry_popup.is_closed():
                 raise AssertionError(('Cancelling Steam participation was not safe', cancelled))
-            page.wait_for_function("() => !document.querySelector('#online_enabled').checked")
+            # Cancelling general participation keeps the character's own consent.
+            page.wait_for_function("() => document.querySelector('#online_enabled').checked")
             page.evaluate('window.open = () => null')
-            page.locator('#online_enabled').evaluate('(element) => element.click()')
+            open_participation_dialog(page)
             page.locator('#online_accept').click()
             page.wait_for_function("() => document.querySelector('.online-dialog').dataset.step === 'blocked'")
             if not page.locator('#online_dialog_text').text_content():
@@ -620,7 +680,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
             context.close()
 
             # Existing participants may review the new event consent later.
-            context = browser.new_context()
+            context = context_with_selected_character()
             consent = {'pending':True, 'accepted':0}
             def existing_settings(route):
                 route.fulfill(json={'enabled':True, 'configured':True, 'state':'event_consent_required' if consent['pending'] else 'idle', 'event_consent_pending':consent['pending'], 'language_shared':True, 'steam_consent':False})
@@ -649,7 +709,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
 
             # A missing server configuration must be shown instead of looking
             # like a Steam button that does nothing.
-            context = browser.new_context()
+            context = context_with_selected_character()
             context.route('**/online-leaderboard/settings', lambda route: route.fulfill(json={'enabled':True, 'configured':False, 'state':'idle', 'steam_consent':False}))
             context.route('**/online-leaderboard/steam-login', lambda route: route.fulfill(status=503, json={'error':'not_configured'}))
             context.route('**/online-leaderboard/steam-status**', lambda route: route.fulfill(status=503, json={'error':'not_configured'}))
@@ -660,9 +720,12 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
             page.wait_for_function("() => document.querySelector('.online-main-status').textContent === window.uiT('online_not_configured', 'Serveur du classement non configuré.')")
             if page.locator('#online_settings_status').count():
                 raise AssertionError('Ranking settings must not duplicate the main notification')
-            page.locator('#online_enabled').evaluate('(element) => element.click()')
+            # Participation is already enabled in this scenario. Connect Steam
+            # directly instead of reopening the new-participant consent flow.
+            steam_button = page.locator('#online_steam_login_button')
+            page.wait_for_function("() => { const button = document.querySelector('#online_steam_login_button'); return button && !button.hidden && !button.disabled; }")
             with page.expect_popup() as popup_event:
-                page.locator('#online_accept').click()
+                steam_button.click()
             popup = popup_event.value
             page.wait_for_function("() => document.querySelector('#online_dialog_text').textContent === window.uiT('online_not_configured', 'Serveur du classement non configuré.')")
             for _ in range(20):
@@ -675,7 +738,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
 
             # Server migration requires a deliberate confirmation and a fresh
             # consent dialog carrying the nonce received after the transition.
-            context = browser.new_context()
+            context = context_with_selected_character()
             transition = {'migrated':False, 'posts':[]}
             def migration_settings(route):
                 if route.request.method == 'POST':
@@ -711,10 +774,14 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
             page.wait_for_timeout(400)
             page.locator('.online-server-move button').click()
             page.wait_for_function("() => !document.querySelector('.online-server-move-notice').hidden")
-            if not transition['migrated'] or page.locator('#online_enabled').is_checked():
+            # The checkbox now represents per-character consent, which must be
+            # preserved even though the global server connection is suspended.
+            if not transition['migrated'] or page.locator('#online_steam_state').get_attribute('data-state') != 'inactive':
                 raise AssertionError('Migration did not suspend participation')
+            if not page.locator('#online_enabled').is_checked():
+                raise AssertionError('Migration unexpectedly removed character consent')
             page.evaluate('window.open = () => null')
-            page.locator('#online_enabled').evaluate('(element) => element.click()')
+            open_participation_dialog(page)
             page.locator('#online_accept').click()
             page.wait_for_function("() => document.querySelector('.online-dialog').dataset.step === 'blocked'")
             if not transition['posts'] or transition['posts'][-1].get('transition_nonce') != 'fresh-nonce':
@@ -723,7 +790,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
 
             # An older participation without an identity must also ask for
             # fresh consent to the public server before creating an account.
-            context = browser.new_context()
+            context = context_with_selected_character()
             consent_posts = []
             def unbound_settings(route):
                 if route.request.method == 'POST':
@@ -751,7 +818,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
             # Partial identities and unbound pending events must direct the
             # user to support instead of suggesting deletion or going offline.
             for flag, key in [('partial_identity', 'online_server_identity_incomplete'), ('transition_blocked', 'online_server_move_blocked')]:
-                context = browser.new_context()
+                context = context_with_selected_character()
                 payload = {'enabled':True, 'configured':True, 'state':'server_changed', 'steam_consent':False,
                            'server_consent_required':flag == 'transition_blocked', flag:True}
                 context.route('**/online-leaderboard/settings', lambda route: route.fulfill(json=payload))

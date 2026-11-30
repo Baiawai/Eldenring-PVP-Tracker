@@ -39,7 +39,7 @@
         },
         "pdf": "PDF",
         "print": "Imprimir",
-        "copyKeys": "Pressionar CTRL ou u2318 + C para copiar a informação para a área de transferência. Para cancelar, clique nesta mensagem ou pressione ESC.",
+        "copyKeys": "Pressione CTRL ou u2318 + C para copiar a informação para a área de transferência. Para cancelar, clique nesta mensagem ou pressione ESC.",
         "createState": "Criar",
         "removeAllStates": "Remover Todos",
         "removeState": "Remover",
@@ -161,8 +161,8 @@
             "title": "Remover",
             "submit": "Remover",
             "confirm": {
-                "_": "Tem certeza que quer apagar %d entradas?",
-                "1": "Tem certeza que quer apagar esta entrada?"
+                "_": "Deseja realmente apagar %d entradas?",
+                "1": "Deseja realmente apagar esta entrada?"
             }
         },
         "multi": {

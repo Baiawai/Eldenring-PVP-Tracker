@@ -77,9 +77,9 @@
     },
     "autoFill": {
         "cancel": "Zrušit",
-        "fill": "Vyplň všechny buňky textem <i>%d<i><\/i><\/i>",
-        "fillHorizontal": "Vyplň všechny buňky horizontálně",
-        "fillVertical": "Vyplň všechny buňky vertikálně",
+        "fill": "Vyplnit všechny buňky textem <i>%d<i><\/i><\/i>",
+        "fillHorizontal": "Vyplnit všechny buňky horizontálně",
+        "fillVertical": "Vyplnit všechny buňky vertikálně",
         "info": "Příklad automatického vyplňování"
     },
     "buttons": {
@@ -91,7 +91,7 @@
         "pageLength": {
             "-1": "Zobrazit všechny řádky",
             "_": "Zobrazit %d řádků",
-            "1": "Zobraz 1 řádek"
+            "1": "Zobrazit 1 řádek"
         },
         "pdf": "PDF",
         "print": "Tisknout",

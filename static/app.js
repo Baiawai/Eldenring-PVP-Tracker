@@ -1,3 +1,118 @@
+// Load the current notification styles even when the server cached an older template.
+['sidebar-notifications.css', 'event-banners.css', 'sidebar-minimal-grace.css', 'character-data-scope.css'].forEach(function (filename) {
+    const path = '/static/' + filename;
+    const exists = Array.from(document.querySelectorAll('link[rel="stylesheet"]')).some(function (link) {
+        return new URL(link.href, document.baseURI).pathname === path;
+    });
+    if (!exists) {
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = path;
+        document.head.appendChild(link);
+    }
+});
+
+// Local data pages always describe the selected character. Old servers must
+// not silently present shared data as character-specific.
+(function () {
+    let supported = false, selected = false, legacyBackend = false;
+    let statusTimer, statusSerial = 0, serverOwner;
+    const controls = [];
+    let chartNote = null;
+    const tr = (key, fallback) => window.uiT ? window.uiT(key, fallback) : fallback;
+    function render() {
+        controls.forEach(function (control) {
+            control.root.hidden = !legacyBackend;
+            control.notice.textContent = tr('character_data_scope_restart', 'Redémarrez le tracker pour séparer les données par personnage. Elles sont encore partagées tant que l’ancienne version fonctionne.');
+        });
+        if (chartNote) {
+            chartNote.hidden = !legacyBackend;
+            chartNote.textContent = tr('character_data_scope_restart', 'Redémarrez le tracker pour séparer les données par personnage. Elles sont encore partagées tant que l’ancienne version fonctionne.');
+        }
+    }
+    window.trackerDataScope = {get:() => 'current', set:() => {}, supported:() => supported, refresh:() => loadStatus()};
+    function add(host, prepend) {
+        if (!host) return;
+        const root = document.createElement('div'); root.className = 'character-data-scope'; root.hidden = true;
+        const notice = document.createElement('p'); notice.className = 'character-data-scope-notice';
+        root.append(notice);
+        if (prepend) host.prepend(root); else host.appendChild(root);
+        controls.push({root:root, notice:notice});
+    }
+    function loadStatus() {
+        window.clearTimeout(statusTimer);
+        const serial = ++statusSerial;
+        let oldServer = false;
+        fetch('/character-data-scope-status', {credentials:'same-origin', cache:'no-store'})
+            .then(response => {
+                if (response.status === 404) {
+                    oldServer = true;
+                    if (serial === statusSerial) { legacyBackend = true; render(); }
+                }
+                return response.ok ? response.json() : null;
+            })
+            .then(data => {
+                if (serial !== statusSerial || !data || data.supported !== true || typeof data.selected !== 'boolean') return;
+                if (Object.prototype.hasOwnProperty.call(data, 'character_id')) {
+                    const owner = data.character_id;
+                    if (owner !== null && typeof owner !== 'string') return;
+                    // A selection in another browser tab affects the single
+                    // local tracker. Reload all page data rather than mixing
+                    // the old identity with the new one's results.
+                    if ((serverOwner !== undefined && serverOwner !== owner) ||
+                            (window.trackerSelectedCharacter && window.trackerSelectedCharacter.id !== owner)) {
+                        invalidateDisplayedStats();
+                        window.dispatchEvent(new CustomEvent('tracker-stats-identity-invalid'));
+                        window.location.reload();
+                        return;
+                    }
+                    serverOwner = owner;
+                }
+                supported = true;
+                legacyBackend = false;
+                selected = window.trackerSelectedCharacter === undefined ? data.selected : !!window.trackerSelectedCharacter;
+                render();
+            }).catch(() => {}).finally(() => {
+                if (serial === statusSerial && !oldServer) {
+                    const stats = document.getElementById('stats_panel');
+                    statusTimer = window.setTimeout(loadStatus, stats && !stats.hidden ? 1000 : 5000);
+                }
+            });
+    }
+    function mount() {
+        add(document.querySelector('.capture-toolbar'));
+        add(document.querySelector('#players_panel .players-controls'));
+        add(document.querySelector('#history_panel .history-controls'));
+        add(document.querySelector('.history-archives'), true);
+        const graph = document.querySelector('#stats_panel .stats-graph');
+        if (graph) {
+            // Remove the old explanatory note from cached templates without
+            // affecting the distinct notes on the other statistics charts.
+            graph.querySelectorAll('[data-i18n="stats_capture_explanation"]').forEach(note => note.remove());
+            chartNote = document.createElement('p');
+            chartNote.className = 'stats-chart-note';
+            chartNote.hidden = true;
+            const heading = graph.querySelector('h2');
+            if (heading) heading.after(chartNote); else graph.prepend(chartNote);
+        }
+        render();
+        loadStatus();
+        const stats = document.getElementById('stats_panel');
+        if (stats) new MutationObserver(function () {
+            if (!stats.hidden) loadStatus();
+        }).observe(stats, {attributes:true, attributeFilter:['hidden']});
+    }
+    document.addEventListener('ui-language-change', render);
+    window.addEventListener('tracker-character-selection', function (event) {
+        const next = event.detail && typeof event.detail.id === 'string' ? event.detail.id : null;
+        selected = !!next;
+        render();
+        if (!supported && selected) loadStatus();
+    });
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, {once:true});
+    else mount();
+})();
+
 // Adapt a running server's cached settings template before binding the tabs.
 (function () {
     const nav = document.querySelector('.contente_header_settings');
@@ -358,13 +473,18 @@ function startPreviewPolling() {
             if (lastDetected !== null) params.set('detected', lastDetected ? '1' : '0');
             if (lastBoxVersion !== null) params.set('boxAfter', String(lastBoxVersion));
             if (!sidebarMonitorReady) params.set('ready', '0');
+            const requestedGameWindowStatusVersion = gameWindowStatusVersion;
             const response = await fetch('/live-preview?' + params.toString(), {cache:'no-store'});
             if (!response.ok) throw new Error('request');
             const data = await response.json();
             if (generation !== previewPollGeneration) return;
             if (data.monitorRunning === true && data.monitorReady === true && sidebarTracking) {
                 sidebarMonitorReady = true;
-                if (typeof data.gameRunning === 'boolean') sidebarGameRunning = data.gameRunning;
+                if (requestedGameWindowStatusVersion === gameWindowStatusVersion && typeof data.gameRunning === 'boolean') {
+                    sidebarGameRunning = data.gameRunning;
+                    if (data.gameRunning) sidebarSessionGameSeen = true;
+                    gameWindowStatusVersion++;
+                }
                 renderSidebar();
                 renderMonitorStatus();
             }
@@ -392,9 +512,58 @@ function startPreviewPolling() {
     poll();
 }
 
+// Follow new feed entries only while the reader is already near the bottom.
+// The flag is updated by scrolling, before a later DOM mutation increases the
+// height; measuring after an insertion would mistakenly disable following.
+function setupTrackingFeedScroll(feed) {
+    if (!feed) return;
+    const bottomTolerance = 32;
+    let following = feed.clientHeight === 0 ||
+        feed.scrollHeight - feed.clientHeight - feed.scrollTop <= bottomTolerance;
+    let frame = null;
+
+    feed.addEventListener('scroll', function() {
+        if (feed.clientHeight > 0) {
+            following = feed.scrollHeight - feed.clientHeight - feed.scrollTop <= bottomTolerance;
+        }
+    }, {passive:true});
+
+    function followChanges() {
+        if (!following || frame !== null) return;
+        frame = requestAnimationFrame(function() {
+            frame = null;
+            // The user may have scrolled up while this frame was pending.
+            if (following && feed.clientHeight > 0) feed.scrollTop = feed.scrollHeight;
+        });
+    }
+
+    // Size changes can also come from a translated message, a status change,
+    // or the capture panel resizing, without another tracking event.
+    const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(followChanges) : null;
+    if (sizes) {
+        sizes.observe(feed);
+        Array.from(feed.children).forEach(function(child) { sizes.observe(child); });
+    }
+    const changes = new MutationObserver(function(records) {
+        if (sizes) records.forEach(function(record) {
+            record.addedNodes.forEach(function(node) {
+                if (node.nodeType === Node.ELEMENT_NODE && node.parentElement === feed) sizes.observe(node);
+            });
+            record.removedNodes.forEach(function(node) {
+                if (node.nodeType === Node.ELEMENT_NODE && node.parentElement !== feed) sizes.unobserve(node);
+            });
+        });
+        followChanges();
+    });
+    changes.observe(feed, {childList:true, subtree:true, characterData:true, attributes:true});
+}
+$(function() { setupTrackingFeedScroll(document.querySelector('.cadreStats')); });
+
 const TRACKING_POLL_INTERVAL_MS = 1000;
 let trackingPollInFlight = false;
 let trackingEventsCursor = 0;
+// A newly attached tab receives the current session's existing event queue.
+let trackingEventsReplaying = false;
 var runApp = setInterval(intervall, TRACKING_POLL_INTERVAL_MS);
 clearInterval(runApp);
 var interface_en = window.interface_en;
@@ -424,7 +593,7 @@ var interface_active = [""];
 
 
 var text_en = ["Start", "Counter Off", "Stop", "Counter On", "Loading...", "Game detected", "Game not detected", "Commencing combat", "Combat ends in your victory", "Combat ends in your loss", "Victory", "Defeat", "The fight ends in a draw", "Egality"];
-var text_fr = ["Start", "Détection désactivée", "Stop", "Détection activée", "Chargement...", "Jeu au premier plan", "Jeu non visible pour la capture", "Début du combat", "Vous remportez la victoire !", "Vous avez perdu", "Victory", "Defeat", "Le combat s\'achève par une égalité", "Egality"];
+var text_fr = ["Start", "Détection désactivée", "Stop", "Suivi actif", "Chargement...", "Jeu au premier plan", "Jeu non visible pour la capture", "Début du combat", "Vous remportez la victoire !", "Vous avez perdu", "Victory", "Defeat", "Le combat s\'achève par une égalité", "Egality"];
 var text_spa = ["Inicio", "Contador desactivado", "Parar", "Contador activado", "Cargando...", "Juego detectado", "Juego no detectado", "Comenzando combate", "El combate termina con tu victoria", "El combate termina con tu derrota", "Victoria", "Derrota", "El combate termina en empate", "Igualdad"];
 var text_ita = ["Inizio", "Contatore disattivato", "Stop", "Contatore attivato", "Caricamento...", "Gioco rilevato", "Gioco non rilevato", "Inizio combattimento", "Il combattimento termina con la tua vittoria", "Il combattimento termina con la tua sconfitta", "Vittoria", "Sconfitta", "Il combattimento finisce in pareggio", "Pareggio"];
 var text_deu = ["Start", "Zähler aus", "Stop", "Zähler an", "Ladevorgang...", "Spiel erkannt", "Spiel nicht erkannt", "Beginn des Kampfes", "Kampf endet mit deinem Sieg", "Kampf endet mit deiner Niederlage", "Sieg", "Niederlage", "Das Spiel endet unentschieden", "Unentschieden"];
@@ -449,7 +618,8 @@ var game_detection_state = false;
 var steam_overlay_state = false;
 
 function renderGameDetection() {
-    const label = steam_overlay_state ? appT('steam_overlay_open', 'Overlay Steam ouvert') : (text_active[game_detection_state ? 5 : 6] || 'Jeu non visible pour la capture');
+    const label = steam_overlay_state ? appT('steam_overlay_open', 'Overlay Steam ouvert') :
+        (game_detection_state ? appT('capture_game_active', 'Capture du jeu active') : (text_active[6] || 'Jeu non visible pour la capture'));
     const container = document.querySelector('.live b');
     if (!container) return;
     const text = document.createElement('span');
@@ -463,7 +633,7 @@ function renderGameDetection() {
 
 
 var day_eng= ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-var day_fra= ["lundi","mardi","merdredi", "jeudi", "vendredi", "samedi", "dimanche"];
+var day_fra= ["lundi","mardi","mercredi", "jeudi", "vendredi", "samedi", "dimanche"];
 var day_spa= ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
 var day_ita= ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"];
 var day_deu= ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
@@ -547,7 +717,7 @@ function launchLanguages(language){
         interface_active = localePack.legacy;
         text_active = localePack.counter.slice();
         text_active[1] = localePack.modern.detection_disabled;
-        text_active[3] = localePack.modern.detection_enabled;
+        text_active[3] = localePack.modern.monitor_tracking_active || 'Suivi actif';
         const formatter = new Intl.DateTimeFormat(localePack.html_lang, {weekday:'long', timeZone:'UTC'});
         days_active = Array.from({length:7}, (_, i) => formatter.format(new Date(Date.UTC(2024, 0, 1 + i))));
     }
@@ -710,7 +880,7 @@ let start_ready = true;
         if (enabled) {
             profileCard.setAttribute('role', 'button');
             profileCard.tabIndex = 0;
-            profileCard.setAttribute('aria-label', window.uiT ? window.uiT('profile_capture_start', 'Récupérer mon profil') : 'Récupérer mon profil');
+            profileCard.setAttribute('aria-label', window.uiT ? window.uiT('profile_capture_start', 'Récupérer mon avatar') : 'Récupérer mon avatar');
         } else {
             profileCard.removeAttribute('role');
             profileCard.removeAttribute('tabindex');
@@ -833,7 +1003,7 @@ function showTrackerDisconnected() {
         banner.setAttribute('role', 'status');
         document.body.appendChild(banner);
     }
-    banner.textContent = appT('tracker_disconnected', 'Le tracker est fermé ou inaccessible. Relance l’application : cette page se reconnectera automatiquement.');
+    banner.textContent = appT('tracker_disconnected', 'Le tracker est fermé ou inaccessible. Relancez l’application : cette page se reconnectera automatiquement.');
 }
 document.addEventListener('ui-language-change', function() {
     if (trackerDisconnected) showTrackerDisconnected();
@@ -842,6 +1012,8 @@ document.addEventListener('ui-language-change', function() {
 // without calling /start again or consuming the pending event queue here.
 function attachRunningMonitor() {
     if (!start_ready || $('#start').hasClass('active') || !text_active[2]) return;
+    trackingEventsReplaying = true;
+    resetGameSessionNotice(false);
     $('#start').addClass('active').text(text_active[2]);
     $('.presentation').remove();
     $('.cadreStats').fadeIn();
@@ -907,14 +1079,12 @@ $("#start").click(function(){
                     runUser = setInterval(intervall_user, 3000);
                     clearInterval(runUser);
                     $(".monitor-status").remove();
+                    resetGameSessionNotice(false);
                     sidebarTracking = false;
                     renderSidebar();
-                    $(".cadreStats").append("<p class='elden-off simple'>"+text_active[1]+"</p>");
+                    $(".cadreStats").append("<p class='elden-off simple tracking-stopped-event'>"+text_active[1]+"</p>");
                     $(".live_on").addClass("live_off").removeClass("live_on");
                     start_ready = true;
-                    setTimeout(function() {
-                        $('.cadreStats').scrollTop($('.cadreStats')[0].scrollHeight);
-                    }, 0);
                 }, error:function(response){
                     start_ready = true;
                     if (response && response.status === 0) showTrackerDisconnected();
@@ -926,6 +1096,8 @@ $("#start").click(function(){
     } else {
 
     
+    resetGameSessionNotice(true);
+    trackingEventsReplaying = false;
     launchChart(mode_chart, 1);  
     $(".presentation").remove();
     $(this).addClass("active").text(text_active[2]);
@@ -934,7 +1106,6 @@ $("#start").click(function(){
     $(".cadreStats .monitor-status").remove();
     $(".cadreStats").append($("<p class='elden-on simple monitor-status monitor-starting'>").text(text_active[4]));
     setTimeout(function() {
-        $('.cadreStats').scrollTop($('.cadreStats')[0].scrollHeight);
         if($(".profile-card").is(":hidden")){
             $(".profile-card").show();
         }
@@ -961,16 +1132,23 @@ $("#start").click(function(){
             $('.monitor-starting').remove();
             if (response && response.status === 0) { showTrackerDisconnected(); return; }
             if (response && (response.status === 403 || response.status === 423)) { window.location.reload(); return; }
-            const errorMessage = appT('monitor_start_error', 'Impossible de démarrer le suivi. Réessaie dans quelques instants.');
+            const code = response && response.responseJSON && response.responseJSON.error;
+            if (code === 'character_selection_required') {
+                $('.cadreStats').append($('<p class="elden-off simple">').text(appT('character_selection_required', 'Sélectionnez un personnage avant de continuer.')));
+                $('.live_on').addClass('live_off').removeClass('live_on');
+                if (window.trackerCharacterPicker) window.trackerCharacterPicker.open();
+                return;
+            }
+            if (code === 'character_recovery_error') {
+                $('.cadreStats').append($('<p class="elden-off simple">').text(appT('character_recovery_error', 'Le combat interrompu n’a pas pu être récupéré. Le suivi et la synchronisation sont suspendus pour protéger vos données.')));
+                $('.live_on').addClass('live_off').removeClass('live_on');
+                return;
+            }
+            const errorMessage = appT('monitor_start_error', 'Impossible de démarrer le suivi. Réessayez dans quelques instants.');
             $('.cadreStats').append($('<p class="elden-off simple">').text(errorMessage));
             $('.live_on').addClass('live_off').removeClass('live_on');
         }
     })
-}
-if(!$(".modal_chart").hasClass("hide")){
-    $(".modal_chart").addClass("hide");
-    $(".chart-container").show();
-    launchChart(mode_chart, 1);
 }
 if($("#menu_button_captures").hasClass("active")){
     $("#menu_button_captures").click();
@@ -989,6 +1167,64 @@ var selected_stats_mode = 'Arena';
 var detected_stats_mode = null;
 var stats_request_version = 0;
 var stats_last_chart_snapshot = null;
+var statsLastModeRequestVersion = 0;
+var statsManualModeVersion = 0;
+var statsApplyingLastMode = false;
+window.statsModePending = false;
+window.statsModeUnavailable = false;
+
+// A running tracker may still serve a template cached before the mode picker
+// was simplified. Remove the obsolete option before binding the controls.
+const obsoleteStatsHeader = document.querySelector('#stats_panel .stats-header');
+if (obsoleteStatsHeader) {
+    const picker = obsoleteStatsHeader.querySelector('.stats-mode-picker');
+    if (picker) obsoleteStatsHeader.before(picker);
+    obsoleteStatsHeader.remove();
+    const statsPanel = document.getElementById('stats_panel');
+    statsPanel.removeAttribute('aria-labelledby');
+    statsPanel.dataset.i18nAria = 'stats_title';
+    statsPanel.dataset.i18nAriaFr = 'Statistiques';
+    statsPanel.setAttribute('aria-label', window.uiT ? window.uiT('stats_title', 'Statistiques') : 'Statistiques');
+}
+document.querySelector('#stats_mode_choice option[value="auto"]')?.remove();
+document.querySelector('#stats_panel [data-stats-mode="auto"]')?.remove();
+document.querySelectorAll('.chartResize, .modal_chart').forEach(node => node.remove());
+const statsModeChoice = document.getElementById('stats_mode_choice');
+if (statsModeChoice && !['Arena', 'Invasion', 'Defense'].includes(statsModeChoice.value)) statsModeChoice.value = 'Arena';
+
+function selectedStatsCharacterId() {
+    const selected = window.trackerSelectedCharacter;
+    return selected && typeof selected.id === 'string' && selected.id ? selected.id : null;
+}
+function matchesStatsOwner(response, field) {
+    const selected = selectedStatsCharacterId();
+    return !!selected && !!response && Object.prototype.hasOwnProperty.call(response, field) && response[field] === selected;
+}
+function invalidateDisplayedStats() {
+    stats_request_version++;
+    if (typeof chart_request_version === 'number') chart_request_version++;
+    stats_last_chart_snapshot = null;
+    $('#stats_panel .victory_count, #stats_panel .defeat_count, #stats_panel .egality_count, #stats_panel .combats_count, #stats_panel .ratio_count, #stats_panel .score_count, #stats_panel .abandons_count, #stats_panel .noResult_count, #stats_panel .connexionError_count, #stats_panel .gameExit_count, #stats_panel .fight_exit_count, #stats_panel .serie_victory_count, #stats_panel .serie_defeat_count').text('—');
+    if (typeof myChart !== 'undefined' && myChart && typeof myChart.destroy === 'function') myChart.destroy();
+    myChart = 0;
+    $('.chart-canvas-container canvas').remove();
+    $('.chart-loader').hide().empty();
+    $('.chart-status').prop('hidden', true).text('');
+}
+
+// Other tabs use the same selected character. Hide their previous statistics
+// immediately after a successful change instead of waiting for the poll.
+if (typeof window.BroadcastChannel === 'function') {
+    try {
+        const statsSelectionChannel = new BroadcastChannel('elden-tracker-character-selection');
+        statsSelectionChannel.addEventListener('message', function(event) {
+            if (event.data !== 'changed') return;
+            invalidateDisplayedStats();
+            window.dispatchEvent(new CustomEvent('tracker-stats-identity-invalid'));
+            window.location.reload();
+        });
+    } catch (_) { /* The existing scope status check remains available. */ }
+}
 
 function appT(key, french) { return window.uiT ? window.uiT(key, french) : french; }
 function appStatus(node, key, french) {
@@ -1008,14 +1244,13 @@ function renderInfoStats(user) {
         connexionError_count: 17, gameExit_count: 18
     };
     Object.keys(fields).forEach(function(field) {
-        $('#stats_panel .' + field).text(user[fields[field]]);
+        $('#stats_panel .stats-details .' + field).text(user[fields[field]]);
     });
-    const ratio = window.TrackerStats.winRate(user, selected_stats_mode);
-    $('#stats_panel .ratio_count').text(new Intl.NumberFormat(document.documentElement.lang || undefined, {maximumFractionDigits: 2}).format(ratio));
-    const snapshot = {mode:selected_stats_mode, results:[user[2], user[3], user[4]].join('|')};
+    const snapshot = {mode:selected_stats_mode, results:[user[2], user[3], user[4], user[9], user[10], user[11], user[12], user[17], user[18]].join('|')};
     if (stats_last_chart_snapshot && stats_last_chart_snapshot.mode === snapshot.mode &&
         stats_last_chart_snapshot.results !== snapshot.results && !document.getElementById('stats_panel').hidden) {
         launchChart(mode_chart, mode_window);
+        window.dispatchEvent(new CustomEvent('tracker-stats-updated'));
     }
     stats_last_chart_snapshot = snapshot;
     appStatus(document.getElementById('stats_mode_error'), '');
@@ -1027,23 +1262,76 @@ function updateStatsModeVisibility() {
 }
 
 function refreshInfoStats() {
+    if (window.statsModePending || window.statsModeUnavailable) return;
     const mode = selected_stats_mode;
     const version = ++stats_request_version;
+    const expected = selectedStatsCharacterId();
+    if (!expected) { invalidateDisplayedStats(); return; }
     $.get('/modeStats', {mode: mode}, function(response) {
-        if (version === stats_request_version && mode === selected_stats_mode && response.request === 'success') {
-            renderInfoStats(response.user);
+        if (version !== stats_request_version || mode !== selected_stats_mode || selectedStatsCharacterId() !== expected) return;
+        if (!response || response.request !== 'success' || !matchesStatsOwner(response, 'character_id')) {
+            invalidateDisplayedStats();
+            window.dispatchEvent(new CustomEvent('tracker-stats-identity-invalid'));
+            window.trackerDataScope.refresh();
+            return;
         }
+        renderInfoStats(response.user);
     }).fail(function() {
         if (version === stats_request_version) {
+            invalidateDisplayedStats();
+            window.dispatchEvent(new CustomEvent('tracker-stats-identity-invalid'));
             appStatus(document.getElementById('stats_mode_error'), 'stats_unavailable', 'Statistiques indisponibles.');
             $('#stats_mode_error').show();
         }
     });
 }
 
+function initializeLastPlayedStatsMode() {
+    const panel = document.getElementById('stats_panel');
+    const choice = document.getElementById('stats_mode_choice');
+    const expected = selectedStatsCharacterId();
+    const requestVersion = ++statsLastModeRequestVersion;
+    const manualVersion = statsManualModeVersion;
+    window.statsModePending = !!expected && !!panel && !panel.hidden;
+    window.statsModeUnavailable = false;
+    invalidateDisplayedStats();
+    if (!window.statsModePending || !choice) return;
+    fetch('/api/statistics/last-mode', {credentials:'same-origin', cache:'no-store'})
+        .then(response => response.ok ? response.json() : Promise.reject(new Error('unavailable')))
+        .then(data => {
+            if (requestVersion !== statsLastModeRequestVersion || manualVersion !== statsManualModeVersion ||
+                panel.hidden || selectedStatsCharacterId() !== expected) return;
+            if (!data || data.character_id !== expected || !['Arena','Invasion','Defense'].includes(data.mode)) throw new Error('unavailable');
+            window.statsModePending = false;
+            statsApplyingLastMode = true;
+            try {
+                choice.value = data.mode;
+                choice.dispatchEvent(new Event('change', {bubbles:true}));
+            } finally { statsApplyingLastMode = false; }
+        })
+        .catch(() => {
+            if (requestVersion !== statsLastModeRequestVersion || manualVersion !== statsManualModeVersion ||
+                panel.hidden || selectedStatsCharacterId() !== expected) return;
+            window.statsModePending = false;
+            window.statsModeUnavailable = true;
+            invalidateDisplayedStats();
+            window.dispatchEvent(new CustomEvent('tracker-stats-mode-unavailable'));
+            appStatus(document.getElementById('stats_mode_error'), 'stats_unavailable', 'Statistiques indisponibles.');
+            $('#stats_mode_error').show();
+        });
+}
+
 $('#stats_mode_choice').on('change', function() {
     const choice = $(this).val();
-    selected_stats_mode = choice === 'auto' ? (detected_stats_mode || 'Arena') : choice;
+    if (!['Arena', 'Invasion', 'Defense'].includes(choice)) return;
+    if (!statsApplyingLastMode) {
+        statsManualModeVersion++;
+        statsLastModeRequestVersion++;
+        window.statsModePending = false;
+        window.statsModeUnavailable = false;
+    }
+    selected_stats_mode = choice;
+    invalidateDisplayedStats();
     updateStatsModeVisibility();
     refreshInfoStats();
     launchChart(mode_chart, mode_window);
@@ -1053,18 +1341,21 @@ function intervall(){
     if (trackingPollInFlight) return;
     trackingPollInFlight = true;
     const requestedPreviewStatusVersion = previewStatusVersion;
+    const requestedGameWindowStatusVersion = gameWindowStatusVersion;
     $.ajax({
         url: "/interval",
         type :"GET",
         headers: {'X-Tracker-Light': '1', 'X-Tracker-Events-After': String(trackingEventsCursor)},
         contentType: "application/json"
         , success: function(response){
+            if (!characterResponseMatches(response)) return;
             if (requestedPreviewStatusVersion === previewStatusVersion && response.monitor_running === true && typeof response.gameDetected === 'boolean') {
                 trackingFavicon.setDetection(response.gameDetected, response.steamOverlay);
             }
             if (response.monitor_error || response.monitor_running === false) {
                 trackingFavicon.setRunning(false);
                 $('.monitor-status').remove();
+                resetGameSessionNotice(false);
             }
             if (response.monitor_error && $('#start').hasClass('active')) {
                 clearInterval(runApp);
@@ -1074,13 +1365,12 @@ function intervall(){
                 const monitorMessage = appT('monitor_capture_error', 'La capture s’est arrêtée à cause d’une erreur.');
                 const monitorDetail = typeof response.monitor_error_detail === 'string' ? response.monitor_error_detail : '';
                 $('.cadreStats').append($('<p class="elden-off simple monitor-error" role="alert">').text(monitorMessage + (monitorDetail ? '\n' + monitorDetail : '')));
-                $('.cadreStats').scrollTop($('.cadreStats')[0].scrollHeight);
                 $('.live_on').addClass('live_off').removeClass('live_on');
             } else if (response.monitor_running === false && $('#start').hasClass('active') && start_ready) {
                 clearInterval(runApp);
                 stopPreviewPolling();
                 $('#start').removeClass('active').text(text_active[0]);
-                $('.cadreStats').append($('<p class="elden-off simple">').text(appT('monitor_stopped', 'Le suivi est arrêté. Clique sur Start pour le relancer.')));
+                $('.cadreStats').append($('<p class="elden-off simple tracking-stopped-event">').text(appT('monitor_stopped', 'Le suivi est arrêté. Cliquez sur Start pour le relancer.')));
                 $('.live_on').addClass('live_off').removeClass('live_on');
             }
             let time_actuel = response["time_actuel"];
@@ -1091,18 +1381,18 @@ function intervall(){
             let invasion = effectiveMode !== "Arena";
             detected_stats_mode = detectedMode;
             sidebarTracking = response.monitor_running === true;
-            sidebarGameRunning = response.game_running;
+            if (requestedGameWindowStatusVersion === gameWindowStatusVersion) {
+                sidebarGameRunning = response.game_running;
+                gameWindowStatusVersion++;
+            }
             sidebarMonitorReady = response.monitor_running === true && (sidebarMonitorReady || response.monitor_ready === true);
+            rememberGameSessionActivity(response);
             renderSidebar();
-            renderMonitorStatus();
+            // A resumed game precedes its new events, while the final events
+            // of a closing game precede its waiting notice.
+            renderMonitorStatus(sidebarGameRunning !== true);
             renderSessionSummary(response.session_summary);
             $('.scoreboard .egality').closest('li').toggle(effectiveMode === 'Arena');
-            $('#stats_mode_choice option[value="auto"]').text(detectedMode ? appT('automatic', 'Automatique') + ' · ' + statsModeLabel(detectedMode) : appT('automatic_detection', 'Détection automatique'));
-            if ($('#stats_mode_choice').val() === 'auto' && selected_stats_mode !== effectiveMode) {
-                selected_stats_mode = effectiveMode;
-                updateStatsModeVisibility();
-                launchChart(mode_chart, mode_window);
-            }
             time_actuel = Math.ceil(invasion ? time_actuel : time_max - time_actuel)
             if(fight == true){
                 $(".live i").fadeIn()
@@ -1142,6 +1432,34 @@ function intervall(){
             if(response["datas"]["text"] != ""){
                  text_list = text.split(",").map(function(entry) { return entry.replace(/Time:/g, appT('time', 'Temps') + ':'); })
             }
+            const newEventEntries = [];
+            function decorateTrackingEvent(entry) {
+                // Newer trackers tag result durations with the mode recorded
+                // for that event, which may differ from the current mode.
+                let html = entry.html();
+                if (html.includes('<!--unexpected-end-->')) {
+                    html = html.replace('<!--unexpected-end-->', '');
+                    entry.addClass('simple_unexpected');
+                }
+                const tagged = html.match(/<!--duration-mode:(Arena|Invasion|Defense)-->/);
+                if (tagged) {
+                    const labels = {
+                        Arena:['duration_arena', 'Durée de votre duel'],
+                        Invasion:['duration_invasion', 'Durée de l’invasion'],
+                        Defense:['duration_defense', 'Durée de présence de l’envahisseur']
+                    };
+                    const [key, fallback] = labels[tagged[1]];
+                    const label = $('<span>').attr('data-i18n', key).attr('data-i18n-fr', fallback)
+                        .text(appT(key, fallback))[0].outerHTML;
+                    html = html.replace(tagged[0], '').replace(appT('time', 'Temps') + ':', label + ' :');
+                }
+                entry.html(html);
+            }
+            function appendTrackingEvent(entry) {
+                decorateTrackingEvent(entry);
+                $('.cadreStats').append(entry);
+                newEventEntries.push(entry);
+            }
             let score = response["user"][16];
             var victory = response["user"][2]
             var defeat = response["user"][3]
@@ -1159,12 +1477,9 @@ function intervall(){
             $(".scoreboard .victory_count").text(victory);
             $(".scoreboard .defeat_count").text(defeat);
             $(".scoreboard .egality_count").text(egality);
-            if ($('#stats_mode_choice').val() === 'auto') {
-                stats_request_version++;
-                renderInfoStats(response.user);
-            } else {
-                refreshInfoStats();
-            }
+            window.trackerSidebarFightCount = combats;
+            $(".scoreboard .combats_count").text(combats);
+            if (!document.getElementById('stats_panel').hidden) refreshInfoStats();
             $(".userLvl_count").text(userLvl);
             if (window.updateSidebarProfile) window.updateSidebarProfile(response.user[1], userLvl);
             var tampo_text = ""
@@ -1172,7 +1487,9 @@ function intervall(){
             var defeat_res = false;
             var egality_res = false;
             var lets_go = false;
-            let last_msg = $('.cadreStats p:last-child').text();
+            // A game-status notice is a boundary in the feed, not an event
+            // that the legacy renderer may merge a new message into.
+            let last_msg = $('.cadreStats p:last-child:not(.monitor-game-closed)').text();
             for(let i =0; i< text_list.length; i++){
                 const startMarker = '<!--search-start-->';
                 const updateMarker = '<!--search-update-->';
@@ -1186,21 +1503,23 @@ function intervall(){
                 let isInvasionNoResult = entry.startsWith(noResultMarker);
                 if (entry.startsWith(connectionCorrectionMarker)) {
                     const content = entry.slice(connectionCorrectionMarker.length);
-                    const previous = $('.cadreStats p.invasion-no-result-entry').last();
-                    if (previous.length) previous.html(content);
-                    else $('.cadreStats').append($('<p class="simple animation_simple">').html(content));
+                    const notice = $('#monitor_game_closed');
+                    const previous = notice.length ? notice.nextAll('p.invasion-no-result-entry').last() : $('.cadreStats p.invasion-no-result-entry').last();
+                    if (previous.length) { previous.html(content); decorateTrackingEvent(previous); }
+                    else appendTrackingEvent($('<p class="simple">').html(content));
                     continue;
                 }
                 if (isInvasionNoResult) text_list[i] = entry.slice(noResultMarker.length);
                 if (entry.startsWith(updateMarker)) {
                     const content = entry.slice(updateMarker.length);
-                    const previous = $('.cadreStats p.invasion-search-entry').last();
+                    const notice = $('#monitor_game_closed');
+                    const previous = notice.length ? notice.nextAll('p.invasion-search-entry').last() : $('.cadreStats p.invasion-search-entry').last();
                     if (previous.length) previous.html(content);
-                    else $('.cadreStats').append($('<p class="simple animation_simple invasion-search-entry">').html(content));
+                    else appendTrackingEvent($('<p class="simple invasion-search-entry">').html(content));
                     continue;
                 }
                 if (isSearchStart) text_list[i] = entry.slice(startMarker.length);
-                last_msg = $('.cadreStats p:last-child').text();
+                last_msg = $('.cadreStats p:last-child:not(.monitor-game-closed)').text();
                 if(Number.isSafeInteger(response.events_cursor) || (text_list[i] != tampo_text && last_msg != text_list[i])){
                     tampo_text = text_list[i];
                     if(text_list[i].indexOf("Let's gooo !") != -1){
@@ -1213,7 +1532,6 @@ function intervall(){
 
                     
                     if(last_msg == text_active[7] && text_active[7].indexOf("-") == -1){
-                        $('.cadreStats p:last-child').append("<br>"+ text_list[i]);
                         if($(".notif_notReady").length != 0){
                            
                             notify_b64 = response["notif_base64"].toString();
@@ -1227,7 +1545,7 @@ function intervall(){
                           
                         }
                        
-                    } else {
+                    }
                        
                     if(last_msg.indexOf(text_active[4]) != -1 && text_list[i].indexOf("Let's gooo !") != -1){
                         text_list[i] = text_list[i].replace("Let's gooo ! ","").replace("[","").replace("]","");
@@ -1241,17 +1559,15 @@ function intervall(){
                             
                             if(lets_go == true && text_list[i].indexOf("]") != -1){
                                 text_list[i] = text_list[i].replace("Let's gooo ! ","").replace("[","").replace("]","");
-                                $(".cadreStats").append("<p class='simple animation_simple pre_laod2'>"+text_list[i]+"</p>");
+                                appendTrackingEvent($("<p class='simple pre_laod2'>").html(text_list[i]));
                                 lets_go = false;
                             } else {
-                                $(".cadreStats").append("<p class='simple animation_simple'>"+text_list[i]+"</p>");
+                                appendTrackingEvent($("<p class='simple'>").html(text_list[i]));
                             }
                         
                     }
                     
                    
-                    }
-                
                 if (isSearchStart) $('.cadreStats p:last-child').addClass('invasion-search-entry');
                 if (isInvasionNoResult) $('.cadreStats p:last-child').addClass('invasion-no-result-entry');
                 if(text_list[i].indexOf(text_active[8]) != -1){
@@ -1269,24 +1585,19 @@ function intervall(){
                     text_list[i] = text_list[i].replace(text_active[12],"");
                     $('.cadreStats p:last-child').addClass("simple_egality");
                 }
-                if(defeat_res || victory_res || egality_res){
-                    setTimeout(function() {
-                        $('.cadreStats').scrollTop($('.cadreStats')[0].scrollHeight);
-                    }, 0);
-                }
                 
                 
                 
                 if(victory_res == true && text_list[i].indexOf(appT('time', 'Temps') + ':') != -1){
-                    getCapture(text_active[10], text_list[i]);
+                    getCapture('Victory', text_list[i]);
               
                 }
                 if(defeat_res == true && text_list[i].indexOf(appT('time', 'Temps') + ':') != -1){
-                    getCapture(text_active[11], text_list[i]);
+                    getCapture('Defeat', text_list[i]);
                   
                 }
                 if(egality_res == true && text_list[i].indexOf(appT('time', 'Temps') + ':') != -1){
-                    getCapture(text_active[13], text_list[i]);
+                    getCapture('Egality', text_list[i]);
                  
                 }
                 }
@@ -1297,12 +1608,13 @@ function intervall(){
             if (Number.isSafeInteger(response.events_cursor) && response.events_cursor >= trackingEventsCursor) {
                 trackingEventsCursor = response.events_cursor;
             }
-            setTimeout(function() {
-                $('.cadreStats').scrollTop($('.cadreStats')[0].scrollHeight);
-            }, 0);
-            setTimeout(function() {
-                $(".simple.animation_simple").removeClass("animation_simple");
-            }, 3000);
+            if (!trackingEventsReplaying && newEventEntries.length === 1) {
+                const entry = newEventEntries[0];
+                entry.addClass('animation_simple');
+                setTimeout(function() { entry.removeClass('animation_simple'); }, 3000);
+            }
+            trackingEventsReplaying = false;
+            syncGameClosedNotice(true);
         }, error:function(){
             console.log("error");
             clearInterval(runApp);
@@ -1314,6 +1626,30 @@ function intervall(){
 }
 var status_capture = "";
 let captureFilterGeneration = 0;
+let captureDisplayedOwner;
+function characterResponseMatches(response) {
+    if (!response || !Object.prototype.hasOwnProperty.call(response, 'character_id') || window.trackerSelectedCharacter === undefined) return true;
+    const selected = window.trackerSelectedCharacter;
+    const expected = selected && typeof selected.id === 'string' ? selected.id : null;
+    if (response.character_id === expected) return true;
+    invalidateDisplayedStats();
+    window.dispatchEvent(new CustomEvent('tracker-stats-identity-invalid'));
+    window.trackerDataScope.refresh();
+    return false;
+}
+function captureCardExists(id) {
+    return $('.capture-scroll .para_capture .posted').toArray().some(node => node.textContent.trim() === String(id));
+}
+function captureOwnerMatches(response, requestedScope) {
+    if (!response || !Object.prototype.hasOwnProperty.call(response, 'capture_owner')) return true; // Older server.
+    if (requestedScope === 'unassigned') return response.capture_owner === null;
+    if (window.trackerSelectedCharacter === undefined) return true;
+    const selected = window.trackerSelectedCharacter;
+    const expected = selected && typeof selected.id === 'string' ? selected.id : null;
+    if (response.capture_owner === expected) return true;
+    window.trackerDataScope.refresh();
+    return false;
+}
 var captures_posted = 0;
 function captureResultKey(resultClass) {
     return {victory_text:'victory', defeat_text:'defeat', egality_text:'draw'}[resultClass] || '';
@@ -1402,18 +1738,17 @@ function captureTimeWithoutOpponentDetail(value) {
 }
 function getCapture(result, Time){
     const originalTimeLabel = appT('time', 'Temps');
+    const generation = captureFilterGeneration;
 
     $.ajax({
         url: "/capture",
         type :"GET",
         contentType: "application/json"
         , success: function(response){
-            if($(".para_capture").length == 1){
-                $(".no_capture").remove();
-            }
-          $(".modal_chart").addClass("hide");
+            if (generation !== captureFilterGeneration || !characterResponseMatches(response) || !captureOwnerMatches(response, 'current')) return;
           $(".chart-container").show();
           launchChart(mode_chart, 1);
+          window.dispatchEvent(new CustomEvent('tracker-stats-updated'));
      
           let date_select = response["date"];
           let class_text = "";
@@ -1431,14 +1766,19 @@ function getCapture(result, Time){
               
        
            
-            var last_id_find = parseInt($(".para_capture .posted").first().text()) + 1 ;
+            const last_id_find = Number(response.capture_id);
            
-            if((status_capture == class_text || status_capture == null || status_capture == "") &&
+            if(window.trackerDataScope.get() === 'current' &&
+               (status_capture == class_text || status_capture == null || status_capture == "") &&
                ($('#capture_mode').val() === 'all' || $('#capture_mode').val() === response.mode)){
-                if (last_id_find == NaN || last_id_find == null || last_id_find == "" || last_id_find == "NaN" || $.isNumeric(last_id_find) == false){
-                    last_id_find = "1"; 
-                    
+                if($(".para_capture").length == 1){
+                    $(".no_capture").remove();
                 }
+                if (!Number.isSafeInteger(last_id_find) || last_id_find <= 0) {
+                    reloadFilteredCaptures();
+                    return;
+                }
+                if (captureCardExists(last_id_find)) return;
                 let captureMode = response.mode === 'Invasion' ? appT('invasion', 'Invasions') + ' · ' : response.mode === 'Defense' ? appT('defense', 'Monde envahi') + ' · ' : '';
                 let opponent = response.opponent ? ' · ' + $('<span>').text(response.opponent).html() : '';
                 let visibleResult = result === 'Victory' ? appT('victory', 'Victoire') : result === 'Defeat' ? appT('defeat', 'Défaite') : appT('draw', 'Égalité');
@@ -1562,15 +1902,120 @@ $(loadProfileLegend);
 let sidebarTracking = false;
 let sidebarGameRunning = null;
 let sidebarMonitorReady = false;
-function renderMonitorStatus() {
+let sidebarSessionGameSeen = false;
+let sidebarSessionHadEvents = false;
+let sidebarSessionHistoryReady = false;
+let gameWindowStatusVersion = 0;
+
+function resetGameSessionNotice(knownEmpty) {
+    sidebarSessionGameSeen = false;
+    sidebarSessionHadEvents = false;
+    sidebarSessionHistoryReady = knownEmpty;
+    // Keep past status changes as feed history, but retire their action link.
+    document.getElementById('monitor_game_closed')?.removeAttribute('id');
+    translateGameStatusNotices();
+}
+
+// The current session's event queue is replayed when a new tab attaches.
+// A game event is also evidence the window was detected earlier in that session.
+function rememberGameSessionActivity(response) {
+    if (!response || response.monitor_running !== true || response.monitor_error) return;
+    sidebarSessionHistoryReady = true;
+    if (response.game_running === true) sidebarSessionGameSeen = true;
+    const eventText = response.datas && response.datas.text;
+    const gameEvent = typeof eventText === 'string' && eventText.split(',').some(function(part) {
+        const event = part.trim();
+        return event && !event.startsWith("Let's gooo !");
+    });
+    if (gameEvent || Number(response.session_summary?.combats) > 0) {
+        sidebarSessionGameSeen = true;
+        sidebarSessionHadEvents = true;
+    }
+}
+
+// Creation is deferred until the interval's events have been rendered.
+function syncGameClosedNotice(create) {
+    let notice = document.getElementById('monitor_game_closed');
+    const experienced = sidebarSessionGameSeen && sidebarSessionHadEvents;
+    if (!sidebarTracking) {
+        notice?.removeAttribute('id');
+        translateGameStatusNotices();
+        return;
+    }
+    const waiting = sidebarMonitorReady && sidebarGameRunning === false && sidebarSessionHistoryReady;
+    function newNotice(resumed) {
+        const next = document.createElement('p');
+        next.id = 'monitor_game_closed';
+        next.className = 'elden-off simple monitor-game-closed';
+        next.classList.toggle('monitor-game-resumed', resumed);
+        const hint = document.createElement('span');
+        hint.className = 'monitor-game-closed-hint';
+        const link = document.createElement('a');
+        link.className = 'monitor-launch-game';
+        link.href = 'steam://run/1245620';
+        next.append(hint, link);
+        document.querySelector('.cadreStats')?.append(next);
+        return next;
+    }
+    if (!notice && create && waiting && experienced) notice = newNotice(false);
+    if (notice && typeof sidebarGameRunning === 'boolean') {
+        const resumed = notice.classList.contains('monitor-game-resumed');
+        if (resumed !== sidebarGameRunning) {
+            // Once later events exist, retain the old state at its original
+            // place and append the new state instead of rewriting history.
+            if (notice !== notice.parentElement?.lastElementChild) {
+                notice.removeAttribute('id');
+                notice = newNotice(sidebarGameRunning);
+            } else {
+                notice.classList.toggle('monitor-game-resumed', sidebarGameRunning);
+            }
+        }
+    }
+    translateGameStatusNotices();
+}
+function translateGameStatusNotices() {
+    document.querySelectorAll('.cadreStats .monitor-game-closed').forEach(function(notice) {
+        const resumed = notice.classList.contains('monitor-game-resumed');
+        notice.querySelector('.monitor-game-closed-hint').textContent = resumed
+            ? appT('monitor_game_resumed_hint', 'Fenêtre du jeu détectée : le suivi de vos rencontres peut reprendre')
+            : appT('monitor_game_closed_hint', 'Nous ne détectons plus la fenêtre du jeu. S’il est fermé, relancez-le pour continuer à tracker vos rencontres avec les autres joueurs');
+        const link = notice.querySelector('.monitor-launch-game');
+        link.textContent = appT('monitor_launch_game', 'Lancer le jeu Elden Ring');
+        // Only the current red notice offers the action; older entries are
+        // historical and must not invite launching an already-running game.
+        link.hidden = resumed || notice.id !== 'monitor_game_closed';
+    });
+}
+function renderMonitorStatus(deferGameNotice) {
     const node = $('.cadreStats .monitor-status');
     if (!node.length || !sidebarTracking) return;
     let label;
     if (!sidebarMonitorReady) label = text_active[4];
-    else if (sidebarGameRunning === false) label = appT('sidebar_game_waiting', 'En attente du jeu');
+    else if (sidebarGameRunning === false && sidebarSessionHistoryReady) label = appT('sidebar_game_waiting', 'En attente du jeu');
     else if (sidebarGameRunning !== true) label = appT('sidebar_game_checking', 'Vérification du jeu…');
-    else label = appT('detection_enabled', 'Détection activée');
-    node.text(label).toggleClass('monitor-starting', !sidebarMonitorReady);
+    else label = appT('monitor_tracking_active', 'Suivi actif');
+    const waiting = sidebarMonitorReady && sidebarGameRunning === false && sidebarSessionHistoryReady;
+    const checking = !waiting && (!sidebarMonitorReady || sidebarGameRunning !== true);
+    node.toggleClass('monitor-starting', !sidebarMonitorReady)
+        .toggleClass('monitor-game-waiting', waiting)
+        .toggleClass('monitor-game-checking', checking);
+    if (waiting && !(sidebarSessionGameSeen && sidebarSessionHadEvents)) {
+        let title = node[0].querySelector('.monitor-waiting-title');
+        if (!title) {
+            const content = document.createDocumentFragment();
+            title = document.createElement('span'); title.className = 'monitor-waiting-title';
+            const hint = document.createElement('span'); hint.className = 'monitor-waiting-hint';
+            const launch = document.createElement('a'); launch.className = 'monitor-launch-game'; launch.href = 'steam://run/1245620';
+            content.append(title, hint, launch);
+            node[0].replaceChildren(content);
+        }
+        title.textContent = label;
+        node[0].querySelector('.monitor-waiting-hint').textContent = appT('monitor_waiting_launch_hint', 'Lancez le jeu pour commencer à tracker vos rencontres avec les autres joueurs');
+        node[0].querySelector('.monitor-launch-game').textContent = appT('monitor_launch_game', 'Lancer le jeu Elden Ring');
+    } else if (node[0].childElementCount || node[0].textContent !== label) {
+        node.text(label);
+    }
+    if (deferGameNotice !== true) syncGameClosedNotice(false);
 }
 function renderSidebar() {
     const tracking = document.getElementById('sidebar_tracking');
@@ -1583,7 +2028,7 @@ function renderSidebar() {
     } else if (sidebarGameRunning !== true || !sidebarMonitorReady) {
         tracking.textContent = appT('sidebar_game_checking', 'Vérification du jeu…');
     } else {
-        tracking.textContent = appT('detection_enabled', 'Détection activée');
+        tracking.textContent = appT('monitor_tracking_active', 'Suivi actif');
     }
     mode.textContent = detected_stats_mode ? statsModeLabel(detected_stats_mode) : appT('unknown_mode', 'Mode non déterminé');
 }
@@ -1609,21 +2054,18 @@ document.getElementById('sidebar_toggle').addEventListener('click', function() {
 document.addEventListener('ui-language-change', function() {
     renderSidebar();
     renderMonitorStatus();
+    translateGameStatusNotices();
     renderSessionSummary();
-    $('#stats_mode_choice option[value="auto"]').text(detected_stats_mode ? appT('automatic', 'Automatique') + ' · ' + statsModeLabel(detected_stats_mode) : appT('automatic_detection', 'Détection automatique'));
     const button = document.getElementById('sidebar_toggle');
     button.setAttribute('aria-label', appT(button.dataset.i18nAria, button.dataset.i18nAriaFr));
     if (!document.getElementById('stats_panel').hidden && typeof mode_chart !== 'undefined') launchChart(mode_chart, mode_window);
 });
 function closeStatistics() {
+    statsLastModeRequestVersion++;
+    window.statsModePending = false;
+    window.statsModeUnavailable = false;
     document.getElementById('stats_panel').hidden = true;
     document.getElementById('menu_button_info').classList.remove('active');
-    if (!$('.modal_chart').hasClass('hide')) {
-        $('.modal_chart').addClass('hide');
-        $('.chart-container').show();
-        mode_window = 1;
-        launchChart(mode_chart, 1);
-    }
 }
 $('#menu_button_info').on('click', function() {
     const panel = document.getElementById('stats_panel');
@@ -1635,8 +2077,7 @@ $('#menu_button_info').on('click', function() {
     panel.hidden = false;
     this.classList.add('active');
     updateStatsModeVisibility();
-    refreshInfoStats();
-    launchChart(mode_chart, 1);
+    initializeLastPlayedStatsMode();
     setTimeout(function() { if (myChart && typeof myChart.resize === 'function') myChart.resize(); }, 100);
 });
 ['menu_button_captures', 'menu_button_multi', 'menu_button_settings', 'menu_button_players', 'menu_button_history', 'start'].forEach(function(id) {
@@ -1682,11 +2123,6 @@ $("#menu_button_settings").click(function(){
         preview_img_profil = false;
         clearInterval(runUser);
     }
-    if(!$(".modal_chart").hasClass("hide")){
-        $(".modal_chart").addClass("hide");
-        $(".chart-container").show();
-        launchChart(mode_chart, 1);
-    }
 });
 var menu_multi = false;
 $("#menu_button_multi").click(function(){
@@ -1704,7 +2140,6 @@ $("#menu_button_multi").click(function(){
             $("#menu_button_settings").click();
         }
         if(!document.body.classList.contains("profile-sidebar-open")){
-            $(".modal_chart").addClass("hide");
             $(".chart-container").show();
             launchChart(mode_chart, 1);
         }
@@ -1717,11 +2152,6 @@ $("#menu_button_multi").click(function(){
         setTimeout(function() {
             $("input#pseudo").focus();
         }, 200);
-    }
-    if(!$(".modal_chart").hasClass("hide")){
-        $(".modal_chart").addClass("hide");
-        $(".chart-container").show();
-        launchChart(mode_chart, 1);
     }
 });
 var menu_capture = false;
@@ -1759,19 +2189,11 @@ $("#menu_button_captures").click(function(){
         $(".cadre").css("height","60%");
         $(".captures-panel").css("height","calc(40% - 20px)");
         menu_capture = true
-        setTimeout(function() {
-            $('.cadreStats').scrollTop($('.cadreStats')[0].scrollHeight);
-        }, 500);
        
     }
     setTimeout(function() {
         $('.capture-scroll').scrollTop(0);
     }, 100);
-    if(!$(".modal_chart").hasClass("hide")){
-        $(".modal_chart").addClass("hide");
-        $(".chart-container").show();
-        launchChart(mode_chart, 1);
-    }
 });
 
 
@@ -1786,6 +2208,7 @@ $(function() {
 
 let captureViewerIndex = -1;
 let captureViewerPlayer = null;
+let captureViewerContext = null;
 
 function visibleCaptureCards() {
     return $('.captures-panel .para_capture:visible').toArray();
@@ -1793,6 +2216,12 @@ function visibleCaptureCards() {
 
 function showCaptureViewer(index) {
     if (captureViewerPlayer) {
+        // Statistics references belong to one confirmed character, even if
+        // another page is currently showing unattributed data.
+        if (captureViewerContext && selectedStatsCharacterId() !== captureViewerContext.characterId) {
+            closeCaptureViewer();
+            return;
+        }
         const refs = captureViewerPlayer;
         if (index < 0 || index >= refs.length) return;
         captureViewerIndex = index;
@@ -1820,7 +2249,9 @@ function showCaptureViewer(index) {
             message.textContent = appT('capture_viewer_title', 'Capture agrandie') + ' : ' + appT('capture_display_unavailable', 'indisponible');
             frame.replaceChildren(message);
         });
-        img.src = '/players/capture/' + ref.id;
+        const scope = captureViewerContext ? captureViewerContext.scope : window.trackerDataScope.get();
+        const expectedOwner = captureViewerContext ? '&character_id=' + encodeURIComponent(captureViewerContext.characterId) : '';
+        img.src = '/players/capture/' + ref.id + '?scope=' + encodeURIComponent(scope) + expectedOwner;
         frame.appendChild(img);
         const posted = document.createElement('div');
         posted.className = 'posted'; posted.textContent = String(ref.id);
@@ -1852,22 +2283,37 @@ function closeCaptureViewer() {
     $('.capture_absolute_launch').removeClass('capture_absolute_launch');
     captureViewerIndex = -1;
     captureViewerPlayer = null;
+    captureViewerContext = null;
 }
 
 // Reuse the capture viewer with a player's complete, image-free reference
 // list. Images are fetched individually only when the viewer displays them.
-window.openPlayerCapture = function(refs, captureId) {
+window.openPlayerCapture = function(refs, captureId, options) {
     if (!Array.isArray(refs)) return false;
+    let context = null;
+    if (options !== undefined) {
+        if (!options || options.scope !== 'current' || typeof options.characterId !== 'string' ||
+                !options.characterId || selectedStatsCharacterId() !== options.characterId) return false;
+        context = {scope:'current', characterId:options.characterId};
+    }
     const items = refs.filter(ref => ref && Number.isSafeInteger(ref.id) && ref.id > 0);
     const index = items.findIndex(ref => ref.id === captureId);
     if (index < 0) return false;
     closeCaptureViewer();
     captureViewerPlayer = items;
+    captureViewerContext = context;
     showCaptureViewer(index);
     $('#capture_viewer_overlay').prop('hidden', false);
     $('#capture_viewer_overlay .capture-viewer-content').attr('tabindex', '-1').trigger('focus');
     return true;
 };
+
+window.addEventListener('tracker-character-selection', function (event) {
+    if (captureViewerContext && (!event.detail || event.detail.id !== captureViewerContext.characterId)) closeCaptureViewer();
+});
+window.addEventListener('tracker-stats-identity-invalid', function () {
+    if (captureViewerContext) closeCaptureViewer();
+});
 
 $(document).on('click', '.captures-panel .para_capture', function() {
     const index = visibleCaptureCards().indexOf(this);
@@ -1922,13 +2368,21 @@ $(".up_capture").click(function(){
 var firstInit = false;
 var size_notify = [];
 var notif_global = "";
+let initIdentityRetries = 0;
 function init(){
-    
+    const captureGenerationAtInit = captureFilterGeneration;
+    const scopeAtInit = window.trackerDataScope.get();
     $.ajax({
         url: "/init",
         type :"GET",
+        data: {scope: scopeAtInit},
         contentType: "application/json"
         , success: function(response){
+            if (!characterResponseMatches(response)) {
+                if (initIdentityRetries++ < 3) window.setTimeout(init, 250);
+                return;
+            }
+            initIdentityRetries = 0;
             let size = response["size_notification"];
             size_notify = size;
             
@@ -1966,21 +2420,22 @@ function init(){
             let autoStart = response["settings"][6];
             let resolution = response["settings"][2]+"x"+response["settings"][1];
             let zoomWindow = response["settings"][3];
-            $(".score_count").text(score);
-            $(".victory_count").text(victory);
-            $(".defeat_count").text(defeat);
-            $(".egality_count").text(egality);
-            $(".abandons_count").text(abandons);
-            $(".combats_count").text(combats);
-            $(".noResult_count").text(noResult);
-            $(".ratio_count").text(ratio);
+            $(".score_count").not('#stats_panel .score_count').text(score);
+            $(".victory_count").not('#stats_panel .victory_count').text(victory);
+            $(".defeat_count").not('#stats_panel .defeat_count').text(defeat);
+            $(".egality_count").not('#stats_panel .egality_count').text(egality);
+            $(".abandons_count").not('#stats_panel .abandons_count').text(abandons);
+            window.trackerSidebarFightCount = combats;
+            $(".combats_count").not('#stats_panel .combats_count').text(combats);
+            $(".noResult_count").not('#stats_panel .noResult_count').text(noResult);
+            $(".ratio_count").not('#stats_panel .ratio_count').text(ratio);
             $(".fight_exit").text(fight_exit);
-            $(".serie_victory_count").text(serie_victoir);
-            $(".serie_defeat_count").text(serie_defeat);
+            $(".serie_victory_count").not('#stats_panel .serie_victory_count').text(serie_victoir);
+            $(".serie_defeat_count").not('#stats_panel .serie_defeat_count').text(serie_defeat);
             $(".resolution").text(resolution);
             $(".zoomWindow").text(zoomWindow+"%");
-            $(".connexionError_count").text(connexionError);
-            $(".gameExit_count").text(gameExit);
+            $(".connexionError_count").not('#stats_panel .connexionError_count').text(connexionError);
+            $(".gameExit_count").not('#stats_panel .gameExit_count').text(gameExit);
             $(".userLvl_count").text(userLvl);
             if (window.updateSidebarProfile) window.updateSidebarProfile(user[1], userLvl, response.development_build);
             if(autoStart == "true"){
@@ -2029,7 +2484,11 @@ function init(){
                 } 
                   
              
-                for(let i = 0; i < response["captures"][0].length;i++){
+                if (captureGenerationAtInit === captureFilterGeneration && Object.prototype.hasOwnProperty.call(response, 'capture_owner')) {
+                    captureDisplayedOwner = response.capture_owner;
+                    if (!captureOwnerMatches(response, scopeAtInit)) window.setTimeout(reloadFilteredCaptures, 250);
+                }
+                for(let i = 0; captureGenerationAtInit === captureFilterGeneration && captureOwnerMatches(response, scopeAtInit) && i < response["captures"][0].length;i++){
 
                     let victory_cp = response["captures"][0][i][2];
                     let defeat_cp = response["captures"][0][i][3];
@@ -2058,6 +2517,7 @@ function init(){
                         let Time = response["captures"][0][i][5];
                         let base64 = response["captures"][0][i][8];
                         let capture_ID = response["captures"][0][i][0] ;
+                        if (captureCardExists(capture_ID)) continue;
                         const card = $("<div class='para_capture "+class_text+"'><span><b>"+result+"</b><br> <em class='capture-duration-label' style='font-style:normal'></em>: "+captureDuration(Time)+"</span><div class='img'><img src='data:image/jpg;base64,"+base64+"'/> </div><div class='posted'>"+capture_ID+"</div><div class='datePosted'>"+date_select+"</div></div>");
                         rememberCaptureCaption(card[0], response['captures'][0][i][7], class_text, response['captures'][0][i][1], captureSteamName(response.steam_names, capture_ID));
                         $(".capture-scroll").prepend(card);
@@ -2070,7 +2530,12 @@ function init(){
            
           
             firstInit = true;
-        }, error:function(){
+        }, error:function(response){
+            if (response && response.status === 409 && initIdentityRetries++ < 3) {
+                window.trackerDataScope.refresh();
+                window.setTimeout(init, 250);
+                return;
+            }
             console.log("error")
         }
     })
@@ -2085,10 +2550,28 @@ $('.capture-scroll').on('scroll', function() {
         scroll_request = true;
         const generation = captureFilterGeneration;
         $(".capture-scroll").append("<div class='next_captures_loader'><span></span><span></span><span></span></div>");
-        $.get("/nextCaptures", function(response){
+        const before = Number($('.capture-scroll .para_capture .posted').last().text());
+        const params = window.trackerDataScope.supported()
+            ? {scope:window.trackerDataScope.get(), before:before} : {};
+        if (window.trackerDataScope.supported() && (!Number.isSafeInteger(before) || before <= 0)) {
+            $(".captures-panel .next_captures_loader").remove();
+            scroll_request = null;
+            return;
+        }
+        const requestedScope = window.trackerDataScope.get();
+        $.get("/nextCaptures", params, function(response){
             if (generation !== captureFilterGeneration) return;
+            if (!captureOwnerMatches(response, requestedScope)) {
+                reloadFilteredCaptures();
+                return;
+            }
             if(response["request"] == "success"){
-                let last_id = response["captures"][0][0][0];
+                const rows = response["captures"][0];
+                if (!rows.length) {
+                    $(".captures-panel .next_captures_loader").remove();
+                    scroll_request = null;
+                    return;
+                }
                 array_capture = response["captures"][0].reverse();
                 for(let i = 0; i < response["captures"][0].length;i++){
 
@@ -2119,6 +2602,7 @@ $('.capture-scroll').on('scroll', function() {
                         let Time = array_capture[i][5];
                         let base64 = array_capture[i][8];
                         let capture_ID = array_capture[i][0] ;
+                        if (captureCardExists(capture_ID)) continue;
                         const card = $("<div class='para_capture "+class_text+"'><span><b>"+result+"</b><br> <em class='capture-duration-label' style='font-style:normal'></em>: "+captureDuration(Time)+"</span><div class='img'><img src='data:image/jpg;base64,"+base64+"'/> </div><div class='posted'>"+capture_ID+"</div><div class='datePosted'>"+date_select+"</div></div>");
                         rememberCaptureCaption(card[0], array_capture[i][7], class_text, array_capture[i][1], captureSteamName(response.steam_names, capture_ID));
                         $(".capture-scroll").append(card);
@@ -2126,7 +2610,7 @@ $('.capture-scroll').on('scroll', function() {
                         
                 }
                 $(".captures-panel .next_captures_loader").remove();
-                if(last_id <= 1){
+                if(rows.length < 50){
                     scroll_request = null;
                 } else {
                     scroll_request = false;
@@ -2135,6 +2619,10 @@ $('.capture-scroll').on('scroll', function() {
             }
          
 
+        }).fail(function() {
+            if (generation !== captureFilterGeneration) return;
+            $(".captures-panel .next_captures_loader").remove();
+            scroll_request = false;
         });
     }
 })
@@ -2389,21 +2877,40 @@ function initSetting() {
 
 
 let captureFilterRequest = null;
+let captureMismatchRetries = 0;
 
 function reloadFilteredCaptures() {
     const generation = ++captureFilterGeneration;
     const selection = $('#capture_result').val() || 'all';
+    const requestedScope = window.trackerDataScope.get();
     status_capture = selection === 'all' ? null : selection;
+    const paged = window.trackerDataScope.supported() && selection === 'all' && ($('#capture_mode').val() || 'all') === 'all';
+    let canLoadMore = false;
+    let loaded = false;
     if (captureFilterRequest) captureFilterRequest.abort();
-    $('.capture-scroll .para_capture, .capture-scroll .next_captures_loader').remove();
+    $('.capture-scroll .para_capture, .capture-scroll .next_captures_loader, .capture-scroll .capture-load-error').remove();
     $('.capture-scroll .no_capture').hide();
     $('.capture-scroll').scrollTop(0).append("<div class='next_captures_loader'><span></span><span></span><span></span></div>");
     scroll_request = true;
-    captureFilterRequest = $.get('/allCaptures', {mode: $('#capture_mode').val()})
+    captureFilterRequest = paged
+        ? $.get('/nextCaptures', {page:1, scope:requestedScope})
+        : $.get('/allCaptures', {mode:$('#capture_mode').val(), scope:requestedScope});
+    captureFilterRequest
         .done(function(response) {
             if (generation !== captureFilterGeneration) return;
-            const captures = response.request === 'success' && Array.isArray(response.captures) ? response.captures : [];
+            if (!captureOwnerMatches(response, requestedScope)) {
+                if (captureMismatchRetries++ < 3) window.setTimeout(reloadFilteredCaptures, 250);
+                return;
+            }
+            if (response.request !== 'success' || !Array.isArray(response.captures)) return;
+            captureMismatchRetries = 0;
+            loaded = true;
+            if (Object.prototype.hasOwnProperty.call(response, 'capture_owner')) captureDisplayedOwner = response.capture_owner;
+            const result = response.captures;
+            const captures = paged ? (Array.isArray(result[0]) ? result[0] : []) : result;
+            canLoadMore = paged && captures.length === 50;
             captures.slice().reverse().forEach(function(capture) {
+                if (captureCardExists(capture[0])) return;
                 let result = '', resultClass = '';
                 if (capture[2] == 1) { result = appT('victory', 'Victoire'); resultClass = 'victory_text'; }
                 if (capture[3] == 1) { result = appT('defeat', 'Défaite'); resultClass = 'defeat_text'; }
@@ -2423,12 +2930,36 @@ function reloadFilteredCaptures() {
             if (generation !== captureFilterGeneration) return;
             $('.capture-scroll .next_captures_loader').remove();
             if (!$('.capture-scroll .no_capture').length) $('.capture-scroll').append($('<div>').addClass('no_capture').text(interface_active[63] || 'Aucune capture disponible'));
-            $('.capture-scroll .no_capture').toggle($('.capture-scroll .para_capture').length === 0);
-            // /allCaptures already returned every matching mode; do not append paged duplicates.
-            scroll_request = null;
+            $('.capture-scroll .no_capture').toggle(loaded && $('.capture-scroll .para_capture').length === 0);
+            if (!loaded) $('.capture-scroll').append($('<p>').addClass('capture-load-error').attr('role', 'status')
+                .text(appT('history_action_error', 'L’opération a échoué. Réessayez.')));
+            // Mode/result filters return their complete result; the all/all
+            // view continues to use independent, explicit page numbers.
+            scroll_request = canLoadMore ? false : null;
             captureFilterRequest = null;
         });
 }
+
+window.addEventListener('tracker-data-scope-change', function () {
+    captureMismatchRetries = 0;
+    closeCaptureViewer();
+    reloadFilteredCaptures();
+});
+let captureCharacterId;
+window.addEventListener('tracker-character-selection', function (event) {
+    const next = event.detail && typeof event.detail.id === 'string' ? event.detail.id : null;
+    if (captureCharacterId === next) return;
+    const initialized = captureCharacterId !== undefined;
+    captureCharacterId = next;
+    // Statistics always belong to the confirmed selection, including the
+    // first publication and deselection. Invalidate old in-flight responses.
+    invalidateDisplayedStats();
+    if (!$('#stats_panel').prop('hidden')) initializeLastPlayedStatsMode();
+    if (!initialized && (captureDisplayedOwner === undefined || captureDisplayedOwner === next || window.trackerDataScope.get() === 'unassigned')) return;
+    captureMismatchRetries = 0;
+    closeCaptureViewer();
+    reloadFilteredCaptures();
+});
 
 $('#capture_result').on('change', reloadFilteredCaptures);
 $('#capture_mode').on('change', function() {
@@ -2490,33 +3021,6 @@ $(".carde_info").click(function(){
     }
 
 });  
-$(document).on("click",".chartResize",function() {
-  
-    if($(this).hasClass("activax")){
-        $(".modal_chart").addClass("hide");
-        mode_window = 1
-        launchChart(mode_chart, mode_window);
-       
-        $(".chart-container").show();
-    } else {
-        if($("#menu_button_captures").hasClass("active")){
-            $("#menu_button_captures").click();
-        }
-        if($("#menu_button_settings").hasClass("active")){
-            $("#menu_button_settings").click();
-        }
-        if($("#menu_button_multi").hasClass("active")){
-            $("#menu_button_multi").click();
-        }
-        $(".modal_chart").removeClass("hide");
-        mode_window = 2
-        launchChart(mode_chart, mode_window);
-     
-        $(".chart-container").hide();
-    }
-
-
-});
 if($("#menu_button_multi").hasClass("active")){
     $("#menu_button_multi").click();
 }
@@ -2525,22 +3029,17 @@ if($("#menu_button_settings").hasClass("active")){
 }
 
 
-mode_chart = "7j";
+mode_chart = "30j";
+// Synchronize older cached templates with the default used by the chart.
+$(".btn-chart button[mode]").removeClass("active");
+$(".btn-chart button[mode='30j']").addClass("active");
 mode_window = 1
 $(document).on("click",".btn-chart button[mode]",function() {
-    
-    if(!$(this).hasClass("chartResize")){
-        $(".btn-chart button").removeClass("active");
-        let mode = $(this).attr("mode"); 
-        $(".btn-chart button[mode="+mode+"]").addClass("active");
-        
-        mode_chart = mode;
-        if(mode == 1){
-            $(".chart-container").show();
-        }
-        launchChart(mode, mode_window);
-    }
-
+    $(".btn-chart button").removeClass("active");
+    let mode = $(this).attr("mode");
+    $(".btn-chart button[mode="+mode+"]").addClass("active");
+    mode_chart = mode;
+    launchChart(mode, 1);
 });
 
 
@@ -2550,23 +3049,42 @@ $(document).on("click",".btn-chart button[mode]",function() {
 var chart_loaded = false;
 var myChart = 0;
 var chart_request_version = 0;
+// The initial template contains placeholders, not verified character totals.
+invalidateDisplayedStats();
 function launchChart(period, windowSize) {
-    mode_window = windowSize;
+    windowSize = mode_window = 1;
     const chartMode = selected_stats_mode;
     const version = ++chart_request_version;
-    const container = windowSize === 2 ? $('.modal_chart') : $('.chart-container');
+    const container = $('.chart-container');
     const status = container.find('.chart-status');
     const loader = container.find('.chart-loader');
-    $('.btn-chart button[mode]').not('.chartResize').each(function() {
+    const expected = selectedStatsCharacterId();
+    if (myChart && typeof myChart.destroy === 'function') myChart.destroy();
+    myChart = 0;
+    $('.chart-canvas-container canvas').remove();
+    $('.btn-chart button[mode]').each(function() {
         $(this).attr('aria-pressed', String($(this).attr('mode') === period));
     });
     appStatus(status[0], '');
     status.prop('hidden', true);
-    loader.show().html("<div class='next_captures_loader'><span></span><span></span><span></span></div>");
-    $.get('/allCapturesChart', {mode: chartMode}).done(function(response) {
-        if (version !== chart_request_version || chartMode !== selected_stats_mode || windowSize !== mode_window) return;
+    if (window.statsModePending || window.statsModeUnavailable) { loader.hide().empty(); return; }
+    if (!expected) {
         loader.hide().empty();
-        if (response.request !== 'success' || !Array.isArray(response.captures)) {
+        appStatus(status[0], 'stats_unavailable', 'Statistiques indisponibles.');
+        status.prop('hidden', false);
+        return;
+    }
+    loader.show().html("<div class='next_captures_loader'><span></span><span></span><span></span></div>");
+    $.get('/allCapturesChart', {mode: chartMode, character_required: '1'}).done(function(response) {
+        if (version !== chart_request_version || chartMode !== selected_stats_mode || windowSize !== mode_window || selectedStatsCharacterId() !== expected) return;
+        loader.hide().empty();
+        if (!response || response.request !== 'success' || !Array.isArray(response.captures) || !matchesStatsOwner(response, 'capture_owner')) {
+            invalidateDisplayedStats();
+            window.dispatchEvent(new CustomEvent('tracker-stats-identity-invalid'));
+            window.trackerDataScope.refresh();
+            if (myChart && typeof myChart.destroy === 'function') myChart.destroy();
+            myChart = 0;
+            $('.chart-canvas-container canvas').remove();
             appStatus(status[0], 'stats_chart_error', 'Impossible de charger le graphique.');
             status.prop('hidden', false);
             return;
@@ -2606,6 +3124,8 @@ function launchChart(period, windowSize) {
     }).fail(function() {
         if (version !== chart_request_version) return;
         loader.hide().empty();
+        invalidateDisplayedStats();
+        window.dispatchEvent(new CustomEvent('tracker-stats-identity-invalid'));
         appStatus(status[0], 'stats_chart_error', 'Impossible de charger le graphique.');
         status.prop('hidden', false);
     });
@@ -2655,6 +3175,40 @@ function openShortcutSection() {
 }
 $(window).on('load hashchange', openShortcutSection);
 
+// A Store update notice is offered only when a newer version is running.
+// Add it here so already cached HTML templates also display it.
+$(window).on('load', function() {
+    fetch('/store-update-confirmation', {credentials:'same-origin', cache:'no-store'})
+        .then(function(response) {
+            if (!response.ok) throw new Error('Update notice unavailable');
+            return response.json();
+        }).then(function(data) {
+            const version = data && data.notice && data.notice.version;
+            if (typeof version !== 'string' || !/^\d{1,5}(?:\.\d{1,5}){3}$/.test(version)) return;
+            const panel = document.createElement('div');
+            panel.className = 'initialization-notice';
+            panel.setAttribute('role', 'status');
+            const message = document.createElement('p');
+            const close = document.createElement('button');
+            close.type = 'button';
+            close.addEventListener('click', function() {
+                document.removeEventListener('ui-language-change', translate);
+                panel.remove();
+            });
+            panel.append(message, close);
+            function translate() {
+                message.textContent = appT('store_update_installed_notice', 'Mise à jour installée. Version {version}.').replace('{version}', version);
+                close.textContent = appT('initialization_close', 'Fermer');
+            }
+            document.addEventListener('ui-language-change', translate);
+            translate();
+            document.body.appendChild(panel);
+            // A failed request leaves the marker available on the next visit.
+            fetch('/store-update-confirmation', {method:'POST', credentials:'same-origin',
+                headers:{'Content-Type':'application/json'}, body:JSON.stringify({version:version})}).catch(function() {});
+        }).catch(function() {});
+});
+
 // The server offers this notice only for a newly initialized data directory.
 $(window).on('load', function() {
     fetch('/initialization-notice', {method:'POST', credentials:'same-origin'}).then(function(response) {
@@ -2690,7 +3244,7 @@ $(window).on('load', function() {
         }
         panel.appendChild(close);
         function translate() {
-            message.textContent = appT('initialization_failed', 'L’initialisation des données a échoué. Consulte le journal d’erreurs s’il est disponible.');
+            message.textContent = appT('initialization_failed', 'L’initialisation des données a échoué. Consultez le journal d’erreurs s’il est disponible.');
             if (logButton) logButton.textContent = appT('initialization_open_log', 'Ouvrir le journal d’erreurs');
             close.textContent = appT('initialization_close', 'Fermer');
         }
@@ -2802,9 +3356,9 @@ $(window).on('load', function() {
     dialog.innerHTML = '<div class="onboarding-dialog-inner"><header><p class="onboarding-progress" aria-live="polite"></p><button type="button" class="onboarding-close" aria-label="Fermer">×</button></header><div class="onboarding-body"><h3 id="onboarding-dialog-title"></h3><p class="onboarding-description"></p><div class="onboarding-visual" aria-hidden="true"></div></div><nav><button type="button" class="onboarding-previous"></button><button type="button" class="onboarding-next"></button></nav></div>';
     document.body.appendChild(dialog);
     const descriptions = [
-        ['onboarding_profile', 'Choisis la langue du jeu, démarre le suivi et charge ta partie. Dans Configuration → Profil, lance la récupération, puis ouvre dans le jeu l’onglet « Quitter la partie » sans quitter. Vérifie et enregistre ton pseudo, ton niveau et ton image.'],
-        ['onboarding_steam', 'Pour participer au classement en ligne, active la participation, accepte les conditions et connecte Steam. La confirmation peut être automatique ; saisis le code si nécessaire. La participation est facultative.'],
-        ['onboarding_duel', 'Avec le suivi activé et le jeu au premier plan, commence par un duel d’arène 1 contre 1 pour aider le tracker à repérer les notifications. Le rappel disparaîtra après ta première victoire ou défaite enregistrée en arène, invasion ou défense.']
+        ['onboarding_profile', 'Choisissez la langue du jeu et votre personnage à partir d’une copie de la sauvegarde. Démarrez le suivi et chargez votre partie. Dans Configuration → Profil, lancez la récupération de l’avatar, puis ouvrez dans le jeu l’onglet « Quitter la partie » sans quitter. Vérifiez le pseudo, le niveau et l’image, puis enregistrez.'],
+        ['onboarding_steam', 'Pour participer au classement en ligne, activez la participation, acceptez les conditions et connectez Steam. La confirmation peut être automatique ; saisissez le code si nécessaire. La participation est facultative.'],
+        ['onboarding_duel', 'Avec le suivi activé et le jeu au premier plan, commencez par un duel d’arène 1 contre 1 pour aider le tracker à repérer les notifications. Le rappel disparaîtra après votre premier combat enregistré pour le personnage sélectionné en arène, invasion ou défense.']
     ];
     const headings = [['profile_capture_title','Profil du personnage'], ['online_title','Classement en ligne'],
         ['arena','Arène 1v1']];
@@ -2831,7 +3385,7 @@ $(window).on('load', function() {
         const language = window.uiCurrentLanguage ? window.uiCurrentLanguage() : 'fra';
         card.dir = dialog.dir = language === 'ara' ? 'rtl' : 'ltr';
         card.querySelector('strong').textContent = t('onboarding_title', 'Bien démarrer');
-        card.querySelector('span').textContent = t('onboarding_hint', 'Découvre comment préparer ta première capture.');
+        card.querySelector('span').textContent = t('onboarding_hint', 'Découvrez comment préparer votre première capture.');
         dialog.querySelector('h3').textContent = t(headings[step][0], headings[step][1]);
         dialog.querySelector('.onboarding-description').textContent = t(descriptions[step][0], descriptions[step][1]);
         const progress = dialog.querySelector('.onboarding-progress');
@@ -2858,9 +3412,10 @@ $(window).on('load', function() {
     // Other sections translate their controls during this event as well.
     document.addEventListener('ui-language-change', function() { setTimeout(render, 0); });
     render();
-    let timer;
     let legacy = false;
     let lastLegacyPoll = 0;
+    let requestSerial = 0;
+    let selectedCharacter;
     function hasResult(captures) {
         const truthy = value => ['1', 'true'].includes(String(value).trim().toLowerCase());
         return Array.isArray(captures) && captures.some(function(row) {
@@ -2869,6 +3424,7 @@ $(window).on('load', function() {
     }
     function refresh() {
         if (legacy && Date.now() - lastLegacyPoll < 15000) return;
+        const serial = ++requestSerial;
         fetch('/onboarding-status', {credentials:'same-origin'}).then(function(response) {
             if (response.status === 404) {
                 legacy = true;
@@ -2898,12 +3454,59 @@ $(window).on('load', function() {
             legacy = false;
             return response.json();
         }).then(function(state) {
-            if (typeof state.first_capture !== 'boolean') return;
-            card.hidden = state.first_capture;
+            if (serial !== requestSerial) return;
             if (typeof state.first_event === 'boolean') sidebarDetails.forEach(function(node) { node.hidden = !state.first_event; });
-            if (state.first_capture) clearInterval(timer);
+            if (typeof state.first_capture !== 'boolean') {
+                // Unknown or inconsistent character data is not a zero count.
+                card.hidden = true;
+                return;
+            }
+            card.hidden = state.first_capture;
         }).catch(function() {});
     }
-    timer = setInterval(refresh, 5000);
+    window.addEventListener('tracker-character-selection', function(event) {
+        const selection = event.detail;
+        const next = selection && typeof selection.id === 'string' ? selection.id : null;
+        if (next === selectedCharacter) return;
+        selectedCharacter = next;
+        // A previous request may still belong to a different character.
+        requestSerial++;
+        card.hidden = true;
+        legacy = false;
+        lastLegacyPoll = 0;
+        refresh();
+    });
+    setInterval(refresh, 5000);
     refresh();
+})();
+
+// Upgrade the sidebar even when a running server retains an older HTML template.
+(function () {
+    if (document.querySelector('script[data-sidebar-minimal-grace]')) return;
+    const script = document.createElement('script');
+    script.src = '/static/sidebar-minimal-grace.js';
+    script.dataset.sidebarMinimalGrace = 'true';
+    document.body.appendChild(script);
+})();
+
+// Older cached templates still receive the character picker after refresh.
+(function () {
+    if (!document.querySelector('link[data-character-selection]')) {
+        const style = document.createElement('link');
+        style.rel = 'stylesheet'; style.href = '/static/character-selection.css';
+        style.dataset.characterSelection = 'true'; document.head.appendChild(style);
+    }
+    if (document.querySelector('script[data-character-selection]')) return;
+    const script = document.createElement('script');
+    script.src = '/static/character-selection.js';
+    script.dataset.characterSelection = 'true'; document.body.appendChild(script);
+})();
+
+// Load dashboard enhancements separately; cached older templates safely skip them.
+(function () {
+    if (document.querySelector('script[data-stats-dashboard]')) return;
+    const script = document.createElement('script');
+    script.src = '/static/stats-dashboard.js';
+    script.dataset.statsDashboard = 'true';
+    document.body.appendChild(script);
 })();

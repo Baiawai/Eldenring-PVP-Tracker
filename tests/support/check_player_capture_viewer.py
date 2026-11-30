@@ -12,6 +12,7 @@ captions = source[source.index('function captureResultKey('):source.index('funct
 viewer = source[source.index('let captureViewerIndex = -1;'):source.index('var up_capture = false;')]
 image = (ROOT / 'static/icon-edit-profile-bronze.png').read_bytes()
 requests = []
+requested_urls = []
 
 def ref(ident, name):
     return {'id':ident, 'date':f'2026-01-01 12:00:0{ident}', 'mode':'Arena',
@@ -43,7 +44,7 @@ with sync_playwright() as p:
         if path == '/static/icon-camera-bronze.png':
             route.fulfill(content_type='image/png', body=(ROOT/'static/icon-camera-bronze.png').read_bytes()); return
         if path.startswith('/players/capture/'):
-            ident = int(path.rsplit('/',1)[-1]); requests.append(ident)
+            ident = int(path.rsplit('/',1)[-1]); requests.append(ident); requested_urls.append(route.request.url)
             if ident == 4: route.fulfill(status=404, body=''); return
             route.fulfill(content_type='image/png', body=image); return
         route.abort()
@@ -54,8 +55,9 @@ with sync_playwright() as p:
     for name in ('style.css','selects.css','players.css','history.css','stats-page.css','app-typography.css'):
         page.add_style_tag(path=str(ROOT/'static'/name))
     page.add_script_tag(path=str(ROOT/'static/jquery.js'))
-    page.evaluate("window.uiSetStatus = () => {}; window.appendIpCountry = () => {}")
+    page.evaluate("window.uiSetStatus = () => {}; window.appendIpCountry = () => {}; window.trackerDataScope = {get:() => 'current'}")
     page.add_script_tag(content='function appT(key, fallback) { return fallback; }\n' + captions + '\n' + viewer)
+    page.add_script_tag(path=str(ROOT / 'static/country.js'))
     page.add_script_tag(path=str(ROOT/'static/players.js'))
     page.locator('#menu_button_players').evaluate('(node) => node.click()')
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length === 2")
@@ -88,6 +90,26 @@ with sync_playwright() as p:
     assert requests[-1] == 4
     page.locator('.capture-viewer-close').click()
     assert not page.locator('#capture_viewer_overlay').is_visible()
+    # Statistics pins the active character without changing the other pages'
+    # explicit unattributed-data filter; navigation keeps that same owner.
+    page.evaluate('''() => {
+        window.trackerDataScope = {get:() => 'unassigned'};
+        window.trackerSelectedCharacter = {id:'first'};
+        window.selectedStatsCharacterId = () => window.trackerSelectedCharacter?.id || null;
+    }''')
+    assert page.evaluate('''() => window.openPlayerCapture(
+        [{id:3,mode:'Arena',duration:12,outcome:'victory'}, {id:2,mode:'Arena',duration:12,outcome:'defeat'}],
+        3, {scope:'current',characterId:'first'})''')
+    page.wait_for_function("document.querySelector('.capture-viewer-card img')?.naturalWidth > 0")
+    assert 'scope=current' in requested_urls[-1] and 'character_id=first' in requested_urls[-1]
+    assert page.evaluate('window.trackerDataScope.get()') == 'unassigned'
+    page.keyboard.press('ArrowRight')
+    page.wait_for_function("document.querySelector('.capture-viewer-card .posted')?.textContent === '2'")
+    page.wait_for_function("document.querySelector('.capture-viewer-card img')?.naturalWidth > 0")
+    assert 'scope=current' in requested_urls[-1] and 'character_id=first' in requested_urls[-1]
+    page.evaluate("window.trackerSelectedCharacter = {id:'second'}; window.dispatchEvent(new CustomEvent('tracker-character-selection', {detail:window.trackerSelectedCharacter}))")
+    assert not page.locator('#capture_viewer_overlay').is_visible()
+    assert not page.evaluate("window.openPlayerCapture([{id:2}], 2, {scope:'current',characterId:'first'})")
     # Switching back to the original capture page restores its own source.
     page.evaluate('''() => {
         const panel = document.createElement('div'); panel.className='captures-panel';

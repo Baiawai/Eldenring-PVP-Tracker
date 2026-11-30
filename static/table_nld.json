@@ -17,9 +17,9 @@
         "sortDescending": ": activeer om kolom aflopend te sorteren"
     },
     "autoFill": {
-        "fill": "Vul alle cellen met <i>%d<\/i>",
-        "fillHorizontal": "Vul cellen horizontaal",
-        "fillVertical": "Vul cellen verticaal",
+        "fill": "Alle cellen vullen met <i>%d<\/i>",
+        "fillHorizontal": "Cellen horizontaal vullen",
+        "fillVertical": "Cellen verticaal vullen",
         "cancel": "Annuleren",
         "info": "Voorbeeld automatisch aanvullen info"
     },
@@ -41,7 +41,7 @@
         },
         "pdf": "PDF",
         "print": "Print",
-        "copyKeys": "Klik ctrl of u2318 + C om de tabeldata to kopiëren naar je klembord. Om te annuleren klik hier of klik op escape.",
+        "copyKeys": "Druk op Ctrl of u2318 + C om de tabelgegevens naar het klembord te kopiëren. Klik op dit bericht of druk op Escape om te annuleren.",
         "collection": "Verzameling",
         "createState": "Maak staat",
         "removeAllStates": "Verwijder alle",
@@ -209,7 +209,7 @@
         },
         "multi": {
             "title": "Meerdere waarden",
-            "info": "De geselecteerde items bevatten verschillende waarden voor deze invoer. Om alle items voor deze invoer op dezelfde waarde te zetten, klik of tik hier, zoniet zullen de individuele waarden behouden blijven.",
+            "info": "De geselecteerde items bevatten verschillende waarden voor deze invoer. Om alle items voor deze invoer op dezelfde waarde te zetten, klik of tik hier; anders zullen de individuele waarden behouden blijven.",
             "restore": "Wijzigingen ongedaan maken",
             "noMulti": "Deze invoer kan individueel gewijzigd worden, maar niet als deel van een groep."
         }

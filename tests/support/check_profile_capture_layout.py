@@ -54,8 +54,9 @@ with tempfile.TemporaryDirectory(prefix='tracker-profile-layout-', ignore_cleanu
                             payload['user'][1] = saved_profile['name']
                             payload['user'][6] = saved_profile['avatar']
                             payload['user'][19] = saved_profile['level']
+                            payload['character_id'] = '5a2f5355-3ff2-4b20-85a6-3f12742384c1'
                             route.fulfill(response=response, json=payload)
-                        page.route('**/init', initial_profile)
+                        page.route('**/init?**', initial_profile)
                         page.reload(wait_until='load')
                         page.wait_for_selector('.sprit', state='detached', timeout=30000)
                         ready = [False]
@@ -88,6 +89,8 @@ with tempfile.TemporaryDirectory(prefix='tracker-profile-layout-', ignore_cleanu
                         assert page.locator('#profile_capture_save').is_hidden()
                         guide = page.locator('#profile_capture_instructions.profile-capture-guide')
                         assert guide.is_visible()
+                        introduction = guide.locator('p[data-i18n="profile_step_menu"]')
+                        assert introduction.is_visible()
                         steps = guide.locator('ol.profile-guide-steps > li')
                         assert steps.count() == 5
                         figures = guide.locator('figure.profile-guide-visual')
@@ -100,6 +103,10 @@ with tempfile.TemporaryDirectory(prefix='tracker-profile-layout-', ignore_cleanu
                         keys = ['profile_guide_step_' + str(number) for number in range(1, 6)] + ['profile_guide_menu_visual_label', 'profile_guide_profile_visual_label']
                         for language in languages:
                             page.evaluate('(code) => uiApplyLanguage(code)', language)
+                            expected_intro = page.evaluate('''code => code === 'fra'
+                                ? document.querySelector('#profile_capture_instructions p[data-i18n="profile_step_menu"]').dataset.i18nFr
+                                : window.ELDEN_UI_PACKS[code].modern.profile_step_menu''', language)
+                            assert introduction.inner_text() == expected_intro, (width, language)
                             expected = page.evaluate('''([code, keys]) => keys.map(key => code === 'fra'
                                 ? document.querySelector('#profile_capture_instructions [data-i18n="' + key + '"]').dataset.i18nFr
                                 : window.ELDEN_UI_PACKS[code].modern[key])''', [language, keys])
@@ -117,7 +124,9 @@ with tempfile.TemporaryDirectory(prefix='tracker-profile-layout-', ignore_cleanu
                             caption.scroll_into_view_if_needed()
                             assert caption.evaluate('''node => {
                                 const rect = node.getBoundingClientRect();
-                                if (rect.top < 0 || rect.bottom > innerHeight) return false;
+                                // Fractional layout coordinates may round a
+                                // visible edge just beyond the viewport.
+                                if (rect.top < -1 || rect.bottom > innerHeight + 1) return false;
                                 for (let parent = node.parentElement; parent; parent = parent.parentElement) {
                                     if (/(auto|scroll|hidden|clip)/.test(getComputedStyle(parent).overflowY)) {
                                         const bounds = parent.getBoundingClientRect();

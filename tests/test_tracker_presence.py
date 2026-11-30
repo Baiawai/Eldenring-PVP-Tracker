@@ -1,3 +1,4 @@
+from tests.support.service_contract_fixture import contract_patch
 import json
 import sys
 import tempfile
@@ -11,6 +12,16 @@ from application import tracker_presence
 
 
 class TrackerPresenceTest(unittest.TestCase):
+    def setUp(self):
+        contract = contract_patch()
+        contract.start()
+        self.addCleanup(contract.stop)
+        # These transport tests provide fake network/database dependencies and
+        # must not depend on the developer's optional local configuration.
+        guard = patch.object(tracker_presence.local_test, 'public_transport_blocked', return_value=False)
+        guard.start()
+        self.addCleanup(guard.stop)
+
     def test_identity_is_stable_and_distinct_for_separate_data_directories(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)
@@ -97,7 +108,7 @@ class TrackerPresenceTest(unittest.TestCase):
             with patch.object(tracker_presence, 'build_opener', return_value=opener):
                 self.assertTrue(tracker_presence.send_heartbeat())
             request = opener.open.call_args.args[0]
-            self.assertEqual(request.full_url, 'https://eldenringpvp.com/api/v1/tracker-presence')
+            self.assertEqual(request.full_url, 'https://eldenringpvp.com/fixture/presence')
             self.assertEqual(request.method, 'POST')
             self.assertEqual(json.loads(request.data), {'installation_id': tracker_presence.installation_id(), 'active': False})
             self.assertEqual(opener.open.call_args.kwargs['timeout'], 5)

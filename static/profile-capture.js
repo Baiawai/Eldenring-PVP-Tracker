@@ -21,15 +21,18 @@
     instructions.removeAttribute('data-i18n');
     instructions.removeAttribute('data-i18n-fr');
     const guideCopy = [
-        ['profile_guide_step_1', 'Lance Elden Ring et charge ton personnage dans le monde.'],
-        ['profile_guide_step_2', 'Retourne dans le jeu, ouvre son menu, puis les paramètres du jeu.'],
-        ['profile_guide_step_3', 'Va dans le dernier onglet à droite, celui qui permet de quitter. Cet écran affiche notamment le niveau et le temps de jeu de ton personnage. Ne confirme pas la sortie.'],
-        ['profile_guide_step_4', 'Laisse cet écran au premier plan quelques secondes ; si la récupération n’est pas terminée, reviens sur le même écran du jeu. Les libellés dépendent de la langue du jeu.'],
-        ['profile_guide_step_5', 'Reviens au tracker, vérifie le pseudo, le niveau et l’image, puis enregistre ou annule.']
+        ['profile_guide_step_1', 'Lancez Elden Ring et chargez votre personnage dans le monde.'],
+        ['profile_guide_step_2', 'Retournez dans le jeu, ouvrez son menu, puis les paramètres du jeu.'],
+        ['profile_guide_step_3', 'Allez dans le dernier onglet à droite, celui qui permet de quitter. Cet écran affiche notamment le niveau et le temps de jeu de votre personnage. Ne confirmez pas la sortie.'],
+        ['profile_guide_step_4', 'Laissez cet écran au premier plan quelques secondes ; si la récupération n’est pas terminée, revenez sur le même écran du jeu. Les libellés dépendent de la langue du jeu.'],
+        ['profile_guide_step_5', 'Revenez au tracker, vérifiez le pseudo, le niveau et l’image, puis enregistrez ou annulez.']
     ];
     const guideTitle = document.createElement('h3');
     guideTitle.dataset.i18n = 'profile_guide_title';
-    guideTitle.dataset.i18nFr = 'Récupérer son profil';
+    guideTitle.dataset.i18nFr = 'Récupérer mon avatar';
+    const guideIntro = document.createElement('p');
+    guideIntro.dataset.i18n = 'profile_step_menu';
+    guideIntro.dataset.i18nFr = 'Après sélection du personnage, son pseudo et son niveau viennent d’une copie de la sauvegarde du jeu. Ouvrez « Quitter la partie » dans le jeu sans quitter pour récupérer son avatar, puis vérifiez l’aperçu avant d’enregistrer.';
     const steps = document.createElement('ol');
     steps.className = 'profile-guide-steps';
     guideCopy.forEach(function ([key, fallback]) {
@@ -43,7 +46,7 @@
     const guideVisuals = [
         {
             key: 'profile_guide_menu_visual_label',
-            fallback: '1. Dans le menu du jeu, sélectionne Configuration',
+            fallback: '1. Dans le menu du jeu, sélectionnez Configuration',
             className: 'profile-guide-menu-visual',
             svg: `<svg viewBox="0 0 320 434" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
                 <defs>
@@ -79,7 +82,7 @@
         },
         {
             key: 'profile_guide_profile_visual_label',
-            fallback: '2. Ouvre le dernier onglet et reste sur cet écran',
+            fallback: '2. Ouvrez le dernier onglet et restez sur cet écran',
             className: 'profile-guide-profile-visual',
             svg: `<svg viewBox="0 0 480 270" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
   <defs>
@@ -118,7 +121,7 @@
         figure.appendChild(caption);
         return figure;
     });
-    instructions.replaceChildren(guideTitle, steps, ...illustrations);
+    instructions.replaceChildren(guideTitle, guideIntro, steps, ...illustrations);
     function translateGuide() {
         instructions.querySelectorAll('[data-i18n]').forEach(function (node) {
             node.textContent = window.uiT ? window.uiT(node.dataset.i18n, node.dataset.i18nFr) : node.dataset.i18nFr;
@@ -188,8 +191,9 @@
     const setStatus = (key, fallback) => window.uiSetStatus(status, key, fallback);
     async function request(action, value) {
         const response = await fetch('/profile-capture', {method:'POST', body:new URLSearchParams({action, token:value || ''})});
-        if (!response.ok) throw new Error('profile');
-        return response.json();
+        const data = await response.json();
+        if (!response.ok) throw new Error(data && typeof data.reason === 'string' ? data.reason : 'profile');
+        return data;
     }
     async function poll(current) {
         if (current !== generation) return;
@@ -204,7 +208,7 @@
                 setStatus(); instructions.hidden = true; success.hidden = false; preview.hidden = false; save.hidden = false; save.disabled = false;
                 return;
             }
-        } catch (_) { setStatus('profile_capture_error', 'Lecture impossible. Réessaie.'); return; }
+        } catch (_) { setStatus('profile_capture_error', 'Lecture impossible. Réessayez.'); return; }
         timer = setTimeout(() => poll(current), 2000);
     }
     start.addEventListener('click', function () {
@@ -232,6 +236,17 @@
             document.querySelectorAll('.img_user .fakeImageuser').forEach(e => { e.style.display = 'none'; });
             document.querySelectorAll('.carde_info[info="profile"], .carde_info[info="pseudo"], .carde_info[info="avatar"], .carde_info[info="niveau"]').forEach(e => e.remove());
             preview.hidden = true; panel.hidden = true; token = '';
-        } catch (_) { setStatus('profile_capture_error', 'Lecture impossible. Réessaie.'); save.disabled = false; }
+        } catch (error) {
+            if (error.message === 'captured_character_mismatch') {
+                setStatus('character_capture_mismatch', 'Le nom ou le niveau lu ne correspond pas au personnage sélectionné. Vérifiez le personnage dans le jeu, puis recommencez la capture.');
+                token = ''; save.hidden = true;
+            } else if (error.message === 'character_selection_changed') {
+                setStatus('character_selection_changed', 'Le personnage sélectionné a changé. Recommencez la capture.');
+                token = ''; save.hidden = true;
+            } else {
+                setStatus('profile_capture_error', 'Lecture impossible. Réessayez.');
+                save.disabled = false;
+            }
+        }
     });
 })();

@@ -28,7 +28,7 @@
         "colvis": "Widoczność kolumny",
         "colvisRestore": "Przywróć widoczność",
         "copy": "Kopiuj",
-        "copyKeys": "Naciśnij Ctrl lub u2318 + C, aby skopiować dane tabeli do schowka systemowego. <br \/> <br \/> Aby anulować, kliknij tę wiadomość lub naciśnij Esc.",
+        "copyKeys": "Należy nacisnąć Ctrl lub u2318 + C, aby skopiować dane tabeli do schowka systemowego. <br \/> <br \/> Aby anulować, należy kliknąć ten komunikat lub nacisnąć Esc.",
         "copySuccess": {
             "1": "Skopiowano 1 wiersz do schowka",
             "_": "Skopiowano %d wierszy do schowka"
@@ -166,7 +166,7 @@
             "system": "Nastąpił błąd systemu (<a target=\"\\\" rel=\"\\ nofollow\" href=\"\\\">Więcej informacji&lt;\\\/a&gt;).<\/a>"
         },
         "multi": {
-            "info": "Wybrane pole zawiera wiele elementów z różnymi wartościami. Aby zmienić ich wartość kliknij w nie, inaczej zachowane zostaną ich wartości domyślne.",
+            "info": "Wybrane pole zawiera wiele elementów z różnymi wartościami. Aby zmienić ich wartość należy je kliknąć, inaczej zachowane zostaną ich wartości domyślne.",
             "noMulti": "Ta wartość może być edytowana oddzielnie - niezależnie od grupy.",
             "restore": "Cofnij zmiany",
             "title": "Pole z wieloma wartościami"
@@ -174,8 +174,8 @@
         "remove": {
             "button": "Usuń",
             "confirm": {
-                "_": "Czy na pewno chcesz usunąć %d rzędów?",
-                "1": "Czy na pewno chcesz usunąć 1 rząd?"
+                "_": "Czy na pewno usunąć %d wierszy?",
+                "1": "Czy na pewno usunąć 1 wiersz?"
             },
             "submit": "Usuń",
             "title": "Usuwanie"
@@ -225,7 +225,7 @@
         "duplicateError": "Stan o tej nazwie już istnieje.",
         "emptyError": "Nazwa nie może być pusta.",
         "emptyStates": "Brak zapisanych stanów",
-        "removeConfirm": "Czy na pewno chcesz usunąć %s?",
+        "removeConfirm": "Czy na pewno usunąć %s?",
         "removeError": "Nie udało się usunąć stanu.",
         "removeJoiner": "oraz",
         "removeSubmit": "Usuń",

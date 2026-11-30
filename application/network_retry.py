@@ -45,7 +45,7 @@ def retry_after(error):
 
 def replay_safe(method, path):
     route = path.split('?', 1)[0]
-    return method.upper() == 'GET' or (method.upper() == 'POST' and route in ('/api/v1/events', '/api/v1/baselines'))
+    return method.upper() == 'GET' or (method.upper() == 'POST' and route in ('remote:legacy_events', 'remote:legacy_baseline'))
 
 
 def execute(action, *, safe, attempts=3):

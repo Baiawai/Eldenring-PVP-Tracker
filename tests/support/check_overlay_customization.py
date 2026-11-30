@@ -10,6 +10,7 @@ import urllib.request
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
+from selected_character_fixture import selected_character
 
 ROOT = Path(__file__).resolve().parents[2]
 CHROME = Path(os.environ.get('ProgramFiles', r'C:\Program Files')) / 'Google/Chrome/Application/chrome.exe'
@@ -72,6 +73,7 @@ with tempfile.TemporaryDirectory(prefix='overlay-custom-ui-', ignore_cleanup_err
             for width, height in ((1440, 900), (390, 844)):
                 context = browser.new_context(viewport={'width':width, 'height':height})
                 context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(BASE_URL + '/') else route.abort())
+                selected_character(context)
                 page = context.new_page()
                 errors = []
                 page.on('pageerror', lambda error: errors.append(str(error)))
@@ -83,7 +85,7 @@ with tempfile.TemporaryDirectory(prefix='overlay-custom-ui-', ignore_cleanup_err
                 # Every visible overlay setting shares the same information
                 # control, including the master switch and the grouped rows.
                 rows = panel.locator('.overlay-custom-row')
-                assert rows.count() == 36
+                assert rows.count() == 37
                 master_row = page.locator('#game_overlay_enabled').locator('xpath=ancestor::div[contains(@class,"form_single")]')
                 assert master_row.locator(':scope > .settings-info .settings-info-trigger').count() == 1
                 for row in rows.all():
@@ -137,7 +139,7 @@ with tempfile.TemporaryDirectory(prefix='overlay-custom-ui-', ignore_cleanup_err
                     }''')
                     assert not issues, issues
                     assert page.locator('#overlay_custom_show_jitter_label').inner_text() == 'Variation du ping'
-                    assert page.locator('#overlay_custom_visibility_mode').input_value() == 'game_visible'
+                    assert page.locator('#overlay_custom_visibility_mode').input_value() == 'capture'
                     assert page.locator('#overlay_custom_width_percent').input_value() == '80'
                     # The separate master switch is saved and restored too.
                     master = page.locator('#game_overlay_enabled')
@@ -163,12 +165,25 @@ with tempfile.TemporaryDirectory(prefix='overlay-custom-ui-', ignore_cleanup_err
                 initial_border = border.is_checked()
                 border_row.locator('.yes-no-control button').first.click()
                 wait_option(page, 'show_overlay_border', not initial_border)
-                for visibility in ('always', 'capture', 'game_visible'):
+                assert page.locator('#overlay_custom_visibility_mode option').evaluate_all(
+                    '(options) => options.map(option => option.value)'
+                ) == ['capture', 'capture_background', 'game_foreground', 'tracking', 'game_visible', 'always']
+                for visibility in ('always', 'capture', 'capture_background', 'game_foreground', 'tracking', 'game_visible'):
                     page.locator('#overlay_custom_visibility_mode').select_option(visibility)
                     wait_option(page, 'visibility_mode', visibility)
+                if width == 1440:
+                    page.locator('#overlay_custom_visibility_mode').select_option('capture_background')
+                    wait_option(page, 'visibility_mode', 'capture_background')
+                    page.reload(wait_until='load')
+                    open_settings(page)
+                    assert page.locator('#overlay_custom_visibility_mode').input_value() == 'capture_background'
+                # The style is persisted as a string, not coerced to a number.
+                for event_style in ('minimal', 'styled', 'minimal'):
+                    page.locator('#overlay_custom_event_style').select_option(event_style)
+                    wait_option(page, 'event_style', event_style)
                 for language in ('fra', 'eng'):
                     page.evaluate('(language) => launchLanguages(language)', language)
-                    for visibility in ('capture', 'game_visible', 'always'):
+                    for visibility in ('capture', 'capture_background', 'game_foreground', 'tracking', 'game_visible', 'always'):
                         select = page.locator('#overlay_custom_visibility_mode')
                         select.select_option(visibility)
                         fits = select.evaluate('''node => {
@@ -246,6 +261,7 @@ with tempfile.TemporaryDirectory(prefix='overlay-custom-ui-', ignore_cleanup_err
                 assert page.locator('#overlay_custom_show_overlay_border').is_checked() == saved['show_overlay_border']
                 assert page.locator('#overlay_custom_position').input_value() == 'bottom_right'
                 assert page.locator('#overlay_custom_visibility_mode').input_value() == 'game_visible'
+                assert page.locator('#overlay_custom_event_style').input_value() == 'minimal'
                 assert all(page.locator('#overlay_custom_' + name).is_checked() == saved[name]
                            for name in ('show_status', 'show_mode', 'show_peers', 'show_event', 'show_player_count',
                                         'show_avatars', 'show_player_name', 'show_role', 'show_tracker_user', 'show_steam_id',
@@ -280,6 +296,7 @@ with tempfile.TemporaryDirectory(prefix='overlay-custom-ui-', ignore_cleanup_err
             for old_row in (True, False):
                 context = browser.new_context(viewport={'width':1440, 'height':900})
                 context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(BASE_URL + '/') else route.abort())
+                selected_character(context)
                 page = context.new_page()
                 errors = []
                 page.on('pageerror', lambda error: errors.append(str(error)))

@@ -49,6 +49,14 @@ with closing(sqlite3.connect(init.database_capture)) as db, db:
     db.execute('DELETE FROM tracker_onboarding')
 init.create_tables()
 assert status() == {'first_capture': True, 'first_event': True}
+from unittest.mock import patch
+from application import onboarding_character
+with patch.object(onboarding_character, 'completed_combat', return_value=('selected-id', False)):
+    assert status() == {'first_capture': False, 'first_event': True}
+with patch.object(onboarding_character, 'completed_combat', return_value=('selected-id', True)):
+    assert status() == {'first_capture': True, 'first_event': True}
+with patch.object(onboarding_character, 'completed_combat', side_effect=ValueError('unreadable')):
+    assert status() == {'first_capture': None, 'first_event': True}
 '''
         with tempfile.TemporaryDirectory(prefix='tracker-onboarding-') as directory:
             env = os.environ.copy()

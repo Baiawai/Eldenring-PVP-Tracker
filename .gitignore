@@ -21,6 +21,12 @@ output/
 *.p12
 *.pfx
 leaderboard-config.json
+# Personal Elden Ring save snapshots must never enter the repository.
+game_save_snapshots/
+*.sl2
+*.sl2.bak
+*.co2
+*.co2.bak
 
 # Local-only optional metadata source for the official Store build.
 /application/_private_store_version.py
@@ -40,3 +46,6 @@ leaderboard-config.json
 /tracker-data-transfer.tmp/
 /tracker-transfer-script.tmp.ps1
 /tracker-transfer-status.tmp
+
+# Private server route contract supplied by the website repository.
+/application/_private_service_contract.py
