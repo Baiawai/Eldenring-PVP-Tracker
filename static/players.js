@@ -638,14 +638,17 @@
         return match[3] + '/' + match[2] + '/' + match[1] + (match[4] ? ' · ' + match[4] + ':' + match[5] : '');
     }
 
-    function modeLabel(mode) {
-        return ({Arena: tr('arena', 'Arène 1v1'), Invasion: tr('invasion', 'Invasions'), Defense: tr('defense', 'Monde envahi')})[mode] || tr('unknown_mode', 'Mode non déterminé');
+    function modeLabel(mode, personal) {
+        if (personal && mode === 'Defense') return tr('pvp_mode_defense', 'Défense de monde');
+        if (personal && mode === 'Invasion') return tr('pvp_mode_invasion', 'Invasion');
+        return ({Arena: tr('arena', 'Arène 1v1'), Invasion: tr('invasion', 'Invasions'), Defense: tr('defense', 'Monde envahi'),
+            Ally: tr('pvp_mode_ally', 'Allié de l’hôte'), Hunter: tr('pvp_mode_hunter', 'Chasseur')})[mode] || tr('unknown_mode', 'Mode non déterminé');
     }
 
     function outcomeLabel(outcome) {
         return ({victory: tr('victory', 'Victoire'), defeat: tr('defeat', 'Défaite'), draw: tr('draw', 'Égalité'),
             no_result: tr('no_result', 'Sans résultat'), opponent_left: tr('stats_opponent_left', 'Adversaires partis'),
-            abandon: tr('encounter_abandon', 'Abandon'), connection_error: tr('session_connection_error', 'Erreur de connexion'),
+            abandon: tr('encounter_abandon', 'Combat non classé'), connection_error: tr('session_connection_error', 'Erreur de connexion'),
             game_closed: tr('stats_game_closed', 'Jeu fermé en combat')})[outcome] || tr('encounter_result_unknown', 'Résultat non déterminé');
     }
     function sightingLabel(player) {
@@ -660,6 +663,34 @@
         if (player.roles.includes('cooperator')) return tr('enemy_cooperator', 'Allié adverse');
         if (player.roles.includes('ally')) return tr('summoned_ally', 'Allié invoqué');
         return tr('encounter_observed', 'Rencontre observée');
+    }
+
+    function participantEventDescription(match) {
+        const role = match.subject_role;
+        let label;
+        if (match.event_type === 'death') {
+            label = ({host: tr('pvp_host_defeated', 'L’hôte de la session a été vaincu'),
+                invader: tr('pvp_invader_death', 'Envahisseur mort'),
+                ally: tr('pvp_ally_death', 'Allié mort'), hunter: tr('pvp_hunter_death', 'Chasseur mort')})[role] ||
+                tr('pvp_subject_unknown', 'Joueur inconnu') + ' · ' + tr('defeat', 'Défaite');
+        } else if (match.event_type === 'return') {
+            label = tr('pvp_event_return', 'Retour dans votre monde · issue indéterminée');
+        } else if (match.event_type === 'session_end') {
+            label = tr('pvp_event_session_end', 'Fin de session');
+        } else {
+            label = tr('pvp_event_departure', 'A quitté la session');
+        }
+        const reason = ({dismissed: tr('pvp_event_dismissed', 'Joueur renvoyé'),
+            disconnected: tr('pvp_event_disconnected', 'Déconnexion Steam'),
+            connection_error: tr('pvp_event_connection_error', 'Erreur de connexion'),
+            game_closed: tr('pvp_event_game_closed', 'Jeu fermé en combat')})[match.reason];
+        if (reason) label = match.event_type === 'session_end' ? label + ' · ' + reason : reason;
+        const subject = match.subject_is_reporter ? tr('pvp_tracker_user', 'Utilisateur du tracker') :
+            (typeof match.subject_name === 'string' && match.subject_name.trim() ? match.subject_name.trim() : tr('pvp_subject_unknown', 'Joueur inconnu'));
+        if (match.event_type === 'death' || match.event_type === 'departure') label += ' : ' + subject;
+        const host = match.host_is_reporter ? tr('pvp_tracker_user', 'Utilisateur du tracker') :
+            (typeof match.host_name === 'string' && match.host_name.trim() ? match.host_name.trim() : tr('pvp_subject_unknown', 'Joueur inconnu'));
+        return label + ' · ' + tr('pvp_session_host', 'Hôte de session') + ' : ' + host;
     }
 
     function playerKey(player) {
@@ -740,6 +771,13 @@
             identity.appendChild(nameLink);
         } else {
             identity.appendChild(element('strong', 'player-name', player.name));
+        }
+        const gameNames = Array.isArray(player.steam?.game_names)
+            ? player.steam.game_names.filter(name => typeof name === 'string' && name.trim()).slice(0, 8)
+            : [];
+        if (gameNames.length) {
+            identity.appendChild(element('span', 'player-meta player-game-names',
+                tr('player_possible_game_names', 'Pseudos en jeu possibles') + ' : ' + gameNames.join(' · ')));
         }
         const roles = element('span', 'player-roles');
         if (player.steam) roles.appendChild(element('span', 'player-role', tr('steam_profile', 'Profil Steam')));
@@ -942,12 +980,14 @@
         }
         // Avoid an empty profile panel for a game-only player with no custom categories.
         details.hidden = !hasCustomCategory && !steamId && !(player.steam && player.steam.country_code);
-        activities.appendChild(element('h3', '', player.total + player.sightings > 20 ? tr('recent_twenty', '20 dernières activités') : tr('recent_activity', 'Historique des rencontres')));
-        player.history.forEach(function(match) {
+        activities.appendChild(element('h3', '', player.history_has_more ? tr('recent_activity', 'Historique des rencontres') :
+            player.total + player.sightings > 20 ? tr('recent_twenty', '20 dernières activités') : tr('recent_activity', 'Historique des rencontres')));
+        function appendHistoryMatch(match, before) {
             const line = element('div', 'player-match');
             let label = outcomeLabel(match.outcome);
             if (match.kind === 'steam') {
                 label = match.outcome ? outcomeLabel(match.outcome) : tr('steam_history_encounter', 'Joueur Steam rencontré');
+                if (match.outcome && match.outcome_perspective === 'tracker') label = tr('pvp_tracker_result', 'Résultat du tracker') + ' : ' + label;
             }
             if (match.kind === 'sighting') {
                 if (match.role === 'invader') label = match.relation === 'coinvader' ?
@@ -962,10 +1002,23 @@
                 if (match.relation === 'unknown') label += ' · ' + tr('unknown_side', 'Camp non déterminé');
             }
             const outcome = element('span', 'player-outcome');
-            outcome.appendChild(element('span', '', label));
+            if (match.kind === 'participant_event') {
+                const detail = participantEventDescription(match);
+                const result = match.outcome === 'neutral' ? detail : outcomeLabel(match.outcome);
+                outcome.appendChild(element('span', '', result));
+                if (match.outcome !== 'neutral') outcome.appendChild(element('span', 'player-match-detail', detail));
+                if (match.reporter_outcome && match.reporter_outcome !== 'neutral') {
+                    outcome.appendChild(element('span', 'player-match-detail', tr('pvp_tracker_result', 'Résultat du tracker') + ' : ' + outcomeLabel(match.reporter_outcome)));
+                }
+                outcome.title = tr('pvp_inference_info', 'Rôle déduit par le tracker ; association non confirmée.');
+            } else {
+                outcome.appendChild(element('span', '', label));
+            }
             line.appendChild(outcome);
-            line.appendChild(element('span', '', modeLabel(match.mode)));
-            line.appendChild(element('span', '', formatDate(match.date)));
+            line.appendChild(element('span', '', modeLabel(match.mode, match.kind === 'participant_event')));
+            let dateLabel = formatDate(match.date);
+            if (Number.isSafeInteger(match.duration_seconds) && match.duration_seconds >= 0) dateLabel += ' · ' + match.duration_seconds + ' s';
+            line.appendChild(element('span', '', dateLabel));
             if (Number.isSafeInteger(match.capture_id) && Array.isArray(player.capture_refs) && player.capture_refs.some(ref => ref.id === match.capture_id)) {
                 const view = element('button', 'player-capture-link');
                 view.type = 'button';
@@ -984,8 +1037,44 @@
                 empty.setAttribute('aria-hidden', 'true');
                 line.appendChild(empty);
             }
-            activities.appendChild(line);
-        });
+            activities.insertBefore(line, before || null);
+        }
+        player.history.forEach(match => appendHistoryMatch(match));
+        if (steamId && player.history_has_more && snapshot && snapshot !== 'legacy') {
+            const historySnapshot = snapshot;
+            const historyScope = activeScope();
+            let historyOffset = player.history.length;
+            const more = element('button', 'player-history-more', tr('history_more', 'Afficher les événements précédents'));
+            const moreStatus = element('span', 'player-history-status');
+            more.type = 'button';
+            moreStatus.setAttribute('role', 'status');
+            more.addEventListener('click', async () => {
+                if (more.disabled || cardGeneration !== scopeGeneration || !card.isConnected) return;
+                more.disabled = true;
+                moreStatus.textContent = '';
+                try {
+                    const query = new URLSearchParams({snapshot: historySnapshot, offset: String(historyOffset), scope: historyScope});
+                    const response = await fetch('/players/steam/' + steamId + '/history?' + query.toString());
+                    if (cardGeneration !== scopeGeneration || !card.isConnected || activeScope() !== historyScope) return;
+                    if (response.status === 409) {
+                        loadPlayers(true);
+                        return;
+                    }
+                    if (!response.ok) throw new Error('request');
+                    const page = await response.json();
+                    if (cardGeneration !== scopeGeneration || !card.isConnected || activeScope() !== historyScope) return;
+                    if (!Array.isArray(page.history) || !Number.isSafeInteger(page.next_offset) || page.next_offset < historyOffset) throw new Error('response');
+                    page.history.forEach(match => appendHistoryMatch(match, more));
+                    historyOffset = page.next_offset;
+                    if (!page.has_more) { more.remove(); moreStatus.remove(); }
+                } catch (_) {
+                    moreStatus.textContent = tr('history_action_error', 'L’opération a échoué. Réessayez.');
+                } finally {
+                    more.disabled = false;
+                }
+            });
+            activities.append(more, moreStatus);
+        }
         card.appendChild(history);
         return card;
     }
@@ -1187,7 +1276,7 @@
                 updateCountryFilter(all.map(p => p.steam && p.steam.country_code));
                 const query = normalize(search.value.trim());
                 const target = snapshotTarget;
-                legacyPlayers = all.filter(p => (normalize(p.name).includes(query) || (target && target.id && p.steam && String(p.steam.id) === target.id)) &&
+                legacyPlayers = all.filter(p => (normalize(p.name).includes(query) || (Array.isArray(p.steam?.game_names) && p.steam.game_names.some(name => typeof name === 'string' && normalize(name).includes(query))) || (target && target.id && p.steam && String(p.steam.id) === target.id)) &&
                     (activeFilter === 'all' || (activeFilter === 'opponent' && p.relations.includes('opponent')) ||
                      (activeFilter === 'ally' && p.relations.includes('ally')) || (activeFilter === 'hunter' && p.roles.includes('hunter')) ||
                      (activeFilter === 'victory' && p.victories > 0) || (activeFilter === 'defeat' && p.defeats > 0) ||

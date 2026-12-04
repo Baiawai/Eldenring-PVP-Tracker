@@ -687,6 +687,9 @@ class CharacterService:
             finally:
                 for lock in reversed(acquired):
                     lock.release()
+            if not rich:
+                from application import steam_game_names
+                steam_game_names.wake_sync()
             if self.namespace.origin is None and (rich or not request['consent']):
                 try:
                     self.ranking.start_sync()
@@ -865,6 +868,8 @@ class CharacterService:
                 raise CharacterServiceError(code, legacy_name) from None
             finally:
                 self.ranking._CHARACTER_SELECTION_LOCK.release()
+            from application import steam_game_names
+            steam_game_names.wake_sync()
             return {'success': True, 'character_id': ident,
                     'status': self._notify_selection_status(self._status_locked())}
 

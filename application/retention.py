@@ -2,6 +2,7 @@
 from contextlib import closing
 from datetime import datetime, timedelta
 import sqlite3
+import sys
 from cryptography.fernet import InvalidToken
 
 
@@ -79,4 +80,8 @@ def cleanup(database, settings, decode, now=None):
                     from application import steam_avatar_store
                     steam_avatar_store.prune(db)
         db.commit()
+    if counts['steam']:
+        names = sys.modules.get('application.steam_game_names')
+        if names is not None:
+            names.invalidate(clear_observations=True)
     return counts

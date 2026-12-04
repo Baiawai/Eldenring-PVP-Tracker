@@ -35,7 +35,7 @@ class AllyDeathSightingsTests(unittest.TestCase):
         self.assertEqual(self.sightings.parse_sightings(text, 'Invasion', True, in_combat=False), [])
         self.assertEqual(self.sightings.parse_sightings(text, 'Arena', True, in_combat=True), [])
 
-    def test_confirmation_clears_only_the_matching_overlay_role(self):
+    def test_confirmed_death_retains_colour_but_retires_only_ally_evidence(self):
         tracker = self.sightings.SightingTracker()
         roles = RoleTracker()
         ally = {'id': '76561198000000001', 'name': 'TestAlly'}
@@ -49,8 +49,12 @@ class AllyDeathSightingsTests(unittest.TestCase):
         observations = tracker.observe(text, '', 'Defense', True, now=2)
         self.assertEqual(len(observations), 1)
         roles.observe(observations[0])
-        self.assertIsNone(roles.annotate([ally, hunter])[0]['role'])
-        self.assertEqual(roles.annotate([ally, hunter])[1]['role'], 'hunter')
+        self.assertEqual([card['role'] for card in roles.annotate([ally, hunter])], ['ally', 'hunter'])
+        snapshot = roles.with_pvp_terminal_snapshot('Defense', lambda evidence: evidence)
+        self.assertEqual(snapshot['roles'][ally['id']]['role'], 'unknown')
+        self.assertEqual(snapshot['roles'][hunter['id']]['role'], 'hunter')
+        self.assertNotIn(ally['id'], roles._bindings)
+        self.assertIn(hunter['id'], roles._bindings)
 
     def test_ally_death_event_has_existing_translations_in_each_interface_language(self):
         _, localization = load_localization()

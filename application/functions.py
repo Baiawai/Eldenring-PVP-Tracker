@@ -9,6 +9,7 @@ from base64 import b64encode
 import cv2
 import numpy as np
 import time
+import uuid
 import os
 import math
 import time
@@ -31,15 +32,22 @@ from __main__ import app
 
 from application.init import load_user, load_settings, initialize_display_settings, update_settings, verify_identity, get_selected_language, update_language, apply_score as add_arena_score, add_capture, get_capture_page, get_capture_before, capture_owner_for_scope, capture_steam_names, get_ratio, update_user_image, update_user_level
 from application.mode_stats import mode_user, add_mode_score, correct_invasion_no_result
-from application.player_sightings import SightingTracker, record_sighting
+from application.player_sightings import (SightingTracker, record_sighting, parse_sightings,
+                                          clear_recorded_sighting_identity, recorded_sighting_identity)
 from application.overlay_peer_roles import RoleTracker, annotate_arena_duelist
+from application.steam_lobby_owner import annotate_lobby_owner, retain_session_host, retain_finished_invasion_host, pending_invasion_owner
 from application.detection_history import record_detection, update_detection, message_text, read_steam_history
-from application.locale_catalog import tracker_notifications as game_notification_messages, classify, recognize, messages as game_messages
-from application import game_language, capture_speed, notification_region, peer_tracking, steam_history, steam_overlay, profile_legend, ocr_runner
+from application.locale_catalog import (tracker_notifications as game_notification_messages, classify, recognize,
+                                        messages as game_messages, exact_hunter_notification,
+                                        hunter_notification_templates, inventory_limit_notifications)
+from application import game_language, game_ocr, capture_speed, notification_region, peer_tracking, steam_history, steam_overlay, profile_legend, ocr_runner
+from application import pvp_terminal_events, pvp_departure_events
 from application import overlay_settings
 from application import capture_backend
 from application import store_update
-from application import tracker_overlay_event, steam_encounter_counts, peer_rankings
+from application import tracker_overlay_event, steam_encounter_counts, peer_rankings, steam_name_hints
+from application.defense_peer_absence import DefensePeerAbsence
+from application.defense_death_ocr import DefenseDeathObserver, game_frame_for_death, WAITING_DEFENSE
 from application.session_summary import SessionSummary
 from application.browser_language import browser_language
 from application.ui_localization import packs as ui_packs, localize_counter, localize_overlay_time, localize_overlay_event, localize_return_notice, display_game_text
@@ -53,6 +61,7 @@ from application import sound_notifications
 from application import character_view
 from application import steam_log_auto
 from application.invasion_search import SearchVisibility
+from application.invasion_host_window import InvasionHostWindow
 from application.secur import encrypt_value, decrypt_value, decrypt_rows
 #  _   __   _   _   _____  
 # | | |  \ | | | | |_   _| 
@@ -86,18 +95,20 @@ game_running = None  # Unknown until the monitor checks the game window.
 steam_overlay_open = False
 capture_available = False  # True only after the monitor confirms capture is permitted.
 capture_session = None
+death_observer_diagnostic = None
 mode_select = "Arena"
 mode_detected = False
 invasion_phase = None
+invasion_roles_prepared = False
 invasion_search_extent = None
 invasion_search_history_id = None
 invasion_search_visibility = SearchVisibility()
+invasion_host_window = InvasionHostWindow()
 invasion_return_pending = None
 invasion_return_message = None
+invasion_return_stage = None
 recent_invasion_no_result = None
 opponent_name = ''
-invasion_host_peer_id = None
-invasion_host_peer_lock = threading.Lock()
 monitor_lock = threading.Lock()
 # Installed by the executable after the local character service is created.
 # Imports used by isolated tests do not start a snapshot or a background worker.
@@ -109,10 +120,16 @@ monitor_error_detail = ''
 sighting_tracker = SightingTracker()
 overlay_invasion_tracker = SightingTracker()
 overlay_peer_roles = RoleTracker()
+pvp_departure_buffer = pvp_departure_events.DepartureBuffer()
+defense_peer_absence = DefensePeerAbsence()
 recent_defense_victories = {}
 recent_defense_reentries = {}
 ally_summoning_last_seen = None
 ally_summon_failure_last_seen = None
+invasion_failure_last_seen = None
+invasion_connection_last_seen = None
+hunter_assistance_last_seen = None
+hunter_assistance_last_kind = None
 inventory_warning_seen = {}
 sightings_revision = 0
 _sightings_revision_lock = threading.Lock()
@@ -124,14 +141,91 @@ def _bump_sightings_revision():
         sightings_revision += 1
 
 
-def _observe_steam_peers(status, peers):
+def lobby_host_session_started_at():
+    """Use a recognized invasion search/loading boundary when available."""
+    if mode_select == 'Invasion' and invasion_phase == 'fight':
+        return invasion_host_window.floor(time_start)
+    return time_start
+
+
+def pending_invasion_host_started_at():
+    """Presentation boundary while a recognized invasion is being prepared."""
+    if (run_monitor and monitor_ready and not monitor_error and not fight and
+            mode_detected and mode_select == 'Invasion'):
+        return invasion_host_window.pending_floor(invasion_phase, time.time())
+    return None
+
+
+def _observe_steam_peers(status, peers, owner_observation=None):
     global sightings_revision
+    role_snapshot_token = None
+    defense_session = (time_start if run_monitor and monitor_ready and not monitor_error and fight
+                       and mode_detected and mode_select == 'Defense' else None)
+    defense_peer_absence.observe(defense_session, status, peers)
     try:
-        overlay_peer_roles.update_peers(status if run_monitor else 'stopped', peers)
+        # Capture the previous peer snapshot before either subsystem removes
+        # its bindings. A Steam disappearance is only a neutral departure.
+        pvp_departure_buffer.observe_before_update(
+            steam_history, overlay_peer_roles, mode_select if mode_detected else 'Unknown',
+            status, peers, enabled=bool(run_monitor and monitor_ready and not monitor_error),
+            allow_stage=bool(mode_select == 'Defense' or fight))
+    except Exception:
+        app.logger.exception('Unable to stage optional Steam departure')
+    try:
+        if owner_observation is None:
+            role_snapshot_token = overlay_peer_roles.update_peers(status if run_monitor else 'stopped', peers)
+        else:
+            role_snapshot_token = overlay_peer_roles.update_peers(
+                status if run_monitor else 'stopped', peers, owner_observation=owner_observation)
+        if (run_monitor and monitor_ready and not monitor_error and fight and
+                mode_detected and mode_select == 'Invasion'):
+            overlay_peer_roles.observe_host(opponent_name)
     except Exception:
         app.logger.exception('Unable to update overlay peer roles')
     mode = mode_select if mode_detected and run_monitor else 'Unknown'
-    changed = steam_history.observe(status, peers, mode)
+    if owner_observation is None:
+        # Preserve compatibility with callers that only publish peer data.
+        changed = steam_history.observe(status, peers, mode)
+    else:
+        # A result sets fight=False before capture and history writes finish.
+        # Keep the active session's floor during this short window, but never
+        # reuse it after tracking has stopped.
+        host_since = (lobby_host_session_started_at()
+                      if run_monitor and monitor_ready and not monitor_error
+                      and mode in ('Arena', 'Invasion', 'Defense') else None)
+        changed = steam_history.observe(status, peers, mode,
+                                        owner_observation=owner_observation,
+                                        host_since=host_since)
+    # History validates ownership against this exact Steam snapshot. Do not
+    # hold its lock while updating role evidence, and never infer from an old
+    # owner between snapshots.
+    try:
+        steam_host = (steam_history.active_session_host_id('Invasion')
+                      if run_monitor and monitor_ready and not monitor_error and fight
+                      and mode == 'Invasion' else '')
+        overlay_peer_roles.set_invasion_steam_host(steam_host, role_snapshot_token)
+        if steam_host and opponent_name:
+            # The lobby owner can resolve an initially multi-player snapshot
+            # only after history has validated this very Steam observation.
+            overlay_peer_roles.observe_host(opponent_name)
+    except Exception:
+        app.logger.exception('Unable to validate invasion host for peer roles')
+    try:
+        # Capture only current OCR bindings while role and history snapshots
+        # agree. Stored potential names never enter the role tracker.
+        if run_monitor and monitor_ready and not monitor_error and status == 'active':
+            from application import steam_game_names
+            names = overlay_peer_roles.with_live_game_names(steam_history.live_game_name_candidates)
+            steam_game_names.submit_candidates(names, _bump_sightings_revision)
+    except Exception:
+        app.logger.exception('Unable to retain optional OCR participant names')
+    try:
+        for match in overlay_peer_roles.take_death_correlations():
+            if steam_history.resolve_pvp_death_correlation(match):
+                _bump_sightings_revision()
+    except Exception:
+        app.logger.exception('Unable to resolve optional Steam death correlation')
+    _capture_live_defense_roles()
     try:
         steam_history.persist_avatars(status, peers, peer_tracking.avatar_png, _bump_sightings_revision)
     except Exception:
@@ -410,6 +504,7 @@ def _set_game_language(locale):
         return 'model_missing', 503
     game_language.save(locale)
     if locale != game_locale:
+        invasion_host_window.reset()
         mode_detected = False
         invasion_phase = None
         sighting_tracker.pending.clear()
@@ -474,7 +569,6 @@ def configure_first_browser_language():
 
 @app.route('/steam-peers', methods={'GET', 'POST'})
 def steam_peers():
-    global invasion_host_peer_id
     if request.method == 'POST':
         value = request.form.get('enabled')
         if value not in ('true', 'false'):
@@ -489,7 +583,7 @@ def steam_peers():
     else:
         peers = []
     for peer in peers:
-        for key in ('role', 'rank', 'wins', 'losses', 'draws', 'combats', 'ratio', 'history_unverified', 'encounters', 'tracker_member'):
+        for key in ('role', 'game_name', 'possible_game_name', 'rank', 'wins', 'losses', 'draws', 'combats', 'ratio', 'history_unverified', 'encounters', 'tracker_member'):
             peer.pop(key, None)
     active = result.get('enabled') is True and result.get('status') == 'active'
     detected_mode = (mode_select if run_monitor and monitor_ready and not monitor_error and mode_detected
@@ -498,7 +592,9 @@ def steam_peers():
         try:
             peers = overlay_peer_roles.annotate(peers)
             participant_id = (steam_history.active_arena_participant_id()
-                              if detected_mode == 'Arena' and fight and len(peers) == 1 else '')
+                              if detected_mode == 'Arena' and fight and len(peers) == 1 else
+                              overlay_peer_roles.display_arena_duelist_id()
+                              if detected_mode == 'Arena' and not fight else '')
             peers = annotate_arena_duelist(peers, mode=mode_select, mode_detected=mode_detected,
                 running=run_monitor, ready=monitor_ready, error=monitor_error, fight=fight,
                 participant_id=participant_id)
@@ -506,10 +602,33 @@ def steam_peers():
             app.logger.exception('Unable to prepare Steam peer roles')
             for peer in peers:
                 peer['role'] = None
+                peer.pop('game_name', None)
     else:
         for peer in peers:
             peer['role'] = None
+    live_host_peer = steam_history.active_session_host_id(detected_mode) if fight else ''
+    validated_host_peer = (steam_history.active_session_host_id_for_snapshot(
+        detected_mode, result.get('lobby_owner_revision'), result.get('lobby_owner_seen_at')) if fight else '')
+    pending_host_since = pending_invasion_host_started_at()
+    pending_host = pending_invasion_owner(result, pending_host_since,
+                                         steam_history.previous_session_owner_revision())
+    peers = annotate_lobby_owner(peers, mode=detected_mode, active=active and run_monitor
+                                 and monitor_ready and not monitor_error, fight=fight or pending_host,
+                                 owner_observed=result.get('lobby_owner_observed') is True,
+                                 owner_seen_at=result.get('lobby_owner_seen_at'),
+                                 session_started_at=(pending_host_since if pending_host else lobby_host_session_started_at()),
+                                 validated_host_peer_id=validated_host_peer)
+    if fight or not pending_host:
+        peers = retain_session_host(peers, validated_host_peer if detected_mode == 'Invasion' else live_host_peer)
+    if active and run_monitor and monitor_ready and not monitor_error and not fight and pending_host_since is None:
+        peers = retain_finished_invasion_host(peers, overlay_peer_roles.display_finished_invasion_host_id(),
+                                              mode=detected_mode, active=True, fight=False)
     if active and peers:
+        if run_monitor and monitor_ready and not monitor_error:
+            try:
+                steam_name_hints.annotate(peers, owner=_session_character)
+            except Exception:
+                app.logger.exception('Unable to read possible game names')
         try:
             overlay_options = overlay_settings.options()
             counts = steam_encounter_counts.snapshot(
@@ -528,21 +647,21 @@ def steam_peers():
                     peer['tracker_member'] = True
         except Exception:
             app.logger.exception('Unable to read confirmed tracker participants')
+    if peer_tracking.hold_first_peer_cards(result, peers, enabled=bool(
+            run_monitor and monitor_ready and not monitor_error and detected_mode != 'Defense')):
+        peers = []
+    result.pop('_first_peer_wait_until', None)
+    result.pop('_first_peer_observed_at', None)
     result['peers'] = peers
     result['mode_id'] = detected_mode
-    # The first Steam peer is an observed convention, not a verified identity.
-    # Keep it stable during the invasion rather than promoting another peer
-    # if that connection disappears or the list changes order.
-    with invasion_host_peer_lock:
-        if run_monitor and fight and mode_select == 'Invasion':
-            peers = result.get('peers', [])
-            if invasion_host_peer_id is None and result.get('status') == 'active' and peers:
-                first_id = peers[0].get('id') if isinstance(peers[0], dict) else None
-                if isinstance(first_id, str) and first_id.isascii() and first_id.isdigit():
-                    invasion_host_peer_id = first_id
-            result['world_host'] = {'name': (opponent_name or '').strip(), 'peer_id': invasion_host_peer_id}
-        else:
-            result['world_host'] = None
+    # Host identity comes only from the same unambiguous live association as
+    # the overlay, never from whichever Steam peer happens to be listed first.
+    if run_monitor and fight and mode_select == 'Invasion':
+        host_ids = [peer.get('id') for peer in peers if peer.get('role') == 'host']
+        result['world_host'] = {'name': (opponent_name or '').strip(),
+                                'peer_id': host_ids[0] if len(host_ids) == 1 else None}
+    else:
+        result['world_host'] = None
     return jsonify(result)
 
 
@@ -953,7 +1072,8 @@ def capture_speed_setting():
 @app.route('/capture-backend', methods={'GET'})
 def capture_backend_setting():
     return jsonify(request='success', mode=capture_backend.load(), running=run_monitor,
-                   status=dict(capture_session.status) if capture_session else {'backend': 'waiting', 'reason': ''})
+                   status=dict(capture_session.status) if capture_session else {'backend': 'waiting', 'reason': ''},
+                   death_ocr=death_observer_diagnostic.diagnostic() if death_observer_diagnostic else None)
 
 
 @app.route('/game-language', methods={'GET', 'POST'})
@@ -969,13 +1089,13 @@ def game_language_setting():
 
 
 def reset_monitor_state():
-    global mode_select, mode_detected, invasion_host_peer_id
-    with invasion_host_peer_lock:
-        invasion_host_peer_id = None
-    global invasion_phase, invasion_search_extent, invasion_search_history_id, invasion_return_pending, invasion_return_message, recent_invasion_no_result, opponent_name, ally_summoning_last_seen, ally_summon_failure_last_seen, inventory_warning_seen
+    global mode_select, mode_detected
+    global invasion_phase, invasion_search_extent, invasion_search_history_id, invasion_return_pending, invasion_return_message, recent_invasion_no_result, opponent_name, ally_summoning_last_seen, ally_summon_failure_last_seen, invasion_failure_last_seen, invasion_connection_last_seen, hunter_assistance_last_seen, hunter_assistance_last_kind, inventory_warning_seen
     recent_invasion_no_result = None
     invasion_search_history_id = None
     invasion_search_visibility.reset()
+    invasion_host_window.reset()
+    _cancel_invasion_return_stage()
     steam_history.cancel_arena()
     _cancel_pvp_encounter()
     mode_select = 'Arena'
@@ -990,6 +1110,10 @@ def reset_monitor_state():
     overlay_peer_roles.clear()
     ally_summoning_last_seen = None
     ally_summon_failure_last_seen = None
+    invasion_failure_last_seen = None
+    invasion_connection_last_seen = None
+    hunter_assistance_last_seen = None
+    hunter_assistance_last_kind = None
     inventory_warning_seen.clear()
     global array_stats
     global error
@@ -1139,7 +1263,8 @@ def update_game_display(apply_geometry=True):
         geometry = capture_display.game_geometry(detected_display)
         if geometry is not None and apply_geometry:
             current_game_geometry = geometry
-            if notification_locked_bounds is not None and notification_lock_context != geometry:
+            if (notification_locked_bounds is not None and
+                    not capture_display.compatible_capture_geometry(notification_lock_context, geometry)):
                 notification_region.set_locked_bounds(None)
                 notification_locked_bounds = None
                 notification_lock_context = None
@@ -1150,7 +1275,8 @@ def _use_capture_geometry(frame):
     global notification_locked_bounds, notification_lock_context
     width_screen, height_screen = frame.image.size
     current_game_geometry = frame.geometry
-    if notification_locked_bounds is not None and notification_lock_context != frame.geometry:
+    if (notification_locked_bounds is not None and
+            not capture_display.compatible_capture_geometry(notification_lock_context, frame.geometry)):
         notification_region.set_locked_bounds(None)
         notification_locked_bounds = None
         notification_lock_context = None
@@ -1176,8 +1302,8 @@ def _run_monitor():
     global recent_invasion_no_result
     try:
         from application.game_ocr import GameOcrSession
-        with GameOcrSession() as ocr_executor:
-            monitor(ocr_executor)
+        with GameOcrSession() as ocr_executor, DefenseDeathObserver() as death_observer:
+            monitor(ocr_executor, death_observer)
     except _CaptureStopped:
         pass
     except Exception as error:
@@ -1325,6 +1451,12 @@ def stop():
     run_monitor = False
     peer_tracking.cancel_auto_ping()
     reset_monitor_state()
+    # Writes run in a separate worker; stopping tracking may wait briefly so
+    # its already-measured pings are not discarded at normal shutdown.
+    try:
+        steam_history.flush_pending_peer_pings(timeout=2.0)
+    except Exception:
+        app.logger.exception('Unable to flush measured peer pings')
     return jsonify({"request": "success"})
 
 
@@ -1708,13 +1840,19 @@ def measured_game_ocr(*args, **kwargs):
         usage_metrics.record_ocr(time.monotonic() - started, failed)
 
 
-def recognize_game_frame(notification_grey, game_model, ocr_data, reader=None):
+def recognize_game_frame(notification_grey, game_model, ocr_data, reader=None, *, optional=False):
     """Read one region once, retaining word positions for automatic detection."""
     started = time.monotonic()
     failed = False
     try:
-        data = (reader or ocr_runner).image_to_data(notification_grey, lang=game_model,
-                                        config='--psm 6 --oem 1' + ocr_data)
+        if optional:
+            data = reader.confirmation_image_to_data(notification_grey, lang=game_model,
+                                                      config='--psm 6 --oem 1' + ocr_data) if reader else None
+            if data is None:
+                return '', None
+        else:
+            data = (reader or ocr_runner).image_to_data(notification_grey, lang=game_model,
+                                            config='--psm 6 --oem 1' + ocr_data)
         lines = {}
         for i, word in enumerate(data['text']):
             word = str(word).strip()
@@ -1771,9 +1909,94 @@ def invasion_return_notice(text):
     return catalog[match['id']]
 
 
+def _invalidate_live_defense_roles(token):
+    try:
+        steam_history.invalidate_pvp_role_evidence(token)
+    except Exception:
+        app.logger.exception('Unable to invalidate optional Steam role evidence')
+
+
+def _capture_live_defense_roles():
+    """Snapshot probable roles in role-then-history lock order."""
+    token = None
+    try:
+        token = steam_history.pvp_role_token()
+        if token is not None:
+            overlay_peer_roles.with_defense_invader_snapshot(
+                lambda snapshot: steam_history.capture_pvp_invaders(token, snapshot))
+    except Exception:
+        app.logger.exception('Unable to capture optional Steam role evidence')
+        _invalidate_live_defense_roles(token)
+
+
+def _record_defense_death(sighting, sighting_reference, *, event_id=None, occurred_at=None):
+    """Use a validated death before the role tracker retires its binding."""
+    if not run_monitor or not mode_detected or mode_select != 'Defense':
+        return False
+    try:
+        token = steam_history.defense_death_token()
+        if token is not None:
+            return overlay_peer_roles.with_defense_death_snapshot(
+                sighting, lambda snapshot: steam_history.record_defense_death(
+                    token, snapshot, sighting=sighting, sighting_reference=sighting_reference,
+                    event_id=event_id, occurred_at=occurred_at))
+    except Exception:
+        app.logger.exception('Unable to record optional defense participant result')
+    return False
+
+
+def _record_invasion_cooperator_death(sighting, sighting_reference, *, event_id=None, occurred_at=None):
+    """Record an established role before its death retires the binding."""
+    if not run_monitor or not mode_detected or mode_select != 'Invasion' or not fight:
+        return False
+    try:
+        token = steam_history.invasion_death_token()
+        if token is not None:
+            return overlay_peer_roles.with_invasion_cooperator_death_snapshot(
+                sighting, lambda snapshot: steam_history.record_invasion_cooperator_death(
+                    token, snapshot, sighting=sighting, sighting_reference=sighting_reference,
+                    event_id=event_id, occurred_at=occurred_at))
+    except Exception:
+        app.logger.exception('Unable to record optional invasion participant result')
+    return False
+
+
+def _record_pvp_participant_death(sighting, sighting_reference, event_id, occurred_at, captured=None):
+    """Freeze roles and queue an unlinked death without guessing a Steam ID."""
+    if not run_monitor or not mode_detected or mode_select not in ('Invasion', 'Defense'):
+        return False
+    try:
+        token = (steam_history.defense_death_token() if mode_select == 'Defense'
+                 else steam_history.invasion_death_token())
+        if token is None:
+            return False
+        if captured is None:
+            captured = {}
+        def persist(snapshot):
+            captured.update(snapshot)
+            return steam_history.record_pvp_death(token, snapshot, sighting=sighting,
+                                                  sighting_reference=sighting_reference,
+                                                  event_id=event_id, occurred_at=occurred_at)
+        accepted = overlay_peer_roles.with_pvp_death_snapshot(sighting, persist)
+        if accepted and captured.get('subject_steam_id') is None:
+            overlay_peer_roles.stage_unidentified_death(sighting, event_id,
+                                                         expected_peers=captured.get('peers'))
+        return accepted
+    except Exception:
+        app.logger.exception('Unable to record optional PvP participant event')
+        return False
+
+
 def _begin_pvp_encounter():
     try:
         steam_history.begin_pvp_encounter(mode_select)
+        use_snapshot = getattr(peer_tracking, 'with_current_snapshot', None)
+        seed_owner = getattr(steam_history, 'seed_invasion_owner', None)
+        if mode_select == 'Invasion' and callable(use_snapshot) and callable(seed_owner):
+            # The peer/owner snapshot may have arrived just before the OCR
+            # start. Bind that same observed generation before the next poll.
+            use_snapshot(lambda snapshot: seed_owner(snapshot, lobby_host_session_started_at()))
+        _capture_live_defense_roles()
     except Exception:
         app.logger.exception('Unable to start Steam participant observation')
 
@@ -1794,19 +2017,128 @@ def _pvp_steam_display_name():
         return ''
 
 
-def _finish_pvp_result(outcome, match_date):
+def _cancel_invasion_return_stage():
+    """Discard an uncommitted generic return when a definite result arrives."""
+    global invasion_return_stage
+    receipt, invasion_return_stage = invasion_return_stage, None
+    if receipt:
+        try:
+            pvp_terminal_events.cancel_return(steam_history, receipt)
+        except Exception:
+            app.logger.exception('Unable to cancel pending PvP return')
+
+
+def _freeze_finished_invasion_host():
     try:
-        result = steam_history.finish_pvp_encounter(outcome, match_date, mode_select)
+        remember = getattr(overlay_peer_roles, 'freeze_finished_invasion_host', None)
+        if callable(remember):
+            remember()
+    except Exception:
+        app.logger.exception('Unable to retain optional invasion host display')
+
+
+def _finish_pvp_result(outcome, match_date, *, pvp_result_event_id=None):
+    try:
+        if mode_select == 'Invasion' and outcome != 'victory':
+            _freeze_finished_invasion_host()
+        if outcome != 'no_result':
+            _cancel_invasion_return_stage()
+        if mode_select == 'Invasion' and outcome == 'victory' and not pvp_result_event_id:
+            try:
+                # The owner can change immediately after the host dies.
+                # Freeze the OCR result and seal this exact role snapshot
+                # together, before slow image/capture work begins.
+                result = pvp_terminal_events.record_invasion_victory_and_finish(
+                    steam_history, overlay_peer_roles, match_date,
+                    before_record=steam_history.seal_pvp_duration,
+                    before_finish=lambda: pvp_departure_buffer.finish_session(steam_history))
+                if result is not None:
+                    if result[1]:
+                        _bump_sightings_revision()
+                    return result
+            except Exception:
+                app.logger.exception('Unable to freeze confirmed invasion victory')
+            # The combined path had no usable snapshot.  Keep the existing
+            # conservative fallback for display and finalization.
+            _freeze_finished_invasion_host()
+            try:
+                steam_history.seal_pvp_duration()
+            except Exception:
+                app.logger.exception('Unable to capture Steam fight duration')
+        if mode_select == 'Invasion' or (mode_select == 'Defense' and outcome != 'victory'):
+            try:
+                # The world is ending. Do not turn a simultaneous Steam
+                # disappearance into a separate, guessed departure event.
+                pvp_departure_buffer.finish_session(steam_history)
+            except Exception:
+                app.logger.exception('Unable to finalize pending PvP departures')
+        # A defense victory is already recorded with the invader's death.
+        # Other confirmed endings need their own per-participant event before
+        # finish_pvp_encounter clears the session and role evidence.
+        if outcome != 'no_result' or mode_select == 'Defense':
+            try:
+                terminal_id = pvp_terminal_events.record_terminal(mode_select, outcome, steam_history, overlay_peer_roles)
+                if terminal_id:
+                    pvp_result_event_id = terminal_id
+            except Exception:
+                app.logger.exception('Unable to record optional PvP ending')
+        try:
+            token = steam_history.pvp_role_token()
+        except Exception:
+            token = None
+            app.logger.exception('Unable to read optional Steam role context')
+        if token is None:
+            if pvp_result_event_id:
+                result = steam_history.finish_pvp_encounter(outcome, match_date, mode_select,
+                                                            pvp_result_event_id=pvp_result_event_id)
+            else:
+                result = steam_history.finish_pvp_encounter(outcome, match_date, mode_select)
+        else:
+            entered = False
+            def finish_with_roles(snapshot):
+                nonlocal entered
+                entered = True
+                try:
+                    steam_history.capture_pvp_invaders(token, snapshot)
+                except Exception:
+                    app.logger.exception('Unable to capture optional Steam role evidence')
+                    _invalidate_live_defense_roles(token)
+                if pvp_result_event_id:
+                    return steam_history.finish_pvp_encounter(outcome, match_date, mode_select,
+                                                              pvp_result_event_id=pvp_result_event_id)
+                return steam_history.finish_pvp_encounter(outcome, match_date, mode_select)
+            try:
+                result = overlay_peer_roles.with_defense_invader_snapshot(finish_with_roles)
+            except Exception:
+                if entered:
+                    raise
+                app.logger.exception('Unable to read optional Steam role evidence')
+                _invalidate_live_defense_roles(token)
+                if pvp_result_event_id:
+                    result = steam_history.finish_pvp_encounter(outcome, match_date, mode_select,
+                                                                pvp_result_event_id=pvp_result_event_id)
+                else:
+                    result = steam_history.finish_pvp_encounter(outcome, match_date, mode_select)
         if result[1]:
             _bump_sightings_revision()
         return result
     except Exception:
         app.logger.exception('Unable to save Steam fight result')
         return '', None, None
+    finally:
+        try:
+            if mode_select == 'Invasion':
+                invasion_host_window.reset()
+                overlay_peer_roles.end_invasion()
+            elif mode_select == 'Defense':
+                overlay_peer_roles.end_defense(opponent_name)
+        except Exception:
+            app.logger.exception('Unable to clear overlay combat roles')
 
 
 def _finish_arena_result(outcome):
     try:
+        _remember_arena_duelist()
         if steam_history.finish_arena(outcome, datetime.now().strftime('%Y-%m-%d %H:%M:%S')):
             _bump_sightings_revision()
     except Exception:
@@ -1814,10 +2146,17 @@ def _finish_arena_result(outcome):
 
 
 def _cancel_pvp_encounter():
+    _cancel_invasion_return_stage()
+    invasion_host_window.reset()
     try:
         steam_history.cancel_pvp_encounter()
     except Exception:
         app.logger.exception('Unable to cancel Steam participant observation')
+    finally:
+        try:
+            overlay_peer_roles.end_invasion()
+        except Exception:
+            app.logger.exception('Unable to clear overlay host role')
 
 
 def _defense_name_key(name):
@@ -1920,15 +2259,63 @@ def _untracked_defense_victory(sighting, path_video_simple):
     return True
 
 
-def handle_invasion(text, path_video_simple, original_grey):
+def _reset_invasion_after_connection_error():
+    """Clear a finished invasion only after its event/result is recorded."""
+    global mode_select, mode_detected, invasion_phase, invasion_roles_prepared
+    global invasion_search_extent, invasion_search_history_id
+    global invasion_return_pending, invasion_return_message, opponent_name
+    _cancel_invasion_return_stage()
+    invasion_host_window.reset()
+    invasion_search_visibility.reset()
+    invasion_phase = None
+    invasion_roles_prepared = False
+    invasion_search_extent = None
+    invasion_search_history_id = None
+    invasion_return_pending = None
+    invasion_return_message = None
+    opponent_name = ''
+    overlay_invasion_tracker.pending.clear()
+    try:
+        overlay_peer_roles.end_invasion()
+    except Exception:
+        app.logger.exception('Unable to clear invasion roles after connection error')
+    mode_select, mode_detected = 'Arena', False
+
+
+def handle_invasion(text, path_video_simple, original_grey, *, secondary_text=None,
+                    pvp_victory_event_id=None):
     global fight, mode_select, mode_detected, stape, time_start, time_end, time_result
     global fighter_find, fighters_exit, fighter_exit, error, want_annul
     global wait_fighter, connexion_error, mod_launch
-    global invasion_phase, invasion_search_extent, invasion_return_pending, invasion_return_message, recent_invasion_no_result, opponent_name, invasion_host_peer_id
+    global invasion_phase, invasion_roles_prepared, invasion_search_extent, invasion_return_pending, invasion_return_message, invasion_return_stage, recent_invasion_no_result, opponent_name
+    global invasion_failure_last_seen, invasion_connection_last_seen
 
     original_text = text
+    sources = [value for value in (text, secondary_text) if value]
+    normalized_sources = [normalise_ocr(value) for value in sources]
     text = normalise_ocr(text)
-    connection_problem = ('erreur de connexion' in text or 'a connection error occurred' in text)
+    # Catalog patterns tolerate missing OCR whitespace. Keep the semantic
+    # result so the French transition does not reject a recognized message
+    # just because its words were joined together by OCR.
+    invasion_events = ({item['event'] for source in sources for item in classify(source, game_locale)}
+                       if fight and mode_select == 'Invasion' else set())
+    # A later OCR frame may recover the host name after the invasion was
+    # already recognized without it. It can only complete the same live host
+    # association; RoleTracker never transfers a host to a replacement peer.
+    if (fight and mode_select == 'Invasion' and not opponent_name and
+            "invasion d'un autre monde" in text and 'terrassez' in text and
+            'hote des doigts' in text):
+        match = re.search(r'terrassez\s+(.{1,80}?)\s*,\s*h[oô]te\s+des\s+doigts',
+                          original_text, re.IGNORECASE | re.DOTALL)
+        if match:
+            opponent_name = ' '.join(match.group(1).split())
+            try:
+                overlay_peer_roles.observe_host(opponent_name, observed=True)
+            except Exception:
+                app.logger.exception('Unable to update overlay invasion host')
+    connection_problem = (any('erreur de connexion' in source or 'a connection error occurred' in source
+                              for source in normalized_sources)
+                          or 'connection_error' in invasion_events)
     error_message = 'Une erreur de connexion est survenue.<br>Retour dans votre monde…'
     if not fight and mode_select == 'Invasion' and connection_problem and recent_invasion_no_result:
         previous = recent_invasion_no_result
@@ -1937,6 +2324,10 @@ def handle_invasion(text, path_video_simple, original_grey):
             replacement = message_text(localize_counter(error_message, langue_select))
             if correct_invasion_no_result(previous['id'], expected, replacement):
                 try:
+                    pvp_terminal_events.correct_return(steam_history, previous.get('pvp_terminal_event_id'), 'connection_error')
+                except Exception:
+                    app.logger.exception('Unable to correct optional PvP return')
+                try:
                     if steam_history.correct_pvp_no_result(previous.get('steam_event_id'), previous.get('steam'), 'Invasion'):
                         _bump_sightings_revision()
                 except Exception:
@@ -1944,11 +2335,19 @@ def handle_invasion(text, path_video_simple, original_grey):
                 session_summary.correct_connection_error()
                 recent_invasion_no_result = None
                 emit_tracking_event('<!--connection-correction-->' + error_message, unexpected=True)
+                invasion_connection_last_seen = time.monotonic()
+                _reset_invasion_after_connection_error()
                 return True
         else:
             recent_invasion_no_result = None
     host_start = re.search(r'le\s+(?:doigt\s+sanglant|(?:doigt\s+)?r[ée]fractaire)\s+(.{1,80}?)\s+a\s+envahi\s+votre\s+monde', original_text, re.IGNORECASE | re.DOTALL)
     if not fight and host_start:
+        if mode_select != 'Defense':
+            try:
+                overlay_peer_roles.begin_defense_display()
+            except Exception:
+                app.logger.exception('Unable to clear previous world role presentation')
+        invasion_host_window.reset()
         fight = True
         mode_select = 'Defense'
         mode_detected = True
@@ -1971,6 +2370,7 @@ def handle_invasion(text, path_video_simple, original_grey):
         sound_notifications.notify('defense_invader')
         return True
     if not fight and "vous tentez d'envahir un autre monde" in text:
+        prior_mode = mode_select
         mode_select = 'Invasion'
         mode_detected = True
         is_menu = "selectionnez l'etendue" in text
@@ -1979,8 +2379,12 @@ def handle_invasion(text, path_video_simple, original_grey):
             extent_match = re.search(r'etend(?:ue)?\s*:\s*proches\s*(uniquement|[/,]\s*distants|et\s+distants)', text)
             if extent_match:
                 extent = 'proches uniquement' if extent_match.group(1) == 'uniquement' else 'proches et distants'
+        if invasion_phase != 'search' or prior_mode != 'Invasion':
+            invasion_host_window.search(time.time())
         if invasion_phase != 'search':
             invasion_phase = 'search'
+            invasion_failure_last_seen = None
+            invasion_connection_last_seen = None
             recent_invasion_no_result = None
             invasion_search_extent = extent
             message = "Vous tentez d'envahir un autre monde"
@@ -1992,25 +2396,54 @@ def handle_invasion(text, path_video_simple, original_grey):
             emit_tracking_event("<!--search-update-->Vous tentez d'envahir un autre monde · Étendue : " + extent)
         return True
     if not fight and "invasion d'un autre monde" in text and 'terrassez' not in text:
+        prior_mode, prior_phase = mode_select, invasion_phase
         mode_select = 'Invasion'
         mode_detected = True
+        if prior_phase != 'loading' or prior_mode != 'Invasion':
+            invasion_host_window.loading(time.time(), prior_mode, prior_phase)
         if invasion_phase != 'loading':
             invasion_phase = 'loading'
+            if prior_phase != 'search' or prior_mode != 'Invasion':
+                invasion_connection_last_seen = None
+            invasion_roles_prepared = False
+            # A confirmed loading notification identifies a world transition.
+            # Keep current Steam peers, but discard roles from the old world
+            # before they can be displayed on participants in the new one.
+            try:
+                overlay_peer_roles.begin_invasion()
+                overlay_invasion_tracker.pending.clear()
+                invasion_roles_prepared = True
+            except Exception:
+                app.logger.exception('Unable to clear roles for invasion loading')
             emit_tracking_event("Invasion d'un autre monde…")
         return True
     if not fight and "invasion d'un autre monde" in text and 'terrassez' in text and 'hote des doigts' in text:
-        with invasion_host_peer_lock:
-            invasion_host_peer_id = None
-        fight = True
+        prior_mode, prior_phase = mode_select, invasion_phase
+        loading_was_detected = mode_select == 'Invasion' and invasion_phase == 'loading' and invasion_roles_prepared
+        invasion_roles_prepared = False
         mode_select = 'Invasion'
         mode_detected = True
         stape = 1
         invasion_phase = 'fight'
+        if prior_phase not in ('search', 'loading') or prior_mode != 'Invasion':
+            invasion_connection_last_seen = None
+        _cancel_invasion_return_stage()
         invasion_return_pending = None
         invasion_return_message = None
         match = re.search(r'terrassez\s+(.{1,80}?)\s*,\s*h[oô]te\s+des\s+doigts', original_text, re.IGNORECASE | re.DOTALL)
         opponent_name = ' '.join(match.group(1).split()) if match else ''
+        try:
+            # Loading already prepared this world. Reinitializing again could
+            # erase a concurrent association made for the same invasion.
+            if not loading_was_detected:
+                overlay_peer_roles.begin_invasion()
+                overlay_invasion_tracker.pending.clear()
+            overlay_peer_roles.observe_host(opponent_name, observed=True)
+        except Exception:
+            app.logger.exception('Unable to identify overlay invasion host')
         time_start = time.time()
+        invasion_host_window.fight(time_start, prior_mode, prior_phase)
+        fight = True
         fighter_find = fighters_exit = fighter_exit = error = want_annul = False
         wait_fighter = connexion_error = False
         mod_launch = 0
@@ -2027,8 +2460,12 @@ def handle_invasion(text, path_video_simple, original_grey):
     if not fight or mode_select not in ('Invasion', 'Defense'):
         return False
     if mode_select == 'Invasion':
-        victory = 'hote des doigts vaincu' in text and 'retour dans votre monde' in text
-        defeat = 'vous avez peri' in text and 'retour dans votre monde' in text
+        victory = (any('hote des doigts vaincu' in source and 'retour dans votre monde' in source
+                       for source in normalized_sources)
+                   or 'invasion_victory' in invasion_events)
+        defeat = (any('vous avez peri' in source and 'retour dans votre monde' in source
+                      for source in normalized_sources)
+                  or 'invasion_defeat' in invasion_events)
     else:
         name = ''.join(c for c in normalise_ocr(opponent_name) if c.isalnum())
         victory = False
@@ -2038,7 +2475,13 @@ def handle_invasion(text, path_video_simple, original_grey):
                 victory = True
                 break
         defeat = 'vous avez peri' in text
+    if mode_select == 'Invasion' and sum((victory, defeat, connection_problem)) > 1:
+        # Two OCR readings can disagree. Do not count either result until a
+        # subsequent frame identifies a consistent outcome.
+        return True
     if connection_problem and not (victory or defeat):
+        was_invasion = mode_select == 'Invasion'
+        _cancel_invasion_return_stage()
         apply_score(0, 0, 0, 0, 0, 0, 0, 1, 0)
         _finish_pvp_result('connection_error', datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
         fight = False
@@ -2048,19 +2491,43 @@ def handle_invasion(text, path_video_simple, original_grey):
         invasion_return_pending = None
         recent_invasion_no_result = None
         emit_tracking_event(error_message, unexpected=True)
+        if was_invasion:
+            invasion_connection_last_seen = time.monotonic()
+            _reset_invasion_after_connection_error()
         return True
     if mode_select == 'Invasion' and not (victory or defeat):
-        notice = invasion_return_notice(original_text)
+        notices = [notice for source in sources if (notice := invasion_return_notice(source))]
+        notice = max(notices, key=len) if notices else None
         if notice and (not invasion_return_message or len(notice) > len(invasion_return_message)):
             invasion_return_message = notice
-        if 'retour dans votre monde' in text and invasion_return_pending is None:
+        if ((any('retour dans votre monde' in source for source in normalized_sources) or notice is not None)
+                and invasion_return_pending is None):
             invasion_return_pending = time.monotonic()
+            try:
+                # Freeze roles on the first recognized return, not after the
+                # four-second wait during which Steam peers may disconnect.
+                invasion_return_stage = pvp_terminal_events.stage_return(steam_history, overlay_peer_roles)
+            except Exception:
+                invasion_return_stage = None
+                app.logger.exception('Unable to stage optional PvP return')
         # Leave time for the result to appear in the next OCR readings.
         if invasion_return_pending is not None and time.monotonic() - invasion_return_pending >= 4:
+            return_receipt, invasion_return_stage = invasion_return_stage, None
+            committed_return = False
+            if return_receipt:
+                try:
+                    pvp_departure_buffer.finish_session(steam_history)
+                    committed_return = pvp_terminal_events.commit_return(steam_history, return_receipt)
+                except Exception:
+                    app.logger.exception('Unable to commit optional PvP return')
             time_end = time.time()
             time_result = time_end - time_start
             apply_score(0, 0, 0, 0, 1, 0, 0, 0, 0)
-            _, steam_event_id, steam = _finish_pvp_result('no_result', datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
+            if committed_return:
+                _, steam_event_id, steam = _finish_pvp_result('no_result', datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                                                             pvp_result_event_id=return_receipt)
+            else:
+                _, steam_event_id, steam = _finish_pvp_result('no_result', datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
             fight = False
             stape = 0
             invasion_phase = 'finished'
@@ -2069,26 +2536,60 @@ def handle_invasion(text, path_video_simple, original_grey):
             invasion_return_message = None
             display_notice = localize_return_notice(notice, langue_select, source_locale=game_locale)
             rendered_notice = html.escape(display_notice if display_notice is not None else display_game_text(notice), quote=False).replace('\n', '<br>')
-            event_id = emit_tracking_event('<!--invasion-no-result-->' + rendered_notice, unexpected=True)
+            event_id = emit_tracking_event('<!--invasion-no-result-->' + rendered_notice)
             recent_invasion_no_result = {'id':event_id, 'deadline':time.monotonic() + 30,
                                          'message':message_text(rendered_notice),
-                                         'steam_event_id':steam_event_id, 'steam':steam} if event_id else None
+                                         'steam_event_id':steam_event_id, 'steam':steam,
+                                         'pvp_terminal_event_id':return_receipt} if event_id else None
             return True
     if victory or defeat:
+        if mode_select == 'Invasion' and not victory:
+            # Remember the host for display at the first confirmed result,
+            # before Steam can transfer lobby ownership after the death.
+            _freeze_finished_invasion_host()
+        _cancel_invasion_return_stage()
         invasion_return_pending = None
         time_end = time.time()
         time_result = time_end - time_start
-        candidate_steam_name = _pvp_steam_display_name()
+        invasion_finished = mode_select == 'Invasion'
+        now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        if invasion_finished and victory:
+            # The combined finalizer freezes the display, duration, and host
+            # event under one role snapshot before another Steam poll can
+            # change ownership. It also returns the unique Steam name, if
+            # one exists, before removing the active session.
+            result = _finish_pvp_result('victory', now)
+            candidate_steam_name = result[0] if result and result[0] else ''
+            fight = False
+            stape = 0
+            invasion_phase = 'finished'
+        else:
+            try:
+                steam_history.seal_pvp_duration()
+            except Exception:
+                app.logger.exception('Unable to capture Steam fight duration')
+            candidate_steam_name = _pvp_steam_display_name()
         game_name = (opponent_name or '').strip()
         if mode_select == 'Defense' and victory:
             _remember_defense_victory(game_name)
         steam_name = candidate_steam_name if victory and not game_name else ''
+        if invasion_finished and not victory:
+            # An invasion result must be frozen before encoding or writing a
+            # capture: Steam can transfer lobby ownership immediately after
+            # the host's death.  The counter still changes only after the
+            # capture has been saved successfully.
+            _finish_pvp_result('defeat', now)
+            fight = False
+            stape = 0
+            invasion_phase = 'finished'
         with open(path_video_simple, 'rb') as image_file:
             image = b64encode(image_file.read()).decode('utf-8')
-        now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         capture_id = add_capture(opponent_name, int(victory), int(defeat), 0, str(math.ceil(time_result)), now, mode_select, image, steam_name=steam_name)
         apply_score(int(victory), int(defeat), 0, 0, 0, 0, 0, 0, 0)
-        _finish_pvp_result('victory' if victory else 'defeat', now)
+        if not invasion_finished and mode_select == 'Defense' and victory and pvp_victory_event_id:
+            _finish_pvp_result('victory', now, pvp_result_event_id=pvp_victory_event_id)
+        elif not invasion_finished:
+            _finish_pvp_result('victory' if victory else 'defeat', now)
         captures_stats.append([victory, str(math.ceil(time_result)), now, mode_select, opponent_name, image, steam_name, capture_id])
         cv2.imwrite(path_finish_fight, original_grey)
         fight = False
@@ -2104,26 +2605,132 @@ def handle_invasion(text, path_video_simple, original_grey):
     return True
 
 
-def inventory_limit_item(text):
-    """Read the item named in the game's inventory limit notification."""
-    text = unicodedata.normalize('NFKC', text or '')
-    match = re.search(r"impossible\s+d['’]acqu[ée]rir\s+([^\r\n.]{1,100})", text, re.IGNORECASE)
-    if not match:
-        return None
-    item = ' '.join(match.group(1).split()).strip(' :;!…')
-    return item if any(c.isalnum() for c in item) else None
+def _inventory_warning_notice(readings, language):
+    """Accept only one unambiguous complete game notice from separate reads."""
+    notices = {}
+    for text in readings:
+        if not text:
+            continue
+        for notice in inventory_limit_notifications(text, language):
+            key = (notice['id'], normalise_ocr(notice.get('item') or ''))
+            notices.setdefault(key, notice)
+    return next(iter(notices.values())) if len(notices) == 1 else None
 
 
 def _arena_steam_display_name():
     """Best-effort Steam label; a missing profile must never stop tracking."""
     try:
+        _remember_arena_duelist()
         return steam_history.seal_arena_participant() or ''
     except Exception:
         app.logger.exception('Unable to read arena Steam participant')
         return ''
 
 
-def process_game_text(text_simple, path_video_simple, original_grey, notification_text=None):
+def _remember_arena_duelist():
+    """Keep the verified arena peer for presentation after the duel ends."""
+    try:
+        overlay_peer_roles.remember_arena_duelist_verified(
+            steam_history.active_arena_participant_id)
+    except Exception:
+        app.logger.exception('Unable to retain arena peer presentation')
+
+
+def _stage_defense_arrivals(primary, alternate=None):
+    """Keep first-reading candidates without treating them as confirmed roles."""
+    try:
+        overlay_peer_roles.stage_arrivals([
+            sighting for text in (primary, alternate)
+            for sighting in parse_sightings(text, 'Defense', True, in_combat=True)])
+    except Exception:
+        app.logger.exception('Unable to stage participant arrival candidates')
+
+
+def _close_unresolved_defense_for_new_activity():
+    """Finish a missed defense once, without guessing whether the host died."""
+    global fight, stape, invasion_phase, invasion_return_pending, invasion_return_message
+    global fighter_find, fighters_exit, fighter_exit, error, want_annul
+    global wait_fighter, connexion_error, mod_launch
+    apply_score(0, 0, 0, 0, 1, 0, 0, 0, 0)
+    _finish_pvp_result('no_result', datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
+    fight = False
+    stape = 0
+    invasion_phase = 'finished'
+    invasion_return_pending = None
+    invasion_return_message = None
+    fighter_find = fighters_exit = fighter_exit = False
+    error = want_annul = wait_fighter = connexion_error = False
+    mod_launch = 0
+    emit_tracking_event(correspondly_active[13], unexpected=True)
+
+
+def _defense_peers_observed_empty():
+    """A sustained healthy Steam absence is only a hint, never a result."""
+    return defense_peer_absence.sustained(time_start)
+
+
+def _defense_death_session():
+    """Separate a scored defense combat from an unscored world observation."""
+    if not (run_monitor and monitor_ready and not monitor_error and mode_detected and mode_select == 'Defense'):
+        return None
+    return time_start if fight else WAITING_DEFENSE
+
+
+def _observe_defense_death(observer, frame, session, model, image_path, grey, *, detected=None, known_death=False):
+    """Apply a fresh central banner only to the same defense context."""
+    if observer is None:
+        return
+    def active():
+        return session is not None and _defense_death_session() == session
+    if not active():
+        if (known_death and session is not None and session != WAITING_DEFENSE and
+                _defense_death_session() == WAITING_DEFENSE):
+            observer.combat_finished()
+        else:
+            observer.suspend()
+        return
+    if detected is None:
+        detected = observer.update(frame, session, game_locale, model)
+    elif not detected:
+        # The central OCR runs in parallel with the notification OCR. Its
+        # result may already be available without waiting for another frame.
+        detected = observer.poll(session, game_locale)
+    if detected:
+        if active() and observer.confirmation_fresh(session, game_locale):
+            if session == WAITING_DEFENSE:
+                # The player can die in their own world while a cooperator is
+                # present, without any invader or scored PvP combat. Preserve
+                # the game's text as a neutral event, without a fight result.
+                # emit_tracking_event localizes this catalog-backed key using
+                # the interface language, including translated UI-only packs.
+                banner = game_messages().get('frafr', {}).get('game:331305')
+                if banner:
+                    emit_tracking_event(html.escape(display_game_text(banner), quote=False), mode_override='Defense')
+            else:
+                handle_invasion('VOUS AVEZ PÉRI', image_path, grey)
+                if _defense_death_session() == WAITING_DEFENSE:
+                    observer.combat_finished()
+        else:
+            observer.suspend()
+
+
+def _missing_defense_frame(observer, capture_status, overlay_blocked):
+    """Keep an in-flight OCR only across a short, benign no-frame gap."""
+    if observer is None:
+        return
+    session = _defense_death_session()
+    if (isinstance(capture_status, dict) and capture_status.get('reason') == 'no_frame'
+            and not overlay_blocked and session is not None):
+        observer.missing_frame(session, game_locale)
+    elif ((overlay_blocked or (isinstance(capture_status, dict) and capture_status.get('reason') == 'overlay'))
+          and session is not None):
+        observer.suspend(reason='overlay')
+    else:
+        observer.suspend()
+
+
+def process_game_text(text_simple, path_video_simple, original_grey, notification_text=None, *, role_confirmation=None,
+                      search_absence_reliable=True):
     global array_stats
     global detect_text_active
     global error
@@ -2142,16 +2749,108 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
     global time_result
     global fighters_exit
     global fighter_exit
-    global mode_select, mode_detected, invasion_phase, invasion_search_extent, invasion_search_history_id
+    global mode_select, mode_detected, invasion_phase, invasion_search_extent, invasion_search_history_id, invasion_roles_prepared, invasion_failure_last_seen, invasion_connection_last_seen
     global invasion_return_pending, invasion_return_message
-    global sightings_revision, ally_summoning_last_seen, ally_summon_failure_last_seen, inventory_warning_seen
+    global sightings_revision, ally_summoning_last_seen, ally_summon_failure_last_seen, hunter_assistance_last_seen, hunter_assistance_last_kind, inventory_warning_seen
     global connexion_error
     # The original invasion/player detectors understand French notifications.
     # Preserve the source OCR as well: arena and on-screen capture logic still
     # consume the original language, while translated IDs supply PvP events.
+    raw_notification_readings = (text_simple, notification_text)
     recognized = [classify(text, game_locale) if text else []
-                  for text in (text_simple, notification_text)]
+                  for text in raw_notification_readings]
     events_by_source = [{item['event'] for item in events} for events in recognized]
+    assistance_events = set().union(*events_by_source) & {'hunter_assistance_enabled', 'hunter_assistance_disabled'}
+    # Contradictory OCR readings cannot establish which setting the player
+    # saw. Wait for a later unambiguous reading instead of fabricating order.
+    if len(assistance_events) == 1:
+        assistance_kind = next(iter(assistance_events))
+        assistance_id = '2120200' if assistance_kind == 'hunter_assistance_enabled' else '2120201'
+        notice = exact_hunter_notification(raw_notification_readings, game_locale, assistance_id=assistance_id)
+        if notice:
+            same_frame_events = set().union(*events_by_source)
+            other_activity = same_frame_events & {
+                'arena_started', 'arena_assembled', 'arena_waiting', 'arena_all_left',
+                'arena_victory', 'arena_defeat', 'arena_draw',
+                'invasion_search_near', 'invasion_search_any', 'invasion_loading',
+                'invasion_started', 'invasion_failed', 'invasion_victory', 'invasion_defeat',
+                'returned_to_world', 'hunter_victory', 'connection_error',
+            }
+            # Automatic hunter assistance applies to invasions of our own
+            # world. It establishes a provisional defense mode only while
+            # no mode or fight has already been identified; it does not
+            # start a combat or override stronger evidence from this frame.
+            if (assistance_kind == 'hunter_assistance_enabled' and
+                    run_monitor and monitor_ready and not monitor_error and
+                    not mode_detected and not fight and not other_activity and
+                    invasion_phase not in ('search', 'search_absent', 'loading', 'fight')):
+                mode_select, mode_detected = 'Defense', True
+            now = time.monotonic()
+            if (hunter_assistance_last_kind != assistance_kind or hunter_assistance_last_seen is None
+                    or now - hunter_assistance_last_seen > 8):
+                emit_tracking_event(html.escape(notice, quote=False).replace('\n', '<br>'))
+            hunter_assistance_last_seen = now
+            hunter_assistance_last_kind = assistance_kind
+    # Inventory and connection notices can coexist in one frame. Process
+    # their independent complete readings before a connection return ends
+    # this pass, without combining fragments from different OCR sources.
+    inventory_notice = _inventory_warning_notice(raw_notification_readings, game_locale)
+    if inventory_notice:
+        identifier, item = inventory_notice['id'], inventory_notice.get('item')
+        key = (identifier, normalise_ocr(item or ''))
+        now = time.monotonic()
+        if key not in inventory_warning_seen or now - inventory_warning_seen[key] > 12:
+            if identifier == 'dialogue:334520':
+                notice = game_messages()['frafr'][identifier]
+                emit_tracking_event(html.escape(display_game_text(notice), quote=False).replace('\n', '<br>'))
+            else:
+                safe_item = html.escape(item.replace(',', ' '))
+                partial = ' en totalité' if identifier == 'dialogue:334511' else ''
+                emit_tracking_event('Impossible d’acquérir ' + safe_item + partial + '.<br><span class="inventory-warning">Pensez à retirer une partie de cet objet de votre inventaire ou de votre stockage pour ne pas gêner la détection.</span>')
+        inventory_warning_seen[key] = now
+    # A connection error can occur during loading, before the invasion-start
+    # notification ever marks a combat as active. Recognize the complete
+    # catalogued notice from one OCR source; do not combine separate fragments
+    # or manufacture a combat, result, score, or Steam encounter.
+    connection_notice = any('connection_error' in events for events in events_by_source)
+    if not fight and connection_notice:
+        same_frame_events = set().union(*events_by_source)
+        if same_frame_events & {'invasion_search_near', 'invasion_search_any', 'invasion_loading',
+                                'invasion_started', 'invasion_victory', 'invasion_defeat',
+                                'invasion_failed', 'defense_invaded', 'ally_summoning',
+                                'ally_joined', 'arena_started', 'arena_assembled', 'arena_waiting',
+                                'arena_all_left', 'arena_victory', 'arena_defeat', 'arena_draw',
+                                'hunter_victory', 'player_died'}:
+            # Separate OCR readings can disagree about the current activity.
+            # Wait for an unambiguous frame rather than ending an unproven
+            # invasion or manufacturing a result from conflicting text.
+            return
+        canonical_error = 'Une erreur de connexion est survenue.<br>Retour dans votre monde…'
+        if mode_select == 'Invasion' and recent_invasion_no_result:
+            if handle_invasion(canonical_error.replace('<br>', '\n'), path_video_simple, original_grey):
+                return
+        now = time.monotonic()
+        known_invasion = bool(mode_detected and mode_select == 'Invasion')
+        if invasion_connection_last_seen is None or now - invasion_connection_last_seen > 8:
+            emit_tracking_event(canonical_error, mode_override='Invasion' if known_invasion else 'Unknown')
+        invasion_connection_last_seen = now
+        if mode_select == 'Invasion':
+            _reset_invasion_after_connection_error()
+        return
+    invasion_failed = any('invasion_failed' in events for events in events_by_source)
+    if invasion_failed and not fight:
+        now = time.monotonic()
+        if invasion_failure_last_seen is None or now - invasion_failure_last_seen > 8:
+            # Failure to join is not a combat and must not create a score or
+            # a participant result. A new search re-arms this notification.
+            mode_select, mode_detected = 'Invasion', True
+            invasion_phase, invasion_roles_prepared = None, False
+            invasion_search_extent = invasion_search_history_id = None
+            invasion_search_visibility.reset()
+            invasion_host_window.reset()
+            emit_tracking_event("Échec de l'invasion.<br>Impossible de rejoindre la session.", mode_override='Invasion')
+        invasion_failure_last_seen = now
+        return
     summon_failed = any('ally_summon_failed' in events for events in events_by_source)
     arena_all_left = any('arena_all_left' in events for events in events_by_source)
     if game_locale != 'frafr':
@@ -2161,57 +2860,111 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
             text_simple = (text_simple or '') + '\n' + '\n'.join(first)
         if second:
             notification_text = (notification_text or '') + '\n' + '\n'.join(second)
+    sighting_primary, sighting_alternate = text_simple, notification_text
+    if role_confirmation:
+        # Two same-frame readings are evidence only for participant roles;
+        # scoring and combat transitions keep their original primary input.
+        sighting_primary = (text_simple or '') + '\n' + role_confirmation[0]
+        sighting_alternate = (notification_text or '') + '\n' + role_confirmation[1]
     arena_markers = {'arena_started', 'arena_assembled', 'arena_waiting'}
     primary_arena = bool(events_by_source[0] & arena_markers)
     secondary_arena = bool(events_by_source[1] & arena_markers)
     defense_result = bool((events_by_source[0] | events_by_source[1]) &
                           {'invader_died', 'player_died', 'invasion_defeat', 'connection_error'})
+    defense_result_with_new_invasion = bool(fight and mode_select == 'Defense' and defense_result and
+        (events_by_source[0] | events_by_source[1]) &
+        {'invasion_search_near', 'invasion_search_any', 'invasion_loading', 'invasion_started'})
+    invasion_events = events_by_source[0] | events_by_source[1]
+    invasion_transition = bool(invasion_events & {'invasion_loading', 'invasion_started'})
+    if not invasion_transition and invasion_events & {'invasion_search_near', 'invasion_search_any'}:
+        # A previous search notification can linger while the world is being
+        # invaded. Only use it with a healthy, empty Steam observation. A
+        # completed loading/start notice is stronger and does not rely on
+        # Steam: the new world's participants may already be connected.
+        invasion_transition = _defense_peers_observed_empty() if fight and mode_select == 'Defense' else False
+    if fight and mode_select == 'Defense' and invasion_transition and not defense_result:
+        _close_unresolved_defense_for_new_activity()
+    conflicting_invasion = bool(invasion_events & {
+        'invasion_search_near', 'invasion_search_any', 'invasion_loading', 'invasion_started',
+    }) or "vous tentez d'envahir un autre monde" in normalise_ocr(
+        '\n'.join(text or '' for text in raw_notification_readings)).replace('’', "'")
+    if not fight and invasion_phase in ('search', 'search_absent') and not conflicting_invasion and (
+            arena_all_left or ((primary_arena or secondary_arena) and not defense_result)):
+        # A confirmed different activity invalidates the remembered search,
+        # rather than letting it leak across world transitions.
+        invasion_phase = None
+        invasion_search_extent = None
+        invasion_search_history_id = None
+        invasion_search_visibility.reset()
+        invasion_host_window.reset()
     if (primary_arena or secondary_arena) and not defense_result:
         if fight and mode_select == 'Defense':
             # A complete, catalogued arena notification identifies a new
             # activity even if the preceding defense result was missed.
             # Close the earlier combat without inventing its outcome.
-            apply_score(0, 0, 0, 0, 1, 0, 0, 0, 0)
-            _finish_pvp_result('no_result', datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
-            fight = False
-            stape = 0
-            invasion_phase = 'finished'
-            invasion_return_pending = None
-            invasion_return_message = None
-            fighter_find = fighters_exit = fighter_exit = False
-            error = want_annul = wait_fighter = connexion_error = False
-            mod_launch = 0
-            emit_tracking_event(correspondly_active[13], unexpected=True)
+            _close_unresolved_defense_for_new_activity()
         # The arena detector below historically reads only the main OCR text.
         # Use a separately recognized second reading when it is the only one
         # that contains a complete arena notification.
         if not fight and secondary_arena and not primary_arena:
             text_simple = (text_simple or '') + '\n' + (notification_text or '')
-    item = inventory_limit_item(notification_text) or inventory_limit_item(text_simple)
-    if item:
-        key = normalise_ocr(item)
-        now = time.monotonic()
-        if key not in inventory_warning_seen or now - inventory_warning_seen[key] > 12:
-            safe_item = html.escape(item.replace(',', ' '))
-            emit_tracking_event('Impossible d’acquérir ' + safe_item + '.<br><span class="inventory-warning">Pensez à retirer une partie de cet objet de votre inventaire ou de votre stockage pour ne pas gêner la détection.</span>')
-        inventory_warning_seen[key] = now
     combined_ocr = normalise_ocr((text_simple or "") + "\n" + (notification_text or "")).replace("’", "'")
-    if run_monitor and 'a envahi votre monde' in combined_ocr:
+    in_other_world = ((fight and mode_select in ('Invasion', 'Arena')) or
+                      (mode_select == 'Invasion' and invasion_phase in ('loading', 'fight')))
+    if run_monitor and not in_other_world:
+        # Freeze the candidate snapshot at the first readable notification;
+        # a later Steam arrival must not erase that evidence while OCR confirms.
+        _stage_defense_arrivals(sighting_primary, sighting_alternate)
+    elif run_monitor and fight and mode_detected and mode_select == 'Invasion':
+        try:
+            overlay_peer_roles.stage_arrivals([
+                sighting for text in (sighting_primary, sighting_alternate)
+                for sighting in parse_sightings(text, 'Invasion', True, in_combat=True)])
+        except Exception:
+            app.logger.exception('Unable to stage invasion participant arrivals')
+    role_ocr = normalise_ocr((sighting_primary or '') + '\n' + (sighting_alternate or ''))
+    if run_monitor and not in_other_world and 'a envahi votre monde' in role_ocr:
         # This explicit notification identifies an invader even before the
         # tracking mode has been established. Keep it separate from tracking
         # decisions and require the same OCR confirmation as other sightings.
+        # An invasion or arena already in progress is a different world: a
+        # co-invader there is not evidence that our world is being defended.
         try:
-            arrivals = overlay_invasion_tracker.observe(text_simple, notification_text, 'Defense', True, in_combat=True)
+            arrivals = overlay_invasion_tracker.observe(sighting_primary, sighting_alternate, 'Defense', True, in_combat=True)
             for arrival in arrivals:
                 if arrival['role'] == 'invader' and arrival['event'] == 'invaded':
                     overlay_peer_roles.observe(arrival)
+                    _capture_live_defense_roles()
         except Exception:
             app.logger.exception('Unable to identify overlay invader')
     search_visible = "vous tentez d'envahir un autre monde" in combined_ocr
-    if invasion_search_visibility.observe(invasion_phase == 'search' and not fight, search_visible, time.monotonic()):
-        invasion_phase = None
-        invasion_search_extent = None
-        invasion_search_history_id = None
+    search_context = invasion_phase in ('search', 'search_absent') and not fight
+    search_resumed = (search_context and search_absence_reliable and search_visible
+                      and invasion_search_visibility.awaiting_visible)
+    if invasion_search_visibility.observe(search_context, search_visible, time.monotonic(),
+                                           absence_reliable=search_absence_reliable):
+        # A missing OCR reading cannot prove that matchmaking was cancelled:
+        # the same game notice can reappear while one search is still running.
+        # Resume the search and its existing history entry, but start a fresh
+        # lobby-evidence window because its ownership may have changed.
+        invasion_host_window.search(time.time())
+        invasion_phase = 'search'
+    elif invasion_phase == 'search' and invasion_search_visibility.absence_confirmed:
+        invasion_host_window.reset()
+        # A sustained reliable absence ends the active search for combat
+        # logic, but preserves its history identity until the next evidence.
+        invasion_phase = 'search_absent'
+    elif invasion_phase == 'search_absent' and search_visible:
+        # A gap or focus change made the apparent absence inconclusive.
+        if search_absence_reliable:
+            invasion_host_window.search(time.time())
+        else:
+            invasion_host_window.reset()
+        invasion_phase = 'search'
+    elif invasion_phase == 'search' and search_resumed:
+        # A search seen after a focus change can begin a fresh lobby-evidence
+        # window even when its history entry remains the same.
+        invasion_host_window.search(time.time())
     if summon_failed:
         now = time.monotonic()
         if ally_summon_failure_last_seen is None or now - ally_summon_failure_last_seen > 8:
@@ -2225,17 +2978,95 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
                 mode_detected = True
             emit_tracking_event("Invocation de l’allié…")
         ally_summoning_last_seen = now
-    for sighting in sighting_tracker.observe(text_simple, notification_text, mode_select, mode_detected, in_combat=fight):
+    confirmed_defense_deaths = []
+    # Keep an identified game template only with the matching pending hunter
+    # sighting and this exact world. A noisy second OCR frame may confirm the
+    # name without retaining the original wording.
+    try:
+        stage_templates = getattr(sighting_tracker, 'stage_hunter_templates', None)
+        world_context = getattr(overlay_peer_roles, 'hunter_notice_context', None)
+        if callable(stage_templates) and callable(world_context):
+            stage_templates(hunter_notification_templates(raw_notification_readings, game_locale),
+                            (game_locale, world_context()))
+    except Exception:
+        app.logger.exception('Unable to stage optional hunter notification template')
+    for sighting in sighting_tracker.observe(sighting_primary, sighting_alternate, mode_select, mode_detected, in_combat=fight):
+        exact_hunter_arrival = None
+        if sighting.get('role') == 'hunter' and sighting.get('event') == 'joined':
+            if sighting.get('_hunter_game_ambiguous'):
+                continue
+            template = sighting.get('_hunter_game_template')
+            exact_hunter_arrival = (template.replace('<?joinName?>', sighting.get('name', ''))
+                                    if isinstance(template, str) else
+                                    exact_hunter_notification(raw_notification_readings, game_locale,
+                                                              name=sighting.get('name')))
+            if exact_hunter_arrival is None:
+                # Do not record a player from an incomplete or ambiguous OCR
+                # phrase, nor replace it with a guessed game notification.
+                continue
+        is_invader_death = sighting.get('role') == 'invader' and sighting.get('event') == 'died'
+        is_cooperator_death = (sighting.get('role') == 'cooperator' and sighting.get('event') == 'died'
+                               and sighting.get('mode') == 'Invasion' and sighting.get('relation') == 'opponent')
+        is_participant_death = (sighting.get('event') == 'died' and
+                                sighting.get('role') in ('invader', 'ally', 'hunter', 'cooperator') and
+                                sighting.get('mode') in ('Invasion', 'Defense'))
+        recorded = None
+        if is_participant_death:
+            departure_marker = pvp_departure_buffer.begin_death()
+            death_snapshot = {}
+            try:
+                # Deduplicate first, then snapshot roles before observe()
+                # retires the defeated invader's existing binding.
+                clear_recorded_sighting_identity()
+                recorded = record_sighting(sighting)
+                if recorded and run_monitor:
+                    death_id, death_at = str(uuid.uuid4()), time.time()
+                    if is_invader_death:
+                        _record_defense_death(sighting, recorded_sighting_identity(),
+                                              event_id=death_id, occurred_at=death_at)
+                    elif is_cooperator_death:
+                        _record_invasion_cooperator_death(sighting, recorded_sighting_identity(),
+                                                           event_id=death_id, occurred_at=death_at)
+                    accepted_pvp = _record_pvp_participant_death(sighting, recorded_sighting_identity(), death_id, death_at,
+                                                                  captured=death_snapshot)
+                    if (accepted_pvp and sighting.get('mode') == 'Defense'
+                            and sighting.get('role') == 'invader'
+                            and sighting.get('relation') == 'opponent'):
+                        name = ''.join(char for char in normalise_ocr(sighting.get('name') or '') if char.isalnum())
+                        if name:
+                            confirmed_defense_deaths.append((name, death_id))
+            except Exception:
+                recorded = False
+                app.logger.exception('Unable to record player sighting')
+            finally:
+                # Unknown or ambiguous victim: suppress nearby exits instead
+                # of manufacturing a second, possibly identical event.
+                pvp_departure_buffer.finish_death(steam_history, departure_marker,
+                                                  death_snapshot.get('subject_steam_id'))
+        elif sighting.get('event') in ('left', 'dismissed', 'completed'):
+            try:
+                # The name binding may be retired by observe() below, so
+                # freeze a confirmed departure before updating the overlay.
+                recorded = record_sighting(sighting)
+                if recorded and run_monitor and mode_detected:
+                    pvp_departure_buffer.stage_confirmed(steam_history, overlay_peer_roles,
+                                                         mode_select, sighting)
+            except Exception:
+                recorded = False
+                app.logger.exception('Unable to stage optional player departure')
         if run_monitor:
             try:
                 overlay_peer_roles.observe(sighting)
+                _capture_live_defense_roles()
             except Exception:
                 app.logger.exception('Unable to update overlay player role')
         try:
             if sighting['role'] == 'ally' and not fight:
                 mode_select = 'Defense'
                 mode_detected = True
-            if record_sighting(sighting):
+            if recorded is None:
+                recorded = record_sighting(sighting)
+            if recorded:
                 _remember_defense_reentry(sighting)
                 _bump_sightings_revision()
                 role = {'ally': 'Allié', 'cooperator': 'Allié adverse',
@@ -2244,7 +3075,12 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
                     role = 'Autre envahisseur'
                 role += {'joined': ' arrivé', 'summoning': ' en cours d’invocation',
                          'left': ' reparti', 'dismissed': ' renvoyé dans son monde', 'died': ' mort', 'invaded': ' arrivé'}.get(sighting['event'], ' observé')
-                if sighting['role'] == 'hunter' and sighting['event'] == 'completed':
+                if (sighting['role'] == 'invader' and sighting['relation'] == 'opponent'
+                        and sighting['mode'] == 'Defense' and sighting['event'] == 'invaded'):
+                    message = html.escape(sighting['name'].replace(',', ' ')) + ' a envahi votre monde'
+                elif exact_hunter_arrival is not None:
+                    message = html.escape(exact_hunter_arrival, quote=False).replace('\n', '<br>')
+                elif sighting['role'] == 'hunter' and sighting['event'] == 'completed':
                     message = ("Son objectif accompli, le Chasseur " + html.escape(sighting['name']) +
                                " s'en est retourné dans son monde.")
                 else:
@@ -2261,17 +3097,67 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
                     _untracked_defense_victory(sighting, path_video_simple)
         except Exception:
             app.logger.exception('Unable to record player sighting')
+    # A legacy defense score may refer to exactly one separately confirmed
+    # invader death in this same OCR processing pass. Carry its UUID only
+    # when the game name matches the tracked opponent without ambiguity.
+    defense_event_id = None
+    if fight and mode_select == 'Defense' and opponent_name:
+        target = _defense_name_key(opponent_name)
+        matches = [ident for name, ident in confirmed_defense_deaths if name == target]
+        if target and len(matches) == 1:
+            defense_event_id = matches[0]
+    defense_event_kwargs = {'pvp_victory_event_id': defense_event_id} if defense_event_id else {}
+    def resume_invasion_after_defense_result():
+        # Two readings from the same frame can show the old result and the
+        # new activity. Process the confirmed result first, then replay only
+        # the reading containing the new catalogued invasion notification.
+        if not defense_result_with_new_invasion or mode_select != 'Defense':
+            return
+        result_events = invasion_events & {'invader_died', 'player_died', 'invasion_defeat', 'connection_error'}
+        if fight and result_events == {'invader_died'} and invasion_transition:
+            # A different invader may have died without resolving the
+            # tracked opponent. That independent result was already handled
+            # above; the confirmed new activity still closes the old fight.
+            _close_unresolved_defense_for_new_activity()
+        if fight:
+            return
+        for index, source in enumerate((text_simple, notification_text)):
+            if source and events_by_source[index] & {'invasion_search_near', 'invasion_search_any',
+                                                     'invasion_loading', 'invasion_started'}:
+                if handle_invasion(source, path_video_simple, original_grey):
+                    return
     if fight and mode_select == 'Invasion':
-        # Check both OCR readings together before interpreting a return.
-        handle_invasion((text_simple or '') + '\n' + (notification_text or ''), path_video_simple, original_grey)
+        # Keep readings separate so fragments from different sources cannot
+        # combine into a victory, defeat, or connection error.
+        handle_invasion(text_simple or '', path_video_simple, original_grey,
+                        secondary_text=notification_text or '')
         return
-    if notification_text and handle_invasion(notification_text, path_video_simple, original_grey):
+    if notification_text and handle_invasion(notification_text, path_video_simple, original_grey, **defense_event_kwargs):
+        if search_visible and not search_absence_reliable and not fight and invasion_phase == 'search':
+            invasion_search_visibility.suspend()
+            invasion_host_window.reset()
         if fight and mode_select in ('Invasion', 'Defense'):
-            handle_invasion(text_simple, path_video_simple, original_grey)
+            handle_invasion(text_simple, path_video_simple, original_grey, **defense_event_kwargs)
+        resume_invasion_after_defense_result()
         return
-    if handle_invasion(text_simple, path_video_simple, original_grey):
+    if handle_invasion(text_simple, path_video_simple, original_grey, **defense_event_kwargs):
+        resume_invasion_after_defense_result()
+        if search_visible and not search_absence_reliable and not fight and invasion_phase == 'search':
+            invasion_search_visibility.suspend()
+            invasion_host_window.reset()
         return
     if not fight and (arena_all_left or any(kmp_search(detect_text_active[i], text_simple) != -1 for i in (0, 3, 7, 13))):
+        invasion_host_window.reset()
+        if invasion_phase == 'search_absent':
+            invasion_phase = None
+            invasion_search_extent = None
+            invasion_search_history_id = None
+            invasion_search_visibility.reset()
+        if mode_select != 'Arena':
+            try:
+                overlay_peer_roles.begin_arena()
+            except Exception:
+                app.logger.exception('Unable to clear overlay roles for arena')
         mode_select = 'Arena'
         mode_detected = True
     
@@ -2399,6 +3285,7 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
             stape += 1
             time_start = time.time()
             try:
+                overlay_peer_roles.begin_arena()
                 steam_history.begin_arena()
             except Exception:
                 app.logger.exception('Unable to associate arena Steam participants')
@@ -2553,8 +3440,9 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
 
 
 
-def monitor(ocr_executor):
-    global capture_session
+def monitor(ocr_executor, death_observer=None):
+    global capture_session, death_observer_diagnostic
+    death_observer_diagnostic = death_observer if isinstance(death_observer, DefenseDeathObserver) else None
     capture_session = capture_backend.CaptureSession(capture_backend.load())
    
 
@@ -2590,6 +3478,7 @@ def monitor(ocr_executor):
      
     ever_game_visible = False
     overlay_detector = steam_overlay.OverlayDetector()
+    participant_verifier = game_ocr.ParticipantNotificationVerifier()
     last_preview_key = None
     last_preview_box = None
     last_preview_pixels = None
@@ -2645,6 +3534,13 @@ def monitor(ocr_executor):
             game_windows = [(window, title) for window, title in window_titles if 'ELDEN RING' in title.upper()]
             foreground_hwnd = get_foreground_window()
             game_in_foreground = bool(game_windows) and get_window_text(foreground_hwnd) == "ELDEN RING™"
+            if not game_in_foreground and invasion_phase in ('search', 'search_absent') and not fight:
+                # This must happen even if no frame is captured while the game
+                # is hidden; an absence cannot span an unobserved focus change.
+                invasion_search_visibility.suspend()
+                # The player may have started a different attempt while the
+                # window was hidden; older lobby ownership is no longer safe.
+                invasion_host_window.reset()
             game_hwnd = next((window._hWnd for window, title in game_windows if title == "ELDEN RING™"), None)
             overlay_window = bool(game_hwnd and not game_in_foreground and
                                   steam_overlay.is_steam_overlay_window(foreground_hwnd, game_hwnd))
@@ -2653,6 +3549,7 @@ def monitor(ocr_executor):
             # Pause immediately on a candidate overlay, before confirmation.
             captured_frame = capture_session.capture(game_hwnd, active_capture_display,
                                                       overlay_detector.capture_blocked)
+            captured_at = time.monotonic() if captured_frame is not None else None
             capture_available = captured_frame is not None
             if capture_available:
                 _use_capture_geometry(captured_frame)
@@ -2662,11 +3559,34 @@ def monitor(ocr_executor):
                     with preview_condition:
                         game_detected = True
                         preview_condition.notify_all()
-                else:
+                if game_detected:
                    
                     
                     if monitor_user_img == True or monitor_user_lvl == True:
                         sub_monitor(captured_frame.image)
+                    # Remember the exact defense that was active when this
+                    # frame was acquired. Never attach a late banner to a
+                    # defense that started during its notification OCR.
+                    defense_frame_session = (_defense_death_session()
+                                             if not overlay_detector.capture_blocked else None)
+                    defense_frame = None
+                    if defense_frame_session is not None and death_observer is not None:
+                        if captured_frame.backend == 'wgc':
+                            defense_frame = game_frame_for_death(captured_frame, None, None)
+                        elif captured_frame.backend == 'screen' and capture_display.foreground_game(game_hwnd):
+                            defense_frame = game_frame_for_death(captured_frame, active_capture_display,
+                                                                 capture_display.window_state(game_hwnd))
+                        if defense_frame is None:
+                            defense_frame_session = None
+                    # Schedule the central OCR immediately on this frame.
+                    # Its decision is applied only after the normal OCR so
+                    # a simultaneous confirmed notification has priority.
+                    game_model = game_language.LANGUAGES[game_locale][1]
+                    death_detected = None
+                    if defense_frame_session is not None and defense_frame is not None:
+                        death_detected = death_observer.update(defense_frame, defense_frame_session,
+                                                               game_locale, game_model,
+                                                               captured_at=captured_at)
                     
              
             
@@ -2686,7 +3606,6 @@ def monitor(ocr_executor):
                     # only this revision, without sending the image twice.
                     preview_revision = _publish_preview_frame(image_b64, None)
                     #Extract text from image
-                    game_model = game_language.LANGUAGES[game_locale][1]
                     ocr_data = game_ocr_data_config()
                     frame_manual = notification_manual_mode
                     frame_locked = None if frame_manual else notification_locked_bounds
@@ -2698,6 +3617,7 @@ def monitor(ocr_executor):
                     notification_grey = cv2.cvtColor(np.array(notification_image.convert('RGB')), cv2.COLOR_RGB2GRAY)
                     text_simple, positioned = recognize_game_frame(notification_grey, game_model, ocr_data, reader=ocr_executor)
                     detected_box = None
+                    events = []
                     try:
                         combined = text_simple
                         events = classify(combined, game_locale)
@@ -2723,7 +3643,39 @@ def monitor(ocr_executor):
                         # The optional automatic zone and preview must not interrupt tracking.
                         app.logger.exception('Unable to prepare notification event preview')
                     _publish_preview_box(preview_revision, detected_box)
-                    process_game_text(text_simple, path_video_simple, original_grey)
+                    role_confirmation = None
+                    in_other_world = ((fight and mode_select in ('Invasion', 'Arena')) or
+                                      (mode_select == 'Invasion' and invasion_phase in ('loading', 'fight')))
+                    if not in_other_world:
+                        # The optional second OCR read can overlap another
+                        # Steam arrival: keep the first reading's candidates.
+                        _stage_defense_arrivals('\n'.join(game_notification_messages(text_simple or '', game_locale)))
+                    elif fight and mode_detected and mode_select == 'Invasion':
+                        # Freeze the initial Steam snapshot before an optional
+                        # second read can overlap a new peer connection.
+                        try:
+                            overlay_peer_roles.stage_arrivals([
+                                sighting for text in game_notification_messages(text_simple or '', game_locale)
+                                for sighting in parse_sightings(text, 'Invasion', True, in_combat=True)])
+                        except Exception:
+                            app.logger.exception('Unable to stage invasion participant arrivals')
+                    if not in_other_world or (fight and mode_detected and mode_select == 'Invasion'):
+                        role_confirmation = participant_verifier.confirm(
+                            events, game_locale, notification_grey,
+                            lambda image: recognize_game_frame(image, game_model, ocr_data,
+                                                               reader=ocr_executor, optional=True)[0],
+                            primary_text=text_simple)
+                    process_game_text(text_simple, path_video_simple, original_grey, role_confirmation=role_confirmation,
+                                      search_absence_reliable=game_in_foreground)
+                    # Notification results have priority over a simultaneous
+                    # central banner. Only apply a fresh, independently read
+                    # death to the same still-active defense.
+                    _observe_defense_death(death_observer, defense_frame, defense_frame_session,
+                                           game_model, path_video_simple, original_grey,
+                                           detected=death_detected,
+                                           known_death=(any(item.get('event') in ('player_died', 'invasion_defeat')
+                                                            for item in events) or
+                                                        'vous avez peri' in normalise_ocr(text_simple or '')))
                 
                 # try:
                 #     # Result(text_simple, "")
@@ -2740,6 +3692,8 @@ def monitor(ocr_executor):
                     cv2.destroyAllWindows()
                     break
             else:
+                _missing_defense_frame(death_observer, capture_session.status,
+                                       overlay_detector.capture_blocked)
                 notify_hidden = False
                 last_preview_key, last_preview_box, last_preview_pixels = None, None, None
                 with preview_condition:

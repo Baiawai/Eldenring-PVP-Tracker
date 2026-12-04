@@ -42,6 +42,53 @@ class SteamObservationExportTest(unittest.TestCase):
             items, _, _ = steam_observation_export.page(self.db, decrypt=lambda value: value)
             self.assertNotIn('country_code', items[0])
 
+    def test_defense_role_requires_exact_evidence_and_outcome_permission(self):
+        metadata = {'id': '76561198000000003', 'name': 'Peer', 'peer_role': 'invader',
+                    'peer_role_basis': 'session_inference_v1', 'outcome': 'victory',
+                    'result_scope': 'tracker_encounter_v1'}
+        self.db.execute("INSERT INTO detection_history VALUES (3,'2026-11-03 10:00:00','Defense','steam_encounter',?)",
+                        (json.dumps(metadata).encode(),))
+        rows, _, _ = steam_observation_export.page(self.db, decrypt=lambda value: value)
+        self.assertNotIn('peer_role', rows[-1])
+        rows, _, _ = steam_observation_export.page(self.db, decrypt=lambda value: value, include_outcomes=True)
+        self.assertEqual((rows[-1]['peer_role'], rows[-1]['peer_role_basis']), ('invader', 'session_inference_v1'))
+        for role, basis, mode in [('invader', None, 'Defense'), ('ally', 'session_inference_v1', 'Defense'),
+                                  ('invader', 'operator_confirmed_v1', 'Defense'), ('invader', 'session_inference_v1', 'Invasion'),
+                                  ('invader', 'session_inference_v1', 'Arena')]:
+            metadata.update(peer_role=role, peer_role_basis=basis)
+            self.db.execute('UPDATE detection_history SET mode=?,metadata=? WHERE id=3', (mode, json.dumps(metadata).encode()))
+            rows, _, _ = steam_observation_export.page(self.db, decrypt=lambda value: value, include_outcomes=True)
+            self.assertNotIn('peer_role', rows[-1], (role, basis, mode))
+        metadata.update(peer_role='invader', peer_role_basis='session_inference_v1')
+        metadata.pop('result_scope')
+        self.db.execute('UPDATE detection_history SET mode=?,metadata=? WHERE id=3', ('Defense', json.dumps(metadata).encode()))
+        rows, _, _ = steam_observation_export.page(self.db, decrypt=lambda value: value, include_outcomes=True)
+        self.assertNotIn('peer_role', rows[-1])
+
+    def test_role_observation_is_retried_until_server_explicitly_supports_it(self):
+        metadata = {'id': '76561198000000003', 'name': 'Peer', 'peer_role': 'invader',
+                    'peer_role_basis': 'session_inference_v1', 'outcome': 'victory',
+                    'result_scope': 'tracker_encounter_v1'}
+        self.db.execute("INSERT INTO detection_history VALUES (3,'2026-11-03 10:00:00','Defense','steam_encounter',?)",
+                        (json.dumps(metadata).encode(),))
+        state = sqlite3.connect(':memory:')
+        self.addCleanup(state.close)
+        batches = []
+        def run(support):
+            def send(items):
+                batches.append(items)
+                return {'accepted': [item['event_id'] for item in items], 'peer_role_supported': support,
+                        'session_host_supported': True}
+            return steam_observation_export.sync_page(self.db, state, 'local', 0, decrypt=lambda value: value,
+                        send=send, allowed=lambda: True, include_outcomes=True)
+        run(False)
+        self.assertIsNone(state.execute('SELECT digest FROM observation_ack WHERE event_id=3').fetchone())
+        run(True)
+        self.assertEqual([item['event_id'] for item in batches[-1]], [3])
+        self.assertIsNotNone(state.execute('SELECT digest FROM observation_ack WHERE event_id=3').fetchone())
+        run(True)
+        self.assertEqual(len(batches), 2)
+
     def setUp(self):
         self.db = sqlite3.connect(':memory:')
         self.addCleanup(self.db.close)

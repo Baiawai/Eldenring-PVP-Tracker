@@ -318,6 +318,64 @@ class CharacterServiceTests(unittest.TestCase):
         self.assertTrue(result['success'])
         self.assertEqual([item[0] for item in seen], ['freeze', 'consent'])
 
+    def test_service_revoke_and_regrant_invalidates_pending_ping(self):
+        namespace = LeaderboardNamespace.development('http://127.0.0.1:8000')
+        self.service.namespace, self.service._scope = namespace, {'namespace': namespace}
+        saved = {'id': IDENT, 'account_id': ACCOUNT, 'slot_index': 0, 'name': 'Fictif', 'level': 42}
+        observed = {'characters': [{'slot_index': 0, 'candidates': [{'id': IDENT, 'match': 'consistent_unverified'}]}],
+                    'known_characters': [], 'selected_id': IDENT}
+        with closing(sqlite3.connect(self.root / 'isolated.db')) as db, db:
+            db.execute('CREATE TABLE tracker_characters(id TEXT PRIMARY KEY)')
+            db.execute('INSERT INTO tracker_characters VALUES(?)', (IDENT,))
+        ready = self.service.refresh()
+        invalidations = []
+        def invalidate():
+            self.assertTrue(self.ranking._CHARACTER_SELECTION_LOCK.locked())
+            invalidations.append(1)
+        history = types.SimpleNamespace(invalidate_peer_ping_authorization=invalidate)
+        with patch.dict('sys.modules', {'application.steam_history': history}), \
+             patch('application.character_service.character_profiles.selected', return_value=saved), \
+             patch('application.character_service.character_profiles.selected_on_connection', return_value=saved), \
+             patch('application.character_service.character_profiles.observe', return_value=observed), \
+             patch.object(self.service, '_prepare_selected_scoped'), \
+             patch.object(self.service, '_freeze_legacy_for_local_consent'), \
+             patch.object(self.service, '_status_locked', return_value={}):
+            request = {'character_id': IDENT, 'consent': False, 'snapshot_token': ready['snapshot_token']}
+            self.service.set_consent(request)
+            self.assertEqual(invalidations, [1])
+            request['consent'] = True
+            self.service.set_consent(request)
+            self.assertEqual(invalidations, [1, 1])
+
+    def test_selection_revoke_and_regrant_invalidates_pending_ping(self):
+        namespace = LeaderboardNamespace.development('http://127.0.0.1:8000')
+        self.service.namespace, self.service._scope = namespace, {'namespace': namespace}
+        with closing(sqlite3.connect(self.root / 'isolated.db')) as db, db:
+            db.execute('CREATE TABLE tracker_characters(id TEXT PRIMARY KEY)')
+            db.execute('INSERT INTO tracker_characters VALUES(?)', (IDENT,))
+        invalidations = []
+        def invalidate():
+            self.assertTrue(self.ranking._CHARACTER_SELECTION_LOCK.locked())
+            invalidations.append(1)
+        def select(path, summary, slot, **kwargs):
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute('BEGIN IMMEDIATE')
+                kwargs['on_selected'](db, IDENT)
+            return IDENT
+        history = types.SimpleNamespace(invalidate_peer_ping_authorization=invalidate)
+        ready = self.service.refresh()
+        with patch.dict('sys.modules', {'application.steam_history': history}), \
+             patch('application.character_service.character_profiles.select', side_effect=select), \
+             patch.object(self.service, '_prepare_selected_scoped'), \
+             patch.object(self.service, '_freeze_legacy_for_local_consent'), \
+             patch.object(self.service, '_status_locked', return_value={}):
+            for consent in (False, True):
+                request = self.request(ready)
+                request['ranking_consent'] = consent
+                self.service.select(request)
+                self.assertEqual(len(invalidations), 1 if not consent else 2)
+        self.assertEqual(invalidations, [1, 1])
+
     def test_local_selection_with_consent_freezes_before_recording(self):
         namespace = LeaderboardNamespace.development('http://127.0.0.1:8000')
         self.service.namespace, self.service._scope = namespace, {'namespace': namespace}

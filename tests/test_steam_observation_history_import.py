@@ -45,6 +45,16 @@ class SteamObservationHistoryImportTests(unittest.TestCase):
     def marker_data(self):
         return {'version': 1, 'origin': self.origin, 'through_event_id': 5}
 
+    def test_pending_revocation_guard_does_not_import_live_history(self):
+        metadata = {'id': 'example'}
+        with patch.dict(sys.modules, {'application.steam_history': None}):
+            self.assertEqual(self.worker._pending_defense_revocation(metadata, 'owner', 3), (False, False))
+        with patch.dict(sys.modules, {'application.steam_history': types.ModuleType('partial')}):
+            self.assertEqual(self.worker._pending_defense_revocation(metadata, 'owner', 3), (True, True))
+        history = types.SimpleNamespace(pending_defense_revocation=lambda item, owner, event: (True, False))
+        with patch.dict(sys.modules, {'application.steam_history': history}):
+            self.assertEqual(self.worker._pending_defense_revocation(metadata, 'owner', 3), (True, False))
+
     def write_marker(self, value):
         self.marker.write_text(json.dumps(value), encoding='utf-8')
 
@@ -244,6 +254,7 @@ class SteamObservationHistoryImportTests(unittest.TestCase):
         sent = []
         online = types.ModuleType('application.online_leaderboard')
         online._LOCK = threading.RLock()
+        online._CHARACTER_SELECTION_LOCK = threading.Lock()
         online._stored_token = lambda root: 'fixture-token'
         def call(method, route, payload, token, root=None):
             self.assertEqual((method, route, root), ('POST', 'remote:observations', context[0]))

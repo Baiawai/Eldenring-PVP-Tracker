@@ -6,15 +6,94 @@ import queue
 import subprocess
 import sys
 import threading
+import time
+import unicodedata
 
+import cv2
 import numpy as np
 from pytesseract import pytesseract
 
 from application import ocr_runner
+from application.locale_catalog import classify, tracker_notifications
 from application.ocr_worker import REQUEST, RESPONSE, MAX_IMAGE, MAX_RESULT, read_exact, write_all
 from application.runtime_paths import RESOURCE_DIR
 
 logger = logging.getLogger(__name__)
+
+
+class ParticipantNotificationVerifier:
+    """Bound an independent same-frame OCR confirmation to named participants."""
+
+    _EVENTS = {
+        'ally_joined': ('joinName', 'Doigt crochu allié ', ' invoqué.'),
+        'cooperator_left': ('leaveName', 'Le Doigt crochu ', ' est retourné dans son monde.'),
+        'cooperator_dismissed': ('leaveName', 'Le Doigt crochu ', ' a été renvoyé dans son monde.'),
+        'defense_invaded': ('joinName', 'Le Doigt sanglant ', ' a envahi votre monde !'),
+        'hunter_joined': ('joinName', 'Chasseur ', ' invoqué.'),
+        'hunter_summoning': ('joinName', 'Invocation du Chasseur ', '.'),
+        'hunter_observed': ('joinName', 'Invocation du Chasseur ', '.'),
+    }
+
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self._recent = {}
+        self._next_attempt = 0.0
+
+    @staticmethod
+    def _identity(events):
+        names = set()
+        for item in events:
+            if not isinstance(item, dict) or item.get('event') not in ParticipantNotificationVerifier._EVENTS:
+                continue
+            event = item['event']
+            field = ParticipantNotificationVerifier._EVENTS[event][0]
+            values = item.get('values')
+            name = values.get(field) if isinstance(values, dict) else None
+            if isinstance(name, str) and name.strip():
+                names.add((event, ' '.join(unicodedata.normalize('NFKC', name).split()).casefold()))
+        return next(iter(names)) if len(names) == 1 else None
+
+    def confirm(self, events, language, image, read_text, *, primary_text):
+        """Return independent French compatibility messages when readings agree.
+
+        The reader is invoked only for one recognizable participant event, on a
+        separately contrast-enhanced copy of the same captured image. Unknown,
+        conflicting, or failed readings never become confirmation evidence.
+        """
+        identity = self._identity(events)
+        if not identity:
+            return None
+        now = self._clock()
+        self._recent = {key: when for key, when in self._recent.items() if now - when < 8}
+        key = (language, *identity)
+        if key in self._recent or now < self._next_attempt:
+            return None
+        self._next_attempt = now + 1
+        try:
+            enhanced = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(image)
+            alternate = read_text(enhanced)
+            alternate_events = classify(alternate or '', language)
+            if (self._identity(alternate_events) != identity or
+                    self._identity(classify(primary_text or '', language)) != identity):
+                return None
+            # Use only the independently recognized notification: do not
+            # feed unrelated fragments from the second OCR into other paths.
+            _, prefix, suffix = self._EVENTS[identity[0]]
+            def canonical(text):
+                matches = [value for value in tracker_notifications(text, language)
+                           if value.startswith(prefix) and value.endswith(suffix)]
+                return matches[0] if len(matches) == 1 else None
+            primary, secondary = canonical(primary_text), canonical(alternate)
+            if primary and secondary:
+                # Only a successful confirmation suppresses repeated reads of
+                # the same notification. Failed OCR can be retried on a later
+                # frame, subject to the global attempt limit above.
+                self._recent[key] = now
+                return primary, secondary
+            return None
+        except Exception:
+            logger.warning('Unable to verify a participant notification with additional OCR')
+            return None
 
 
 def worker_command(model):
@@ -122,6 +201,24 @@ class GameOcrSession:
                     self.close()
                     logger.warning('Persistent OCR unavailable; using command-line OCR for this session')
         return ocr_runner.image_to_data(image, lang=lang, config=config)
+
+    def confirmation_image_to_data(self, image, lang=None, config=''):
+        """Use only the current native worker for a short optional second read."""
+        if (self.failed or self.worker is None or lang != self.model or
+                config.strip() != '--psm 6 --oem 1'):
+            return None
+        try:
+            return self.worker.recognize(image, timeout=.75)
+        except Exception:
+            # A late reply cannot be allowed to masquerade as the next frame.
+            # Permanently leave this worker and let the normal next read use
+            # the existing CLI fallback instead of retrying it here.
+            self.failed = True
+            try:
+                self.close()
+            except Exception:
+                logger.warning('Unable to close optional OCR worker')
+            return None
 
     def close(self):
         if self.worker is not None:

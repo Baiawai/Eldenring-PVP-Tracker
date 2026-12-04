@@ -212,6 +212,19 @@ def _tracker_member_permitted():
 _MEMBER_CACHE = PeerRankingCache(request=_request_members, permission=_tracker_member_permitted)
 
 
+def _public_tracker_members(steam_ids):
+    """Share the selected character's existing public-ranking lookup."""
+    try:
+        from application import character_data_scope, player_tracker_members
+        scope = character_data_scope.current_character()
+        if not isinstance(scope, str) or not scope:
+            return {}
+        return player_tracker_members.snapshot(steam_ids, scope=scope)
+    except Exception:
+        # An unavailable optional source must not hide a private confirmation.
+        return {}
+
+
 def tracker_members(steam_ids, *, enabled):
     """Return positive matches from the shared cache without blocking capture.
 
@@ -223,4 +236,16 @@ def tracker_members(steam_ids, *, enabled):
         return _MEMBER_CACHE.snapshot('All', (), permitted=False)
     if not isinstance(steam_ids, (tuple, list, set)) or not any(_steam_id(value) for value in steam_ids):
         return {}
-    return _MEMBER_CACHE.snapshot('All', steam_ids, permitted=locally_permitted())
+    permitted = locally_permitted()
+    matches = dict(_MEMBER_CACHE.snapshot('All', steam_ids, permitted=permitted))
+    if not permitted:
+        return matches
+    public = _public_tracker_members(steam_ids)
+    if not isinstance(public, dict):
+        return matches
+    # Neither an absent result nor a failed lookup proves that a player does
+    # not use the tracker.  Accept only exact, positively confirmed IDs.
+    for ident in steam_ids:
+        if _steam_id(ident) and public.get(ident) is True:
+            matches[ident] = True
+    return matches

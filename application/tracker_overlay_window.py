@@ -43,7 +43,7 @@ _POSITIONS = ('top_left', 'top_right', 'bottom_left', 'bottom_right')
 _SCENE_BOOL = ('show_mode', 'show_peers', 'show_event', 'show_avatars', 'show_player_name',
                'show_steam_id', 'show_ping', 'show_ping_average', 'show_jitter', 'show_quality',
                'show_duration', 'show_player_count', 'show_player_stats', 'show_country', 'show_role', 'show_tracker_user',
-               'show_player_tags', 'show_player_favourite')
+               'show_player_tags', 'show_player_favourite', 'show_recent_results')
 _SCENE_FALSE_DEFAULTS = frozenset(('show_steam_id', 'show_jitter',
                                    'show_quality', 'show_player_count'))
 _SCENE_NUMBERS = {'avatar_size': (24, 96, 48), 'card_spacing': (0, 24, 8), 'card_size': (48, 160, 60)}
@@ -349,6 +349,17 @@ def _wrap_event(value, width, font_size, opponent=''):
     return lines
 
 
+def _wrap_event_with_warnings(value, width, font_size, opponent, warning_lines):
+    """Keep the source paragraph's warning style when wrapping onto multiple lines."""
+    warnings = {number for number in warning_lines if type(number) is int and number >= 0} if isinstance(warning_lines, (tuple, list)) else set()
+    lines, marked = [], []
+    for index, paragraph in enumerate(str(value).splitlines()):
+        wrapped = _wrap_event(paragraph, width, font_size, opponent)
+        lines.extend(wrapped)
+        marked.extend([index in warnings] * len(wrapped))
+    return lines, marked
+
+
 # Colors and surface opacities mirror the banners in static/event-banners.css
 # and the generic .simple / .simple_egality styles in static/style.css.
 _EVENT_STYLES = {
@@ -420,7 +431,7 @@ def _scene_plan(view, options, monitor, event_page=0):
     width = min(max(1, round(460 * font / 18 * options['width_percent'] / 100)), available_width)
     max_height = max(1, available_height - min(_MARGIN, max(0, available_height - 1)))
     left, right = _MARGIN, max(_MARGIN + 1, width - _MARGIN)
-    entries, card_shapes, quality_indicators, badges, stars = [], [], [], [], []
+    entries, card_shapes, quality_indicators, badges, stars, result_squares, result_tracks = [], [], [], [], [], [], []
     y = _MARGIN
 
     def text(value, x1, y1, x2, color=None, *, unlimited=False):
@@ -459,7 +470,8 @@ def _scene_plan(view, options, monitor, event_page=0):
     event_padding = max(6, font // 2) if styled_event else 0
     event_text_left, event_text_right = left + event_padding, max(left + event_padding + 1, right - event_padding)
     opponent = view.get('event_opponent', '') if event_kind in ('victory', 'defeat', 'draw') else ''
-    event_lines = _wrap_event(raw_event, event_text_right - event_text_left, font, opponent) if raw_event else []
+    warning_lines = view.get('event_warning_lines', ())
+    event_lines, event_warnings = _wrap_event_with_warnings(raw_event, event_text_right - event_text_left, font, opponent, warning_lines) if raw_event else ([], [])
     # Give the divider breathing room on both sides when it separates content.
     divider_spacing = 8 if y > _MARGIN and (options['show_peers'] or event_lines) else 0
     header_y = y + divider_spacing
@@ -478,7 +490,7 @@ def _scene_plan(view, options, monitor, event_page=0):
         status_y, header_y, y = None, 0, 0
         event_padding = 0
         event_text_left, event_text_right = left, right
-        event_lines = _wrap_event(raw_event, event_text_right - event_text_left, font, opponent)
+        event_lines, event_warnings = _wrap_event_with_warnings(raw_event, event_text_right - event_text_left, font, opponent, warning_lines)
         event_capacity = (max_height - 4) // line
         cards = []
         event_only = True
@@ -493,8 +505,11 @@ def _scene_plan(view, options, monitor, event_page=0):
         event_page_number = max(0, int(event_page)) % event_page_count
         start = event_page_number * page_capacity
         event_lines = event_lines[start:start + page_capacity]
+        event_warnings = event_warnings[start:start + page_capacity]
         # Keep the window's height stable when the last page is shorter.
-        event_lines.extend([''] * (page_capacity - len(event_lines)))
+        padding = page_capacity - len(event_lines)
+        event_lines.extend([''] * padding)
+        event_warnings.extend([False] * padding)
     footer_height = (len(event_lines) + int(show_page_indicator)) * line + (2 * event_padding + _MARGIN if event_lines else 0)
     card_rows = []
     for card in cards:
@@ -543,12 +558,20 @@ def _scene_plan(view, options, monitor, event_page=0):
                 rows.append(('', ping_text, ping_color))
         if favourite and not rows:
             rows.append(('', '', None))
-        role = card.get('role')
-        role_fallbacks = {'ally': 'Ally', 'cooperator': 'Enemy ally', 'hunter': 'Hunter',
-                          'invader': 'Invader', 'duelist': 'Duelist'}
-        if options['show_role'] and isinstance(role, str) and role in role_fallbacks:
+        game_start = len(rows)
+        game_name = card.get('game_name')
+        if not (isinstance(game_name, str) and game_name.strip()):
+            possible_name = card.get('possible_game_name')
+            game_name = '≈ ' + possible_name.strip() if isinstance(possible_name, str) and possible_name.strip() else ''
+        if options['show_player_name'] and isinstance(game_name, str) and game_name.strip():
+            game_name = ' '.join(game_name.split())[:100]
+            rows.extend((piece, '', None) for piece in _wrap_measured(game_name, content_width, font))
+        game_end = len(rows)
+        host_start = len(rows)
+        if options['show_role'] and card.get('lobby_host') is True:
             rows.extend((piece, '', None) for piece in
-                        _wrap_measured(label('role_' + role, role_fallbacks[role]), content_width, font))
+                        _wrap_measured(label('role_host', 'Host'), max(1, content_width - 10), font))
+        host_end = len(rows)
         tracker_start = len(rows)
         if options['show_tracker_user'] and card.get('tracker_member') is True:
             rows.extend((piece, '', None) for piece in
@@ -584,7 +607,16 @@ def _scene_plan(view, options, monitor, event_page=0):
             encounters = card.get('encounters')
             value = str(encounters) if type(encounters) is int and 0 <= encounters <= 9007199254740991 else '—'
             trailing.append(label('encounters', 'Encounters') + ' : ' + value)
-        if not rows and not details and quality_text is None and not trailing and not avatar_size and not show_country and not tag_items:
+        role_only = options['show_role'] and (card.get('role') in ('ally', 'cooperator', 'hunter', 'invader', 'duelist') or
+                                              (card.get('role') == 'host' and card.get('lobby_host') is True))
+        recent_results = card.get('recent_results') if options['show_recent_results'] else None
+        recent_results = ([value for value in recent_results[:10]
+                           if isinstance(value, str) and value in ('victory', 'defeat', 'neutral')]
+                          if isinstance(recent_results, (tuple, list)) else [])
+        # On an exceptionally narrow monitor, keep the newest markers that
+        # can actually fit instead of drawing outside the card.
+        recent_results = recent_results[:inner_width]
+        if not rows and not details and quality_text is None and not trailing and not avatar_size and not show_country and not tag_items and not role_only and not recent_results:
             continue
         for value in details:
             rows.extend((piece, '', None) for piece in _wrap_measured(value, content_width, font))
@@ -599,12 +631,26 @@ def _scene_plan(view, options, monitor, event_page=0):
         content_height = max(avatar_size, text_offset + len(rows) * line if rows else 0)
         country_gap = 4 if content_height and show_country else 0
         country_height = max(line, flag.height if flag else 0) if show_country else 0
-        tag_gap = 5 if tag_items and (content_height or show_country) else 0
+        result_gap = 6 if recent_results and (content_height or show_country) else 0
+        # Align the history with the name, unless the text column is too
+        # narrow to hold a legible row; an avatar stacked above is full width.
+        result_inset = avatar_size + 10 if avatar_size and not avatar_above else 0
+        minimum_result_width = len(recent_results) * 7 + max(0, len(recent_results) - 1) * 3 + 8
+        if inner_width - result_inset < minimum_result_width:
+            result_inset = 0
+        result_width = max(1, inner_width - result_inset)
+        result_padding = 4 if result_width >= minimum_result_width else 0
+        result_spacing = 3 if result_width >= len(recent_results) * 2 + max(0, len(recent_results) - 1) * 3 + 2 * result_padding else 0
+        result_size = (min(max(7, round(font * .68)), max(1, (result_width - 2 * result_padding - max(0, len(recent_results) - 1) * result_spacing) // len(recent_results)))
+                       if recent_results else 0)
+        result_height = result_size + 2 * result_padding if recent_results else 0
+        tag_gap = 5 if tag_items and (content_height or show_country or recent_results) else 0
         tag_height = line + 2 if tag_items else 0
-        height = max(options['card_size'], 16 + content_height + country_gap + country_height + tag_gap + tag_height)
+        height = max(options['card_size'], 16 + content_height + country_gap + country_height + result_gap + result_height + tag_gap + tag_height)
         card_rows.append((card, rows, height, avatar_size, avatar_above, flag, text_offset, ping_row_index,
-                          quality_start, quality_end, quality_color, quality_indent, tracker_start, tracker_end,
-                          country_name, show_country, content_height, country_gap, country_height, tag_items, tag_height, star_size, star_space))
+                          quality_start, quality_end, quality_color, quality_indent, tracker_start, tracker_end, host_start, host_end, game_start, game_end,
+                          country_name, show_country, content_height, country_gap, country_height, tag_items, tag_height, star_size, star_space,
+                          recent_results, result_gap, result_size, result_inset, result_padding, result_spacing))
 
     spacing = options['card_spacing']
     if options['show_peers'] and not cards and not event_only:
@@ -613,8 +659,9 @@ def _scene_plan(view, options, monitor, event_page=0):
     total = len(card_rows)
     displayed = 0
     for (card, rows, height, avatar_size, avatar_above, flag, text_offset, ping_row_index,
-         quality_start, quality_end, quality_color, quality_indent, tracker_start, tracker_end,
-         country_name, show_country, content_height, country_gap, country_height, tag_items, tag_height, star_size, star_space) in card_rows:
+         quality_start, quality_end, quality_color, quality_indent, tracker_start, tracker_end, host_start, host_end, game_start, game_end,
+         country_name, show_country, content_height, country_gap, country_height, tag_items, tag_height, star_size, star_space,
+         recent_results, result_gap, result_size, result_inset, result_padding, result_spacing) in card_rows:
         more = displayed + 1 < total
         reserve = footer_height + (line if more else 0) + _MARGIN
         if y + height + reserve > max_height:
@@ -630,14 +677,33 @@ def _scene_plan(view, options, monitor, event_page=0):
             available = country_right - country_x
             value = country_name if _measure_text(country_name, font) <= available else _ellipsize(country_name, available, font)
             text(value, country_x, country_top + (country_height - line) // 2, country_right)
-        card_shapes.append((rect, card.get('avatar'), avatar_size, card.get('role'), flag_position))
+        # Data arrives newest first; display oldest to newest from left to right.
+        result_top = y + 8 + content_height + country_gap + country_height + result_gap
+        result_left = left + 8 + result_inset
+        if recent_results and result_padding:
+            track_width = 2 * result_padding + len(recent_results) * result_size + (len(recent_results) - 1) * result_spacing
+            result_tracks.append((result_left, result_top, result_left + track_width - 1,
+                                  result_top + result_size + 2 * result_padding - 1))
+        result_colors = {'victory': '#8dc9a0', 'defeat': '#d58b85', 'neutral': '#f0eee8'}
+        for index, result in enumerate(reversed(recent_results)):
+            square_left = result_left + result_padding + index * (result_size + result_spacing)
+            square_top = result_top + result_padding
+            result_squares.append(((square_left, square_top, square_left + result_size - 1,
+                                    square_top + result_size - 1), result_colors[result]))
+        display_role = card.get('role')
+        if display_role == 'host' and (not options['show_role'] or card.get('lobby_host') is not True):
+            display_role = None
+        card_shapes.append((rect, card.get('avatar'), avatar_size, display_role, flag_position))
         x = left + 8 + (avatar_size + 10 if avatar_size and not avatar_above else 0)
         inner_right = max(x + 2, right - 8)
         if star_size:
             stars.append((x, y + 8 + text_offset + (line - star_size) // 2, star_size))
         for index, (first, second, second_color) in enumerate(rows):
             row_y = y + 8 + text_offset + index * line
-            if tracker_start <= index < tracker_end:
+            if game_start <= index < game_end:
+                text(first, x, row_y, inner_right, '#ffffff')
+                continue
+            if tracker_start <= index < tracker_end or host_start <= index < host_end:
                 badge_right = min(inner_right, x + _measure_text(first, font) + 10)
                 badges.append(((x, row_y, badge_right, row_y + line), '#d4af37'))
                 text(first, x + 5, row_y, max(x + 6, badge_right - 5), '#d4af37')
@@ -675,12 +741,13 @@ def _scene_plan(view, options, monitor, event_page=0):
         y += 4
         top = y
         y += event_padding
-        for value in event_lines:
+        for value, warning in zip(event_lines, event_warnings):
             # The legacy minimal presentation is left-aligned and uses the
             # configured text color; banners mirror the main notification feed.
             measured = min(_measure_text(value, font), event_text_right - event_text_left)
             x = event_text_left + max(0, (event_text_right - event_text_left - measured) // 2) if styled_event else event_text_left
-            text(value, x, y, event_text_right, event_style['text'] if styled_event else None, unlimited=True)
+            color = '#ff6868' if warning else (event_style['text'] if styled_event else None)
+            text(value, x, y, event_text_right, color, unlimited=True)
             y += line
         if show_page_indicator:
             indicator = str(event_page_number + 1) + ' / ' + str(event_page_count)
@@ -694,6 +761,7 @@ def _scene_plan(view, options, monitor, event_page=0):
     height = min(max_height, max(1, y + _MARGIN - (spacing if displayed and not hidden and not event_lines else 0)))
     bounds = _position(monitor, width, height, options['position'])
     return {'bounds': bounds, 'entries': entries, 'cards': card_shapes, 'quality_indicators': quality_indicators, 'badges':badges, 'stars':stars,
+            'result_squares': result_squares, 'result_tracks': result_tracks,
             'status_y': status_y, 'header_y': header_y, 'visible_cards': displayed,
             'hidden_cards': hidden, 'event_banner': event_banner,
             'event_page_count': event_page_count, 'event_page': event_page_number}
@@ -771,12 +839,16 @@ def _scene_base(plan, options, capture_active):
     background = _rgb(options['background_color'])
     avatar_color = _surface_color(background, (12, 10, 8), .35)
     for rect, avatar, size, role, flag in plan['cards']:
-        # Use stronger red/blue tints so roles remain distinguishable through
-        # the chosen transparency. Friendly and unknown roles stay bronze.
+        # Role tints remain visible through the chosen transparency while
+        # unassigned cards keep their neutral bronze surface.
         if role == 'invader':
             card_color = _surface_color(background, (170, 45, 40), .35)
         elif role == 'hunter':
             card_color = _surface_color(background, (40, 75, 170), .35)
+        elif role in ('ally', 'host', 'duelist'):
+            card_color = _surface_color(background, (178, 135, 52), .35)
+        elif role == 'cooperator':
+            card_color = _surface_color(background, (165, 55, 105), .35)
         else:
             card_color = _surface_color(background, (130, 99, 59), .15)
         draw.rounded_rectangle(rect, radius=radius, fill=card_color + (round(alpha * .86),),
@@ -815,6 +887,17 @@ def _scene_base(plan, options, capture_active):
         marker_alpha = round(options['text_opacity'] * 255 / 100)
         for left, top, color in plan['quality_indicators']:
             marker_draw.ellipse((left, top, left + 6, top + 6), fill=_rgb(color) + (marker_alpha,))
+        image.alpha_composite(markers)
+    if plan.get('result_squares'):
+        markers = Image.new('RGBA', image.size, (0, 0, 0, 0))
+        marker_draw = ImageDraw.Draw(markers)
+        marker_alpha = round(options['text_opacity'] * 255 / 100)
+        for rect in plan.get('result_tracks', ()):
+            marker_draw.rounded_rectangle(rect, radius=4, fill=(16, 14, 12, round(marker_alpha * .65)),
+                                          outline=(178, 154, 111, round(marker_alpha * .32)), width=1)
+        for rect, color in plan['result_squares']:
+            marker_draw.rounded_rectangle(rect, radius=min(2, max(0, (rect[2] - rect[0]) // 4)),
+                                          fill=_rgb(color) + (marker_alpha,))
         image.alpha_composite(markers)
     if plan.get('badges') or plan.get('stars'):
         foreground = Image.new('RGBA', image.size, (0, 0, 0, 0))
@@ -1086,7 +1169,7 @@ class OverlayWindow:
                     page_changed = False
                     if scene is not None:
                         options = _scene_options(provider_value.get('options'))
-                        identity = (scene.get('event'), scene.get('event_kind'), options['show_event'], options['event_style'])
+                        identity = (scene.get('event'), scene.get('event_kind'), tuple(scene.get('event_warning_lines') or ()), options['show_event'], options['event_style'])
                         now = time.monotonic()
                         if identity != event_identity:
                             event_identity, event_page, event_page_started = identity, 0, now

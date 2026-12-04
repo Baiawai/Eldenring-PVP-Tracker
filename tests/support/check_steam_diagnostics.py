@@ -39,7 +39,7 @@ def check(browser, url, width, screenshots):
         manual.locator('summary').click()
         assert manual.evaluate('(node) => node.open')
         assert page.locator('#steam_copy_command').is_visible()
-        assert page.locator('#steam_command').text_content() == 'log_ipc "BeginAuthSession,EndAuthSession,LeaveLobby,SendClanChatMessage"'
+        assert page.locator('#steam_command').text_content() == 'log_ipc "BeginAuthSession,EndAuthSession,LeaveLobby,SendClanChatMessage,GetLobbyOwner"'
         languages = ['fra'] if os.environ.get('TRACKER_STEAM_DIAG_QUICK') == '1' else [
             'fra', *json.loads((ROOT / 'application/locales/ui_packs.json').read_text(encoding='utf-8'))]
         for code in languages:
@@ -63,6 +63,25 @@ def check(browser, url, width, screenshots):
         assert page.locator('#steam_peer_status').text_content() == 'En attente du journal Steam…'
         assert attempts == [], attempts
         assert not errors, errors
+    finally:
+        context.close()
+
+
+def check_cached_manual_command(browser, url):
+    """The current static script also repairs the previous cached template."""
+    previous = 'log_ipc "BeginAuthSession,EndAuthSession,LeaveLobby,SendClanChatMessage"'
+    current = 'log_ipc "BeginAuthSession,EndAuthSession,LeaveLobby,SendClanChatMessage,GetLobbyOwner"'
+    context = browser.new_context()
+    try:
+        def cached_page(route):
+            response = route.fetch()
+            html = response.text()
+            assert current in html
+            route.fulfill(response=response, body=html.replace(current, previous, 1))
+        context.route(url + '/', cached_page)
+        page = context.new_page()
+        page.goto(url, wait_until='load')
+        assert page.locator('#steam_command').text_content() == current
     finally:
         context.close()
 
@@ -93,6 +112,7 @@ def main():
                 try:
                     for width in (1440, 390):
                         check(browser, url, width, os.environ.get('TRACKER_STEAM_DIAG_SCREENSHOTS'))
+                    check_cached_manual_command(browser, url)
                 finally:
                     browser.close()
             print('Steam diagnostic browser checks passed.')

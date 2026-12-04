@@ -101,6 +101,40 @@ class TrackerOverlayEventTests(unittest.TestCase):
         with self.assertLogs('application.tracker_overlay_event', level='ERROR'):
             self.assertEqual(event.latest('eng'), 'Événement')
 
+    def test_inventory_warning_tracks_translated_paragraphs_and_does_not_leak(self):
+        event.publish_html('Impossible d’acquérir Arc runique.<br><span class="other inventory-warning">Retirez &amp; libérez <b>de la place</b>.</span>',
+                           language='fra', renderer=lambda _: 'Cannot acquire item.<br>Inventory full.<br><span class="inventory-warning">Free some space.</span>')
+        self.assertEqual(event.snapshot(), {'text': 'Impossible d’acquérir Arc runique.\nRetirez & libérez de la place.',
+                                            'kind': 'default', 'warning_lines': (1,)})
+        self.assertEqual(event.snapshot('eng'), {'text': 'Cannot acquire item.\nInventory full.\nFree some space.',
+                                                'kind': 'default', 'warning_lines': (2,)})
+        event.publish_html('Normal<br><span class="inventory-warning-other">Normal aussi</span>')
+        self.assertNotIn('warning_lines', event.snapshot())
+        event.publish_html('Texte normal <span class="inventory-warning">conseil sur la même ligne</span>')
+        self.assertNotIn('warning_lines', event.snapshot())
+        event.clear()
+        self.assertNotIn('warning_lines', event.snapshot())
+
+    def test_failed_inventory_warning_translation_keeps_its_original_marker(self):
+        def fail(_):
+            raise RuntimeError('synthetic error')
+        event.publish_html('Objet<br><span class="inventory-warning">Retirez-le</span>', language='fra', renderer=fail)
+        with self.assertLogs('application.tracker_overlay_event', level='ERROR'):
+            self.assertEqual(event.snapshot('eng'), {'text': 'Objet\nRetirez-le', 'kind': 'default', 'warning_lines': (1,)})
+
+    def test_inventory_warning_is_structured_in_every_interface_language(self):
+        from test_counter_localization import load_localization
+        _, localization = load_localization()
+        source = ('Impossible d’acquérir Arc runique.<br><span class="inventory-warning">'
+                  'Pensez à retirer une partie de cet objet de votre inventaire ou de votre stockage pour ne pas gêner la détection.</span>')
+        event.publish_html(source, language='fra', renderer=lambda language: localization.localize_counter(source, language))
+        for language in localization.packs():
+            with self.subTest(language=language):
+                snapshot = event.snapshot(language)
+                lines = snapshot['text'].splitlines()
+                self.assertGreaterEqual(len(lines), 2)
+                self.assertEqual(snapshot['warning_lines'], (len(lines) - 1,))
+
 
 if __name__ == '__main__':
     unittest.main()

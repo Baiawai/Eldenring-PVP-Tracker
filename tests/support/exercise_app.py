@@ -214,6 +214,21 @@ class OneOverlayCycle:
     def wait(self, _):
         raise StopIteration
 
+# Result recognition clears fight before history and screenshots finish. A
+# Steam snapshot in that interval must retain the current fight boundary.
+with patch.object(functions, 'run_monitor', True), patch.object(functions, 'monitor_ready', True), \
+     patch.object(functions, 'monitor_error', False), patch.object(functions, 'fight', False), \
+     patch.object(functions, 'mode_detected', True), patch.object(functions, 'mode_select', 'Arena'), \
+     patch.object(functions, 'time_start', 12345.0), \
+     patch.object(functions.steam_history, 'observe', return_value=0) as observed, \
+     patch.object(functions.steam_history, 'persist_avatars'), \
+     patch.object(functions, '_capture_live_defense_roles'):
+    functions._observe_steam_peers('active', [], {'observed': False})
+    assert observed.call_args.kwargs['host_since'] == 12345.0
+    with patch.object(functions, 'run_monitor', False):
+        functions._observe_steam_peers('active', [], {'observed': False})
+        assert observed.call_args.kwargs['host_since'] is None
+
 with patch.object(functions, 'overlay_peer_roles', fake_roles), \
      patch.object(functions, 'sighting_tracker', player_sightings.SightingTracker()), \
      patch.object(functions, 'run_monitor', True), patch.object(functions, 'fight', True), \
@@ -224,7 +239,13 @@ with patch.object(functions, 'overlay_peer_roles', fake_roles), \
      patch.object(functions, '_cancel_pvp_encounter'), \
      patch.object(functions, 'record_sighting', return_value=False), \
      patch.object(functions, 'emit_tracking_event'):
-    functions._observe_steam_peers('active', peer_data)
+    defense_invader = {'id': '76561198000000009', 'name': 'DefenseInvader', 'ping': 45}
+    functions._observe_steam_peers('active', [defense_invader])
+    fake_roles.observe({'name': 'DefenseInvader', 'role': 'invader', 'event': 'invaded',
+                        'mode': 'Defense', 'relation': 'opponent'})
+    functions._observe_steam_peers('active', [defense_invader, *peer_data])
+    role_tracking.peer_tracking = types.SimpleNamespace(passive_snapshot=lambda: {
+        'status': 'active', 'enabled': True, 'peers': [defense_invader, *peer_data]})
     text = 'Chasseur TestHunter invoqué.'
     functions.process_game_text(text, None, None, notification_text=text)
     assert fake_roles.annotate(peer_data)[0]['role'] == 'hunter'
@@ -238,11 +259,14 @@ with patch.object(functions, 'overlay_peer_roles', fake_roles), \
             tracker_overlay._worker(role_tracking)
         except StopIteration:
             pass
-    assert tracker_overlay._view['cards'][0]['role'] == 'hunter'
-    assert tracker_overlay._view['cards'][0]['country_name'] == 'Allemagne'
+    assert tracker_overlay._view['cards'][1]['role'] == 'hunter'
+    assert tracker_overlay._view['cards'][1]['country_name'] == 'Allemagne'
     functions._observe_steam_peers('active', [])
-    functions._observe_steam_peers('active', peer_data)
+    functions._observe_steam_peers('active', [defense_invader])
     assert fake_roles.annotate(peer_data)[0]['role'] is None
+    fake_roles.observe({'name': 'DefenseInvader', 'role': 'invader', 'event': 'invaded',
+                        'mode': 'Defense', 'relation': 'opponent'})
+    functions._observe_steam_peers('active', [defense_invader, *peer_data])
     functions.process_game_text(text, None, None, notification_text=text)
     assert fake_roles.annotate(peer_data)[0]['role'] == 'hunter'
     functions.reset_monitor_state()
@@ -269,9 +293,561 @@ with patch.object(functions, 'overlay_peer_roles', fake_roles), \
     functions.reset_monitor_state()
     assert fake_roles.annotate(invader)[0]['role'] is None
 
+# A unique connected Steam peer can represent the character in a confirmed
+# ally or invader notification even when the two names differ. Exercise both
+# presentation surfaces without persisting an identity link.
+inferred_roles = type(functions.overlay_peer_roles)()
+steam_peer = {'id': '76561198000000771', 'name': 'DifferentSteamName', 'ping': 28}
+other_peer = {'id': '76561198000000772', 'name': 'OtherSteamName', 'ping': 45}
+inferred_snapshot = {'status': 'active', 'enabled': True, 'ping_mode': 'active', 'peers': [steam_peer]}
+inferred_tracking = types.SimpleNamespace(**vars(fake_tracking))
+inferred_tracking.overlay_peer_roles = inferred_roles
+inferred_tracking.mode_select = 'Defense'
+inferred_tracking.langue_select = 'fra'
+inferred_tracking.peer_tracking = types.SimpleNamespace(passive_snapshot=lambda: inferred_snapshot)
+# Optional role collection must never prevent a normal fight result, even if
+# the snapshot or persistence of evidence fails.
+for fail_stage in ('snapshot', 'capture'):
+    token = object()
+    roles_for_failure = type(functions.overlay_peer_roles)()
+    with patch.object(functions, 'overlay_peer_roles', roles_for_failure), \
+         patch.object(functions, 'mode_select', 'Defense'), \
+         patch.object(functions.steam_history, 'pvp_role_token', return_value=token), \
+         patch.object(functions.steam_history, 'capture_pvp_invaders', side_effect=RuntimeError('test') if fail_stage == 'capture' else None), \
+         patch.object(functions.steam_history, 'invalidate_pvp_role_evidence') as invalidate, \
+         patch.object(functions.steam_history, 'finish_pvp_encounter', return_value=('', None, None)) as finish, \
+         patch.object(roles_for_failure, 'with_defense_invader_snapshot', side_effect=RuntimeError('test') if fail_stage == 'snapshot' else roles_for_failure.with_defense_invader_snapshot), \
+         patch.object(functions.app.logger, 'exception'):
+        assert functions._finish_pvp_result('victory', '2026-11-30 22:00:00') == ('', None, None)
+        invalidate.assert_called_once_with(token)
+        finish.assert_called_once_with('victory', '2026-11-30 22:00:00', 'Defense')
+with ExitStack() as role_patches:
+    role_patches.enter_context(patch.object(functions, 'overlay_peer_roles', inferred_roles))
+    role_patches.enter_context(patch.object(functions, 'sighting_tracker', player_sightings.SightingTracker()))
+    role_patches.enter_context(patch.object(functions, 'overlay_invasion_tracker', player_sightings.SightingTracker()))
+    role_patches.enter_context(patch.object(functions, 'run_monitor', True))
+    role_patches.enter_context(patch.object(functions, 'monitor_ready', True))
+    role_patches.enter_context(patch.object(functions, 'monitor_error', False))
+    role_patches.enter_context(patch.object(functions, 'fight', True))
+    role_patches.enter_context(patch.object(functions, 'mode_select', 'Defense'))
+    role_patches.enter_context(patch.object(functions, 'mode_detected', True))
+    role_patches.enter_context(patch.object(functions, 'game_locale', 'frafr'))
+    role_patches.enter_context(patch.object(functions, 'handle_invasion', return_value=True))
+    role_patches.enter_context(patch.object(functions.steam_history, 'observe', return_value=False))
+    role_patches.enter_context(patch.object(functions.steam_history, 'persist_avatars'))
+    role_token = object()
+    role_patches.enter_context(patch.object(functions.steam_history, 'pvp_role_token', return_value=role_token))
+    role_capture = role_patches.enter_context(patch.object(functions.steam_history, 'capture_pvp_invaders'))
+    role_patches.enter_context(patch.object(functions, 'record_sighting', return_value=False))
+    role_patches.enter_context(patch.object(functions, 'emit_tracking_event'))
+    role_patches.enter_context(patch.object(functions.peer_tracking, 'snapshot', side_effect=lambda: dict(inferred_snapshot)))
+    role_patches.enter_context(patch.object(functions.overlay_settings, 'options', return_value=opts))
+    role_patches.enter_context(patch.object(functions.steam_encounter_counts, 'snapshot', return_value={}))
+    role_patches.enter_context(patch.object(peer_rankings, 'tracker_members', return_value={}))
+    for notice, expected_role, character_name in (
+        ('Doigt crochu allié PersonnageAllie invoqué.', 'ally', 'PersonnageAllie'),
+        ('Le Doigt sanglant PersonnageEnvahisseur a envahi votre monde !', 'invader', 'PersonnageEnvahisseur'),
+    ):
+        inferred_roles.clear()
+        functions.sighting_tracker = player_sightings.SightingTracker()
+        functions.overlay_invasion_tracker = player_sightings.SightingTracker()
+        inferred_snapshot['peers'] = [steam_peer]
+        functions._observe_steam_peers('active', inferred_snapshot['peers'])
+        functions.process_game_text(notice, None, None, notification_text=notice)
+        functions.process_game_text(notice, None, None, notification_text=notice)
+        if expected_role == 'invader':
+            assert any(call.args[0] is role_token and steam_peer['id'] in call.args[1]['invaders']
+                       for call in role_capture.call_args_list if call.args[1] is not None)
+        current = character_client.get('/steam-peers').get_json()['peers']
+        assert len(current) == 1 and current[0]['name'] == 'DifferentSteamName'
+        assert current[0]['role'] == expected_role and current[0]['game_name'] == character_name
+        with patch.object(tracker_overlay.overlay_settings, 'enabled', return_value=True), \
+             patch.object(tracker_overlay.overlay_settings, 'options', return_value=opts), \
+             patch.object(tracker_overlay.tracker_overlay_window, 'OverlayWindow', OverlayTestWindow), \
+             patch.object(tracker_overlay.threading, 'Event', return_value=OneOverlayCycle()):
+            try:
+                tracker_overlay._worker(inferred_tracking)
+            except StopIteration:
+                pass
+        card = tracker_overlay._view['cards'][0]
+        assert card['name'] == 'DifferentSteamName' and card['role'] == expected_role
+        assert card['game_name'] == character_name
+        # A disconnect invalidates the association and a reconnect alone does
+        # not transfer the earlier character name to the new Steam encounter.
+        functions._observe_steam_peers('active', [])
+        functions._observe_steam_peers('active', [steam_peer])
+        cleared = inferred_roles.annotate([steam_peer])[0]
+        assert cleared.get('role') is None and not cleared.get('game_name')
+
+        # More than one connected peer leaves a different-name arrival
+        # unassociated; the exact matching role path is tested separately.
+        inferred_roles.clear()
+        functions.sighting_tracker = player_sightings.SightingTracker()
+        functions.overlay_invasion_tracker = player_sightings.SightingTracker()
+        inferred_snapshot['peers'] = [steam_peer, other_peer]
+        functions._observe_steam_peers('active', inferred_snapshot['peers'])
+        functions.process_game_text(notice, None, None, notification_text=notice)
+        functions.process_game_text(notice, None, None, notification_text=notice)
+        ambiguous = character_client.get('/steam-peers').get_json()['peers']
+        assert all(item.get('role') is None and not item.get('game_name') for item in ambiguous)
+
+    # A confirmed hunter can be associated with the only new, still-unassigned
+    # Steam connection after the defending player has identified the invader.
+    # This association is transient and must never reassign the invader.
+    third_peer = {'id': '76561198000000773', 'name': 'ThirdSteamName', 'ping': 61}
+    invader_notice = 'Le Doigt sanglant PersonnageEnvahisseur a envahi votre monde !'
+    hunter_call = 'Invocation du Chasseur PersonnageChasseur.'
+    hunter_arrival = 'Chasseur PersonnageChasseur invoqué.'
+
+    def reset_hunter_scenario(peers):
+        inferred_roles.clear()
+        functions.sighting_tracker = player_sightings.SightingTracker()
+        functions.overlay_invasion_tracker = player_sightings.SightingTracker()
+        inferred_snapshot['peers'] = peers
+        functions._observe_steam_peers('active', peers)
+
+    def notify_twice(notice):
+        functions.process_game_text(notice, None, None, notification_text=notice)
+        functions.process_game_text(notice, None, None, notification_text=notice)
+
+    # An invader already identified in our world may be followed by one
+    # newly connected ally. Once that ally departs, a different new Steam
+    # connection may identify a second invader, without changing the first.
+    reset_hunter_scenario([steam_peer])
+    notify_twice(invader_notice)
+    inferred_snapshot['peers'] = [steam_peer, other_peer]
+    functions._observe_steam_peers('active', inferred_snapshot['peers'])
+    summoned_ally = 'Doigt crochu allié PersonnageAllie invoqué.'
+    notify_twice(summoned_ally)
+    current = character_client.get('/steam-peers').get_json()['peers']
+    assert [(item['id'], item['role'], item.get('game_name')) for item in current] == [
+        (steam_peer['id'], 'invader', 'PersonnageEnvahisseur'),
+        (other_peer['id'], 'ally', 'PersonnageAllie')]
+    with patch.object(tracker_overlay.overlay_settings, 'enabled', return_value=True), \
+         patch.object(tracker_overlay.overlay_settings, 'options', return_value=opts), \
+         patch.object(tracker_overlay.tracker_overlay_window, 'OverlayWindow', OverlayTestWindow), \
+         patch.object(tracker_overlay.threading, 'Event', return_value=OneOverlayCycle()):
+        try:
+            tracker_overlay._worker(inferred_tracking)
+        except StopIteration:
+            pass
+    assert [(item['id'], item['role'], item.get('game_name')) for item in tracker_overlay._view['cards']] == [
+        (steam_peer['id'], 'invader', 'PersonnageEnvahisseur'),
+        (other_peer['id'], 'ally', 'PersonnageAllie')]
+
+    notify_twice('Le Doigt crochu PersonnageAllie est retourné dans son monde.')
+    current = character_client.get('/steam-peers').get_json()['peers']
+    assert [item['role'] for item in current] == ['invader', 'ally']
+    assert current[1].get('game_name') == 'PersonnageAllie'
+    inferred_snapshot['peers'] = [steam_peer]
+    functions._observe_steam_peers('active', inferred_snapshot['peers'])
+    inferred_snapshot['peers'] = [steam_peer, third_peer]
+    functions._observe_steam_peers('active', inferred_snapshot['peers'])
+    second_invader = 'Le Doigt sanglant DeuxiemeEnvahisseur a envahi votre monde !'
+    notify_twice(second_invader)
+    current = character_client.get('/steam-peers').get_json()['peers']
+    assert [(item['id'], item['role'], item.get('game_name')) for item in current] == [
+        (steam_peer['id'], 'invader', 'PersonnageEnvahisseur'),
+        (third_peer['id'], 'invader', 'DeuxiemeEnvahisseur')]
+    with patch.object(tracker_overlay.overlay_settings, 'enabled', return_value=True), \
+         patch.object(tracker_overlay.overlay_settings, 'options', return_value=opts), \
+         patch.object(tracker_overlay.tracker_overlay_window, 'OverlayWindow', OverlayTestWindow), \
+         patch.object(tracker_overlay.threading, 'Event', return_value=OneOverlayCycle()):
+        try:
+            tracker_overlay._worker(inferred_tracking)
+        except StopIteration:
+            pass
+    assert [(item['role'], item.get('game_name')) for item in tracker_overlay._view['cards']] == [
+        ('invader', 'PersonnageEnvahisseur'), ('invader', 'DeuxiemeEnvahisseur')]
+
+    # A hunter already identified after the first invader is another known
+    # participant, and must remain a hunter when a third Steam peer invades.
+    reset_hunter_scenario([steam_peer])
+    notify_twice(invader_notice)
+    inferred_snapshot['peers'] = [steam_peer, other_peer]
+    functions._observe_steam_peers('active', inferred_snapshot['peers'])
+    notify_twice(hunter_arrival)
+    current = character_client.get('/steam-peers').get_json()['peers']
+    assert [item['role'] for item in current] == ['invader', 'hunter']
+    inferred_snapshot['peers'] = [steam_peer, other_peer, third_peer]
+    functions._observe_steam_peers('active', inferred_snapshot['peers'])
+    notify_twice(second_invader)
+    current = character_client.get('/steam-peers').get_json()['peers']
+    assert [(item['role'], item.get('game_name')) for item in current] == [
+        ('invader', 'PersonnageEnvahisseur'),
+        ('hunter', 'PersonnageChasseur'),
+        ('invader', 'DeuxiemeEnvahisseur')]
+    with patch.object(tracker_overlay.overlay_settings, 'enabled', return_value=True), \
+         patch.object(tracker_overlay.overlay_settings, 'options', return_value=opts), \
+         patch.object(tracker_overlay.tracker_overlay_window, 'OverlayWindow', OverlayTestWindow), \
+         patch.object(tracker_overlay.threading, 'Event', return_value=OneOverlayCycle()):
+        try:
+            tracker_overlay._worker(inferred_tracking)
+        except StopIteration:
+            pass
+    assert [(item['role'], item.get('game_name')) for item in tracker_overlay._view['cards']] == [
+        ('invader', 'PersonnageEnvahisseur'),
+        ('hunter', 'PersonnageChasseur'),
+        ('invader', 'DeuxiemeEnvahisseur')]
+
+    # A confirmed departure can exclude that already identified Steam peer
+    # while Steam briefly still reports it. Two unknown arrivals remain
+    # ambiguous and must never be guessed.
+    for retain_departed in (False, True):
+        reset_hunter_scenario([steam_peer])
+        notify_twice(invader_notice)
+        if retain_departed:
+            inferred_snapshot['peers'] = [steam_peer, other_peer]
+            functions._observe_steam_peers('active', inferred_snapshot['peers'])
+            notify_twice(summoned_ally)
+            notify_twice('Le Doigt crochu PersonnageAllie est retourné dans son monde.')
+        inferred_snapshot['peers'] = [steam_peer, other_peer, third_peer]
+        functions._observe_steam_peers('active', inferred_snapshot['peers'])
+        notify_twice(second_invader)
+        current = character_client.get('/steam-peers').get_json()['peers']
+        assert current[0]['role'] == 'invader'
+        if retain_departed:
+            assert (current[1]['role'], current[1].get('game_name')) == ('ally', 'PersonnageAllie')
+            assert (current[2]['role'], current[2].get('game_name')) == ('invader', 'DeuxiemeEnvahisseur')
+        else:
+            assert all(item['role'] is None and not item.get('game_name') for item in current[1:])
+
+    # A departure with no established Steam association cannot exclude an
+    # already-present unknown player to make a later new arrival unique.
+    reset_hunter_scenario([steam_peer, other_peer])
+    notify_twice('Le Doigt sanglant DifferentSteamName a envahi votre monde !')
+    notify_twice('Le Doigt crochu PersonnageInconnu est retourné dans son monde.')
+    inferred_snapshot['peers'] = [steam_peer, other_peer, third_peer]
+    functions._observe_steam_peers('active', inferred_snapshot['peers'])
+    notify_twice(second_invader)
+    current = character_client.get('/steam-peers').get_json()['peers']
+    assert current[0]['role'] == 'invader'
+    assert all(item['role'] is None and not item.get('game_name') for item in current[1:])
+
+    # Two independent readings from one image can confirm the participant
+    # roles, without adding any scoring operation or combat transition.
+    reset_hunter_scenario([steam_peer])
+    ally_notice = 'Doigt crochu allié PersonnageAllie invoqué.'
+    ally_departure = 'Le Doigt crochu PersonnageAllie est retourné dans son monde.'
+    with patch.object(functions, 'apply_score') as score:
+        functions.process_game_text(ally_notice, None, None,
+                                    role_confirmation=(ally_notice, ally_notice))
+        current = character_client.get('/steam-peers').get_json()['peers']
+        assert current[0]['role'] == 'ally' and current[0]['game_name'] == 'PersonnageAllie'
+        inferred_snapshot['peers'] = [steam_peer, other_peer]
+        functions._observe_steam_peers('active', inferred_snapshot['peers'])
+        functions.process_game_text(invader_notice, None, None,
+                                    role_confirmation=(invader_notice, invader_notice))
+        current = character_client.get('/steam-peers').get_json()['peers']
+        assert [item['role'] for item in current] == ['ally', 'invader']
+        functions.process_game_text(ally_departure, None, None,
+                                    role_confirmation=(ally_departure, ally_departure))
+        current = character_client.get('/steam-peers').get_json()['peers']
+        assert [item['role'] for item in current] == ['ally', 'invader']
+        score.assert_not_called()
+
+    # Keep the first readable ally notification's candidates even when the
+    # invader connects and is confirmed before the ally's second OCR reading.
+    # A later second invader must not be blocked by the earlier arrivals.
+    arrival_clock = [1000.0]
+    with patch.object(inferred_roles, '_clock', side_effect=lambda: arrival_clock[0]), \
+         patch.object(functions, 'apply_score') as score:
+        reset_hunter_scenario([steam_peer])
+        functions.process_game_text(ally_notice, None, None)
+        assert inferred_roles.annotate([steam_peer])[0]['role'] is None
+        inferred_snapshot['peers'] = [steam_peer, other_peer]
+        functions._observe_steam_peers('active', inferred_snapshot['peers'])
+        notify_twice(invader_notice)
+        assert all(card['role'] is None for card in inferred_roles.annotate(inferred_snapshot['peers']))
+        functions.process_game_text(ally_notice, None, None)
+        current = character_client.get('/steam-peers').get_json()['peers']
+        assert [item['role'] for item in current] == ['ally', 'invader']
+        arrival_clock[0] += 12
+        inferred_snapshot['peers'] = [steam_peer, other_peer, third_peer]
+        functions._observe_steam_peers('active', inferred_snapshot['peers'])
+        notify_twice(second_invader)
+        current = character_client.get('/steam-peers').get_json()['peers']
+        assert [(item['role'], item.get('game_name')) for item in current] == [
+            ('ally', 'PersonnageAllie'), ('invader', 'PersonnageEnvahisseur'), ('invader', 'DeuxiemeEnvahisseur')]
+        with patch.object(tracker_overlay.overlay_settings, 'enabled', return_value=True), \
+             patch.object(tracker_overlay.overlay_settings, 'options', return_value=opts), \
+             patch.object(tracker_overlay.tracker_overlay_window, 'OverlayWindow', OverlayTestWindow), \
+             patch.object(tracker_overlay.threading, 'Event', return_value=OneOverlayCycle()):
+            try:
+                tracker_overlay._worker(inferred_tracking)
+            except StopIteration:
+                pass
+        assert [item['role'] for item in tracker_overlay._view['cards']] == ['ally', 'invader', 'invader']
+        score.assert_not_called()
+
+        # A Steam arrival during the optional second reading must not change
+        # the candidates recorded just before that reading started.
+        reset_hunter_scenario([steam_peer])
+        functions._stage_defense_arrivals(ally_notice)
+        inferred_snapshot['peers'] = [steam_peer, other_peer]
+        functions._observe_steam_peers('active', inferred_snapshot['peers'])
+        functions.process_game_text(ally_notice, None, None,
+                                    role_confirmation=(ally_notice, ally_notice))
+        notify_twice(invader_notice)
+        current = character_client.get('/steam-peers').get_json()['peers']
+        assert [item['role'] for item in current] == ['ally', 'invader']
+        score.assert_not_called()
+
+        # If both Steam peers were already present before either notification,
+        # their identities stay unknown. Two confirmed, distinct arrivals can
+        # nevertheless exclude that pair from a later third arrival.
+        reset_hunter_scenario([steam_peer])
+        inferred_snapshot['peers'] = [steam_peer, other_peer]
+        functions._observe_steam_peers('active', inferred_snapshot['peers'])
+        notify_twice(ally_notice)
+        notify_twice(invader_notice)
+        assert all(card['role'] is None for card in inferred_roles.annotate(inferred_snapshot['peers']))
+        arrival_clock[0] += 12
+        inferred_snapshot['peers'] = [steam_peer, other_peer, third_peer]
+        functions._observe_steam_peers('active', inferred_snapshot['peers'])
+        notify_twice(second_invader)
+        current = character_client.get('/steam-peers').get_json()['peers']
+        assert [item['role'] for item in current] == [None, None, 'invader']
+        assert all(not item.get('game_name') for item in current[:2])
+        score.assert_not_called()
+
+    # Keep the summoned ally, then identify the one new invader regardless of
+    # whether its confirmed OCR notification or Steam snapshot arrives first.
+    for steam_first in (True, False):
+        reset_hunter_scenario([steam_peer])
+        notify_twice('Doigt crochu allié PersonnageAllie invoqué.')
+        assert inferred_roles.annotate([steam_peer])[0]['role'] == 'ally'
+        if not steam_first:
+            notify_twice(invader_notice)
+            assert inferred_roles.annotate([steam_peer])[0]['role'] == 'ally'
+        inferred_snapshot['peers'] = [steam_peer, other_peer]
+        functions._observe_steam_peers('active', inferred_snapshot['peers'])
+        if steam_first:
+            notify_twice(invader_notice)
+        expected = [(steam_peer['id'], 'ally', 'PersonnageAllie'),
+                    (other_peer['id'], 'invader', 'PersonnageEnvahisseur')]
+        current = character_client.get('/steam-peers').get_json()['peers']
+        assert [(item['id'], item['role'], item.get('game_name')) for item in current] == expected
+        with patch.object(tracker_overlay.overlay_settings, 'enabled', return_value=True), \
+             patch.object(tracker_overlay.overlay_settings, 'options', return_value=opts), \
+             patch.object(tracker_overlay.tracker_overlay_window, 'OverlayWindow', OverlayTestWindow), \
+             patch.object(tracker_overlay.threading, 'Event', return_value=OneOverlayCycle()):
+            try:
+                tracker_overlay._worker(inferred_tracking)
+            except StopIteration:
+                pass
+        assert [(item['id'], item['role'], item.get('game_name'))
+                for item in tracker_overlay._view['cards']] == expected
+
+    # Two newly observed Steam peers cannot both be the one invader. Losing
+    # one later must not retroactively transfer that earlier notification.
+    reset_hunter_scenario([steam_peer])
+    notify_twice('Doigt crochu allié PersonnageAllie invoqué.')
+    inferred_snapshot['peers'] = [steam_peer, other_peer, third_peer]
+    functions._observe_steam_peers('active', inferred_snapshot['peers'])
+    notify_twice(invader_notice)
+    current = character_client.get('/steam-peers').get_json()['peers']
+    assert [item['role'] for item in current] == ['ally', None, None]
+    inferred_snapshot['peers'] = [steam_peer, other_peer]
+    functions._observe_steam_peers('active', inferred_snapshot['peers'])
+    current = character_client.get('/steam-peers').get_json()['peers']
+    assert [item['role'] for item in current] == ['ally', None]
+
+    # Losing and reconnecting an invader must not restore its previous game
+    # identity without a new confirmed event; the ally remains associated.
+    reset_hunter_scenario([steam_peer])
+    notify_twice('Doigt crochu allié PersonnageAllie invoqué.')
+    inferred_snapshot['peers'] = [steam_peer, other_peer]
+    functions._observe_steam_peers('active', inferred_snapshot['peers'])
+    notify_twice(invader_notice)
+    assert [item['role'] for item in inferred_roles.annotate(inferred_snapshot['peers'])] == ['ally', 'invader']
+    inferred_snapshot['peers'] = [steam_peer]
+    functions._observe_steam_peers('active', inferred_snapshot['peers'])
+    inferred_snapshot['peers'] = [steam_peer, other_peer]
+    functions._observe_steam_peers('active', inferred_snapshot['peers'])
+    current = character_client.get('/steam-peers').get_json()['peers']
+    assert [item['role'] for item in current] == ['ally', None]
+    assert not current[1].get('game_name')
+
+    reset_hunter_scenario([steam_peer])
+    notify_twice(invader_notice)
+    identified = inferred_roles.annotate([steam_peer])[0]
+    assert identified['role'] == 'invader' and identified['game_name'] == 'PersonnageEnvahisseur'
+    inferred_snapshot['peers'] = [steam_peer, other_peer]
+    functions._observe_steam_peers('active', inferred_snapshot['peers'])
+    notify_twice(hunter_call)
+    current = character_client.get('/steam-peers').get_json()['peers']
+    assert [(item['id'], item['role'], item.get('game_name')) for item in current] == [
+        (steam_peer['id'], 'invader', 'PersonnageEnvahisseur'),
+        (other_peer['id'], 'hunter', 'PersonnageChasseur')]
+    with patch.object(tracker_overlay.overlay_settings, 'enabled', return_value=True), \
+         patch.object(tracker_overlay.overlay_settings, 'options', return_value=opts), \
+         patch.object(tracker_overlay.tracker_overlay_window, 'OverlayWindow', OverlayTestWindow), \
+         patch.object(tracker_overlay.threading, 'Event', return_value=OneOverlayCycle()):
+        try:
+            tracker_overlay._worker(inferred_tracking)
+        except StopIteration:
+            pass
+    assert [(item['id'], item['role'], item.get('game_name')) for item in tracker_overlay._view['cards']] == [
+        (steam_peer['id'], 'invader', 'PersonnageEnvahisseur'),
+        (other_peer['id'], 'hunter', 'PersonnageChasseur')]
+
+    # A sole invader is not converted into a hunter, even after an actual
+    # hunter arrival notification; the second Steam peer must be present.
+    reset_hunter_scenario([steam_peer])
+    notify_twice(invader_notice)
+    notify_twice(hunter_arrival)
+    assert inferred_roles.annotate([steam_peer])[0]['role'] == 'invader'
+
+    # Without a preceding invader association a unique, differently named
+    # peer is not identified as a hunter from arrival text alone.
+    reset_hunter_scenario([other_peer])
+    notify_twice(hunter_arrival)
+    assert inferred_roles.annotate([other_peer])[0]['role'] is None
+
+    # Two new candidates remain ambiguous even when the invader is known.
+    reset_hunter_scenario([steam_peer])
+    notify_twice(invader_notice)
+    inferred_snapshot['peers'] = [steam_peer, other_peer, third_peer]
+    functions._observe_steam_peers('active', inferred_snapshot['peers'])
+    notify_twice(hunter_arrival)
+    roles = [item['role'] for item in inferred_roles.annotate(inferred_snapshot['peers'])]
+    assert roles == ['invader', None, None]
+
+    # Even a matching display name cannot disambiguate two Steam peers that
+    # carry the same name as the confirmed game character.
+    reset_hunter_scenario([steam_peer])
+    notify_twice(invader_notice)
+    namesake_one = dict(other_peer, name='PersonnageChasseur')
+    namesake_two = dict(third_peer, name='PersonnageChasseur')
+    inferred_snapshot['peers'] = [steam_peer, namesake_one, namesake_two]
+    functions._observe_steam_peers('active', inferred_snapshot['peers'])
+    notify_twice(hunter_arrival)
+    roles = [item['role'] for item in inferred_roles.annotate(inferred_snapshot['peers'])]
+    assert roles == ['invader', None, None]
+
+    # A peer already present before the invader was identified could be an
+    # ally; it is not evidence that the peer is the later-arriving hunter.
+    reset_hunter_scenario([steam_peer, other_peer])
+    notify_twice('Le Doigt sanglant DifferentSteamName a envahi votre monde !')
+    assert inferred_roles.annotate([steam_peer, other_peer])[0]['role'] == 'invader'
+    notify_twice(hunter_arrival)
+    roles = [item['role'] for item in inferred_roles.annotate([steam_peer, other_peer])]
+    assert roles == ['invader', None]
+
+    # A co-invader cannot be matched to a Steam peer before the host is known;
+    # it also cannot establish the premise used by defense hunter inference.
+    reset_hunter_scenario([steam_peer])
+    inferred_roles.observe({'name': 'DifferentSteamName', 'role': 'invader', 'event': 'invaded',
+                            'mode': 'Invasion', 'relation': 'coinvader'})
+    assert inferred_roles.annotate([steam_peer])[0]['role'] is None
+    inferred_snapshot['peers'] = [steam_peer, other_peer]
+    functions._observe_steam_peers('active', inferred_snapshot['peers'])
+    notify_twice(hunter_arrival)
+    roles = [item['role'] for item in inferred_roles.annotate(inferred_snapshot['peers'])]
+    assert roles == [None, None]
+
+    # Exercise the real OCR path: without an identified host, a co-invader
+    # notification does not assign that role to the host's Steam profile.
+    reset_hunter_scenario([steam_peer])
+    functions.mode_select = 'Invasion'
+    notify_twice('Le Doigt sanglant DifferentSteamName a envahi votre monde !')
+    assert inferred_roles.annotate([steam_peer])[0]['role'] is None
+    functions.mode_select = 'Defense'
+    inferred_snapshot['peers'] = [steam_peer, other_peer]
+    functions._observe_steam_peers('active', inferred_snapshot['peers'])
+    notify_twice(hunter_arrival)
+    roles = [item['role'] for item in inferred_roles.annotate(inferred_snapshot['peers'])]
+    assert roles == [None, None]
+
+    # Early recognition is valid in our own world before a defense begins,
+    # even while searching for an invasion. Once loading into another world
+    # or fighting there, the same wording cannot establish a defense invader.
+    for mode, detected, fighting, phase, should_observe in (
+        ('Arena', False, False, None, True),
+        ('Invasion', True, False, 'search', True),
+        ('Invasion', True, False, 'loading', False),
+        ('Invasion', True, True, 'fight', False),
+        ('Arena', True, True, None, False),
+    ):
+        with patch.object(functions, 'mode_select', mode), \
+             patch.object(functions, 'mode_detected', detected), \
+             patch.object(functions, 'fight', fighting), \
+             patch.object(functions, 'invasion_phase', phase), \
+             patch.object(functions.overlay_invasion_tracker, 'observe', return_value=[]) as early, \
+             patch.object(functions.sighting_tracker, 'observe', return_value=[]):
+            functions.process_game_text(invader_notice, None, None, notification_text=invader_notice)
+            assert bool(early.call_count) is should_observe, (mode, fighting, phase)
+
+# Ending a defense retires the defeated invader's active association, while
+# preserving its visual role and all other connected participants' roles.
+remaining_roles = type(functions.overlay_peer_roles)()
+participants = [
+    {'id': '76561198000000781', 'name': 'FirstInvader'},
+    {'id': '76561198000000782', 'name': 'SecondInvader'},
+    {'id': '76561198000000783', 'name': 'FriendlyAlly'},
+]
+remaining_roles.update_peers('active', participants)
+for participant, role in zip(participants, ('invader', 'invader', 'ally')):
+    remaining_roles.observe({'name': participant['name'], 'role': role,
+                             'event': 'joined' if role == 'ally' else 'invaded',
+                             'mode': 'Defense', 'relation': 'ally' if role == 'ally' else 'opponent'})
+assert [item['role'] for item in remaining_roles.annotate(participants)] == ['invader', 'invader', 'ally']
+with patch.object(functions, 'overlay_peer_roles', remaining_roles), \
+     patch.object(functions, 'mode_select', 'Defense'), \
+     patch.object(functions, 'opponent_name', 'FirstInvader'), \
+     patch.object(functions.steam_history, 'finish_pvp_encounter', return_value=('', None, None)):
+    functions._finish_pvp_result('victory', '2026-01-01 12:00:00')
+assert [item['role'] for item in remaining_roles.annotate(participants)] == ['invader', 'invader', 'ally']
+assert participants[0]['id'] not in remaining_roles._bindings
+
 # A defense start already announces the invader. The following confirmed OCR
 # still records the sighting and updates the overlay role, without announcing
 # the same arrival twice. Different players and independent arrivals remain.
+
+# A join failure is an event rather than a fight. Repeated OCR is suppressed,
+# and a new search re-arms it even if it happens within the debounce window.
+for failure_language in ('frafr', 'engus'):
+    failure_catalog = functions.game_messages()[failure_language]
+    for failure_id in ('2411200', '2411210', '2521200', '2521210'):
+        for failure_source in ('primary', 'secondary'):
+            with ExitStack() as failure_patches:
+                for field, value in (('game_locale', failure_language), ('mode_select', 'Invasion'),
+                                     ('mode_detected', True), ('fight', False), ('invasion_phase', 'search'),
+                                     ('invasion_failure_last_seen', None), ('invasion_search_extent', None),
+                                     ('invasion_search_history_id', None), ('invasion_roles_prepared', False),
+                                     ('invasion_search_visibility', functions.SearchVisibility())):
+                    failure_patches.enter_context(patch.object(functions, field, value))
+                failure_patches.enter_context(patch.object(functions.invasion_host_window, 'reset'))
+                failure_patches.enter_context(patch.object(functions.invasion_host_window, 'search'))
+                failure_patches.enter_context(patch.object(functions.sighting_tracker, 'observe', return_value=[]))
+                failure_patches.enter_context(patch.object(functions.overlay_invasion_tracker, 'observe', return_value=[]))
+                event = failure_patches.enter_context(patch.object(functions, 'emit_tracking_event'))
+                score = failure_patches.enter_context(patch.object(functions, 'apply_score'))
+                capture = failure_patches.enter_context(patch.object(functions, 'add_capture'))
+                begin = failure_patches.enter_context(patch.object(functions, '_begin_pvp_encounter'))
+                finish = failure_patches.enter_context(patch.object(functions, '_finish_pvp_result'))
+                monotonic = failure_patches.enter_context(patch.object(functions.time, 'monotonic', return_value=100.0))
+                notice = failure_catalog[failure_id]
+                primary = notice if failure_source == 'primary' else ''
+                secondary = notice if failure_source == 'secondary' else None
+                functions.process_game_text(primary, None, None, notification_text=secondary)
+                functions.process_game_text(primary, None, None, notification_text=secondary)
+                failures = lambda: [call for call in event.call_args_list
+                                    if call.args and call.args[0].startswith("Échec de l'invasion.")]
+                assert len(failures()) == 1, (failure_language, failure_id, failure_source)
+                assert functions.invasion_phase is None and not functions.fight
+                monotonic.return_value = 101.0
+                functions.process_game_text(failure_catalog['2331200'], None, None)
+                assert functions.invasion_phase == 'search', (failure_language, failure_id)
+                monotonic.return_value = 102.0
+                functions.process_game_text(primary, None, None, notification_text=secondary)
+                assert len(failures()) == 2, (failure_language, failure_id, failure_source)
+                score.assert_not_called()
+                capture.assert_not_called()
+                begin.assert_not_called()
+                finish.assert_not_called()
+
 defense_roles = type(functions.overlay_peer_roles)()
 defense_peer = {'id': '76561198000000999', 'name': 'DuplicateTest', 'ping': 50}
 defense_roles.update_peers('active', [defense_peer])
@@ -307,20 +883,28 @@ with patch.object(functions, 'overlay_peer_roles', defense_roles), \
 
     other = 'Le Doigt sanglant OtherTest a envahi votre monde !'
     functions.process_game_text(other, 'unused-test-image', None, notification_text=other)
-    assert event.call_args.args[0] == 'Envahisseur arrivé : OtherTest'
+    assert event.call_args.args[0] == 'OtherTest a envahi votre monde'
+    assert sound.call_count == 2
+    functions.process_game_text(other, 'unused-test-image', None, notification_text=other)
     assert sound.call_count == 2
 
     # A later independent arrival of the same name is not hidden indefinitely.
     clock.return_value = 1046
     functions.process_game_text(arrival, 'unused-test-image', None, notification_text=arrival)
-    assert event.call_args.args[0] == 'Envahisseur arrivé : DuplicateTest'
+    assert event.call_args.args[0] == 'DuplicateTest a envahi votre monde'
     assert sound.call_count == 3
+
+    # A game name is never interpreted as markup in the matching notification.
+    unsafe = 'Le Doigt sanglant Other<Test>& a envahi votre monde !'
+    functions.process_game_text(unsafe, 'unused-test-image', None, notification_text=unsafe)
+    assert event.call_args.args[0] == 'Other&lt;Test&gt;&amp; a envahi votre monde'
+    assert sound.call_count == 4
 
     # The same observed name is a co-invader in Invasion, not a Defense start.
     functions.mode_select = 'Invasion'
     functions.process_game_text(arrival, 'unused-test-image', None, notification_text=arrival)
     assert event.call_args.args[0] == 'Autre envahisseur arrivé : DuplicateTest'
-    assert sound.call_count == 3
+    assert sound.call_count == 4
 
 # The overlay can use the unique, currently connected arena participant that
 # the existing history tracker observed, without reading or writing real data.
@@ -693,6 +1277,33 @@ peer_a = {'id': '76561198000000001', 'name': 'TestHunter', 'ping': 42,
           'average_ping': 48, 'quality': None, 'country_code': 'FR'}
 peer_b = {'id': '76561198000000002', 'name': 'Other', 'ping': 88}
 peer_snapshot = {'status': 'active', 'enabled': True, 'ping_mode': 'active', 'peers': [peer_a, peer_b]}
+
+# The two card surfaces consume the real membership union without waiting for
+# network work. An unknown stays unbadged until an exact public match arrives.
+member_options = dict(tracker_overlay.overlay_settings.DEFAULT_OPTIONS,
+                      show_avatars=False, show_player_stats=False, show_tracker_user=True)
+with patch.object(peer_rankings, 'locally_permitted', return_value=True), \
+     patch.object(peer_rankings._MEMBER_CACHE, 'snapshot', return_value={}), \
+     patch.object(peer_rankings, '_public_tracker_members', return_value={}) as public_members, \
+     patch.object(functions.peer_tracking, 'snapshot', side_effect=lambda: dict(peer_snapshot)), \
+     patch.object(fake_tracking.peer_tracking, 'passive_snapshot', side_effect=lambda: dict(peer_snapshot)), \
+     patch.object(tracker_overlay.overlay_settings, 'enabled', return_value=True), \
+     patch.object(tracker_overlay.overlay_settings, 'options', return_value=member_options), \
+     patch.object(tracker_overlay.tracker_overlay_window, 'OverlayWindow', OverlayTestWindow), \
+     patch.object(tracker_overlay.threading, 'Event', return_value=OneOverlayCycle()):
+    for confirmed in (False, True):
+        public_members.return_value = {peer_a['id']: True, '76561198000000003': True} if confirmed else {}
+        try:
+            tracker_overlay._worker(fake_tracking)
+        except StopIteration:
+            pass
+        overlay_cards = tracker_overlay._view['cards']
+        app_cards = client.get('/steam-peers').get_json()['peers']
+        assert bool(overlay_cards[0].get('tracker_member')) is confirmed
+        assert bool(app_cards[0].get('tracker_member')) is confirmed
+        assert 'tracker_member' not in overlay_cards[1] and 'tracker_member' not in app_cards[1]
+        assert 'tracker_member' not in peer_a and 'tracker_member' not in peer_b
+
 roles_for_app = type(functions.overlay_peer_roles)()
 roles_for_app.update_peers('active', peer_snapshot['peers'])
 roles_for_app.observe({'name': 'TestHunter', 'role': 'hunter', 'event': 'joined'})
@@ -1210,21 +1821,226 @@ with patch.object(functions, 'run_monitor', True), patch.object(functions, 'acti
     assert functions.screenshot_with_retry('fake.jpg') == 'fake'
     assert functions.capture_available is False
 assert client.get('/auto-game-start').get_json()['enabled'] is False
-with patch.object(functions.peer_tracking, 'snapshot', return_value={'status':'active', 'peers':[], 'enabled':True}) as peer_snapshot, \
-     patch.object(functions, 'run_monitor', True), patch.object(functions, 'fight', True), \
-     patch.object(functions, 'mode_select', 'Invasion'), patch.object(functions, 'opponent_name', 'Hôte Jeu'), \
-     patch.object(functions, 'invasion_host_peer_id', None):
-    assert client.get('/steam-peers').get_json()['world_host'] == {'name':'Hôte Jeu', 'peer_id':None}
-    peer_snapshot.return_value['peers'] = [{'id':'76561198000000001'}, {'id':'76561198000000002'}]
-    assert client.get('/steam-peers').get_json()['world_host']['peer_id'] == '76561198000000001'
-    peer_snapshot.return_value['peers'].reverse()
-    assert client.get('/steam-peers').get_json()['world_host']['peer_id'] == '76561198000000001'
-    peer_snapshot.return_value['peers'] = [{'id':'76561198000000002'}]
-    assert client.get('/steam-peers').get_json()['world_host']['peer_id'] == '76561198000000001'
+# An OCR host name must stay unassociated until the Steam owner is confirmed;
+# never assign it to the first peer or a later survivor without that proof.
+host_roles = type(functions.overlay_peer_roles)()
+host_peer = {'id': '76561198000000661', 'name': 'HostSteam', 'ping': 28}
+host_other = {'id': '76561198000000662', 'name': 'AnotherSteam', 'ping': 50}
+host_snapshot = {'status': 'active', 'peers': [host_peer], 'enabled': True}
+host_tracking = types.SimpleNamespace(**vars(fake_tracking))
+host_tracking.overlay_peer_roles = host_roles
+host_tracking.mode_select = 'Invasion'
+host_tracking.langue_select = 'fra'
+host_tracking.peer_tracking = types.SimpleNamespace(passive_snapshot=lambda: host_snapshot)
+with ExitStack() as role_patches:
+    role_patches.enter_context(patch.object(functions.peer_tracking, 'snapshot', side_effect=lambda: dict(host_snapshot)))
+    role_patches.enter_context(patch.object(functions, 'overlay_peer_roles', host_roles))
+    role_patches.enter_context(patch.object(functions, 'sighting_tracker', player_sightings.SightingTracker()))
+    role_patches.enter_context(patch.object(functions, 'overlay_invasion_tracker', player_sightings.SightingTracker()))
+    role_patches.enter_context(patch.object(functions, 'run_monitor', True))
+    role_patches.enter_context(patch.object(functions, 'monitor_ready', True))
+    role_patches.enter_context(patch.object(functions, 'monitor_error', False))
+    role_patches.enter_context(patch.object(functions, 'fight', False))
+    role_patches.enter_context(patch.object(functions, 'mode_select', 'Arena'))
+    role_patches.enter_context(patch.object(functions, 'mode_detected', False))
+    role_patches.enter_context(patch.object(functions, 'opponent_name', ''))
+    role_patches.enter_context(patch.object(functions, 'invasion_phase', None))
+    role_patches.enter_context(patch.object(functions, 'game_locale', 'frafr'))
+    role_patches.enter_context(patch.object(functions.steam_history, 'observe', return_value=False))
+    role_patches.enter_context(patch.object(functions.steam_history, 'persist_avatars'))
+    role_patches.enter_context(patch.object(functions, '_begin_pvp_encounter'))
+    role_patches.enter_context(patch.object(functions, 'apply_score'))
+    role_patches.enter_context(patch.object(functions.cv2, 'imread', return_value=np.zeros((30, 30, 3), dtype=np.uint8)))
+    role_patches.enter_context(patch.object(functions.cv2, 'imwrite', return_value=True))
+    role_patches.enter_context(patch.object(functions, 'record_sighting', return_value=False))
+    role_patches.enter_context(patch.object(functions, 'emit_tracking_event'))
+    role_patches.enter_context(patch.object(functions.sound_notifications, 'notify'))
+    role_patches.enter_context(patch.object(functions.overlay_settings, 'options', return_value=opts))
+    role_patches.enter_context(patch.object(functions.steam_encounter_counts, 'snapshot', return_value={}))
+    role_patches.enter_context(patch.object(peer_rankings, 'tracker_members', return_value={}))
+    host_notice = "Invasion d'un autre monde. Terrassez HoteJeu, Hôte des Doigts."
+    functions._observe_steam_peers('active', host_snapshot['peers'])
+    functions.process_game_text(host_notice, 'unused-test-image', None, notification_text=host_notice)
+    host_result = client.get('/steam-peers').get_json()
+    assert host_result['world_host'] == {'name': 'HoteJeu', 'peer_id': host_peer['id']}, host_result
+    assert host_result['peers'][0]['name'] == 'HostSteam'
+    assert host_result['peers'][0]['role'] == 'host'
+    assert 'game_name' not in host_result['peers'][0], host_result
+    # Once the same snapshot proves the owner, the name appears on that card.
+    assert not host_result['peers'][0].get('lobby_host')
+    owner_peer = dict(host_peer, lobby_owner=True)
+    owner_time = functions.time.time()
+    host_snapshot.update(peers=[owner_peer], lobby_owner_observed=True,
+                         lobby_owner_seen_at=owner_time, lobby_owner_revision=17)
+    owner_observation = {'observed': True, 'is_local': False, 'seen_at': owner_time,
+                         'revision': 17}
+    with patch.object(functions.steam_history, 'active_session_host_id', return_value=host_peer['id']), \
+         patch.object(functions.steam_history, 'active_session_host_id_for_snapshot', return_value=host_peer['id']):
+        functions._observe_steam_peers('active', host_snapshot['peers'], owner_observation)
+        confirmed_host = client.get('/steam-peers').get_json()
+        assert confirmed_host['peers'][0]['game_name'] == 'HoteJeu', confirmed_host
+        assert confirmed_host['peers'][0].get('lobby_host') is True, confirmed_host
+    host_snapshot.pop('lobby_owner_seen_at')
+    host_snapshot.pop('lobby_owner_observed')
+    host_snapshot.pop('lobby_owner_revision')
+    host_snapshot['peers'] = [host_peer]
+    # The OCR host name remains useful even when Steam detection is paused.
+    host_snapshot.update(status='waiting_log', peers=[])
+    assert client.get('/steam-peers').get_json()['world_host'] == {'name': 'HoteJeu', 'peer_id': None}
+    host_snapshot.update(status='active', peers=[host_peer])
+
+    # Only current-session Steam evidence may challenge an OCR host. The web
+    # endpoint and window must suppress both conflicting host identities.
+    host_snapshot.update(peers=[host_peer, dict(host_other, lobby_owner=True)],
+                         lobby_owner_observed=True, lobby_owner_seen_at=functions.time_start - 1)
+    old_host = client.get('/steam-peers').get_json()
+    assert old_host['world_host']['peer_id'] == host_peer['id'], old_host
+    assert not any(peer.get('lobby_host') for peer in old_host['peers']), old_host
+    host_snapshot['lobby_owner_seen_at'] = functions.time_start + 1
+    conflicted = client.get('/steam-peers').get_json()
+    assert conflicted['world_host']['peer_id'] is None, conflicted
+    assert not any(peer.get('role') == 'host' for peer in conflicted['peers']), conflicted
+    assert not any(peer.get('lobby_host') for peer in conflicted['peers']), conflicted
+    host_tracking.time_start = functions.time_start
+    with patch.object(tracker_overlay.overlay_settings, 'enabled', return_value=True), \
+         patch.object(tracker_overlay.overlay_settings, 'options', return_value=opts), \
+         patch.object(tracker_overlay.tracker_overlay_window, 'OverlayWindow', OverlayTestWindow), \
+         patch.object(tracker_overlay.threading, 'Event', return_value=OneOverlayCycle()):
+        try:
+            tracker_overlay._worker(host_tracking)
+        except StopIteration:
+            pass
+    assert not any(card.get('role') == 'host' for card in tracker_overlay._view['cards'])
+    assert not any(card.get('lobby_host') for card in tracker_overlay._view['cards'])
+    host_snapshot.pop('lobby_owner_seen_at')
+    host_snapshot.pop('lobby_owner_observed')
+    host_snapshot['peers'] = [host_peer]
+    with patch.object(tracker_overlay.overlay_settings, 'enabled', return_value=True), \
+         patch.object(tracker_overlay.overlay_settings, 'options', return_value=opts), \
+         patch.object(tracker_overlay.tracker_overlay_window, 'OverlayWindow', OverlayTestWindow), \
+         patch.object(tracker_overlay.threading, 'Event', return_value=OneOverlayCycle()):
+        try:
+            tracker_overlay._worker(host_tracking)
+        except StopIteration:
+            pass
+    host_card = tracker_overlay._view['cards'][0]
+    assert host_card['name'] == 'HostSteam' and host_card['role'] == 'host'
+    assert host_card['game_name'] == 'HoteJeu'
+    assert not host_card.get('lobby_host')
+    # Ending the session clears an established host. A later invasion may
+    # establish its own role from a fresh notification and live snapshot.
+    with patch.object(functions.steam_history, 'cancel_pvp_encounter'):
+        functions._cancel_pvp_encounter()
+    cleared_host = host_roles.annotate([host_peer])[0]
+    assert cleared_host.get('role') is None and not cleared_host.get('game_name')
+    functions.fight = False
+    functions.mode_select = 'Arena'
+    functions.mode_detected = False
+    functions.opponent_name = ''
+    functions.invasion_phase = None
+    functions.process_game_text(host_notice, 'unused-test-image', None, notification_text=host_notice)
+    assert client.get('/steam-peers').get_json()['world_host']['peer_id'] == host_peer['id']
+    # Subsequent peers do not change a known host; disconnect clears it and
+    # must not promote the sole remaining player into the host role.
+    host_snapshot['peers'] = [host_peer, host_other]
+    functions._observe_steam_peers('active', host_snapshot['peers'])
+    assert client.get('/steam-peers').get_json()['world_host']['peer_id'] == host_peer['id']
+    host_snapshot['peers'] = [host_other]
+    functions._observe_steam_peers('active', host_snapshot['peers'])
+    assert client.get('/steam-peers').get_json()['world_host']['peer_id'] is None
+
+    # Starting with two Steam players cannot identify a host, including after
+    # one leaves. An unrelated first item is not proof of being the host.
+    functions.fight = False
+    functions.mode_select = 'Arena'
+    functions.mode_detected = False
+    functions.opponent_name = ''
+    functions.invasion_phase = None
+    host_roles.clear()
+    host_snapshot['peers'] = [host_peer, host_other]
+    functions._observe_steam_peers('active', host_snapshot['peers'])
+    functions.process_game_text(host_notice, 'unused-test-image', None, notification_text=host_notice)
+    assert client.get('/steam-peers').get_json()['world_host']['peer_id'] is None
+    host_snapshot['peers'] = [host_other]
+    functions._observe_steam_peers('active', host_snapshot['peers'])
+    assert client.get('/steam-peers').get_json()['world_host']['peer_id'] is None
     with patch.object(functions, 'mode_select', 'Defense'):
         assert client.get('/steam-peers').get_json()['world_host'] is None
     with patch.object(functions, 'fight', False):
         assert client.get('/steam-peers').get_json()['world_host'] is None
+
+# Arena keeps the duelist role while adding a separate Steam lobby-owner
+# badge. Exercise the real endpoint and overlay worker on the same isolated
+# snapshots, including pre-combat matchmaking, local owner and fight end.
+arena_started = functions.time.time()
+arena_roles = type(functions.overlay_peer_roles)()
+arena_peer = {'id': '76561198000000663', 'name': 'ArenaPeer', 'lobby_owner': True}
+arena_roles.update_peers('active', [arena_peer])
+arena_snapshot = {'status': 'active', 'enabled': True, 'peers': [arena_peer],
+                  'lobby_owner_observed': True, 'lobby_owner_seen_at': arena_started - 2}
+arena_tracking = types.SimpleNamespace(**vars(fake_tracking))
+arena_tracking.overlay_peer_roles = arena_roles
+arena_tracking.mode_select = 'Arena'
+arena_tracking.mode_detected = True
+arena_tracking.fight = True
+arena_tracking.time_start = arena_started
+arena_tracking.peer_tracking = types.SimpleNamespace(passive_snapshot=lambda: arena_snapshot)
+arena_tracking.steam_history = types.SimpleNamespace(active_arena_participant_id=lambda: arena_peer['id'],
+                                                     active_session_host_id=lambda mode: arena_peer['id'])
+
+def arena_overlay_cards():
+    with patch.object(tracker_overlay.overlay_settings, 'enabled', return_value=True), \
+         patch.object(tracker_overlay.overlay_settings, 'options', return_value=opts), \
+         patch.object(tracker_overlay.tracker_overlay_window, 'OverlayWindow', OverlayTestWindow), \
+         patch.object(tracker_overlay.threading, 'Event', return_value=OneOverlayCycle()):
+        try:
+            tracker_overlay._worker(arena_tracking)
+        except StopIteration:
+            pass
+    return tracker_overlay._view['cards']
+
+with patch.object(functions.peer_tracking, 'snapshot', side_effect=lambda: dict(arena_snapshot)), \
+     patch.object(functions, 'overlay_peer_roles', arena_roles), \
+     patch.object(functions, 'run_monitor', True), patch.object(functions, 'monitor_ready', True), \
+     patch.object(functions, 'monitor_error', False), patch.object(functions, 'fight', True), \
+     patch.object(functions, 'mode_select', 'Arena'), patch.object(functions, 'mode_detected', True), \
+     patch.object(functions, 'time_start', arena_started), \
+     patch.object(functions.steam_history, 'active_arena_participant_id', return_value=arena_peer['id']), \
+     patch.object(functions.steam_history, 'active_session_host_id', return_value=arena_peer['id']), \
+     patch.object(functions.overlay_settings, 'options', return_value=opts), \
+     patch.object(functions.steam_encounter_counts, 'snapshot', return_value={}), \
+     patch.object(peer_rankings, 'tracker_members', return_value={}):
+    web_card = client.get('/steam-peers').get_json()['peers'][0]
+    overlay_card = arena_overlay_cards()[0]
+    assert web_card['role'] == overlay_card['role'] == 'duelist'
+    assert web_card['lobby_host'] is overlay_card['lobby_host'] is True
+
+    # A cached pre-fight owner that is not tied to this fight cannot be
+    # advertised as a badge on either surface.
+    arena_tracking.steam_history.active_session_host_id = lambda mode: ''
+    with patch.object(functions.steam_history, 'active_session_host_id', return_value=''):
+        assert not client.get('/steam-peers').get_json()['peers'][0].get('lobby_host')
+        assert not arena_overlay_cards()[0].get('lobby_host')
+    arena_tracking.steam_history.active_session_host_id = lambda mode: arena_peer['id']
+
+    # An owner outside the displayed peers, including the local account,
+    # cannot be attached to the opponent's card.
+    arena_snapshot['peers'] = [dict(arena_peer, lobby_owner=False)]
+    assert not client.get('/steam-peers').get_json()['peers'][0].get('lobby_host')
+    assert not arena_overlay_cards()[0].get('lobby_host')
+    arena_snapshot['peers'] = [dict(arena_peer, lobby_host=True)]
+    arena_snapshot['lobby_owner_observed'] = False
+    assert not client.get('/steam-peers').get_json()['peers'][0].get('lobby_host')
+    assert not arena_overlay_cards()[0].get('lobby_host')
+    arena_snapshot['peers'] = [arena_peer]
+    arena_snapshot['lobby_owner_observed'] = True
+    arena_roles.remember_arena_duelist_verified(lambda: arena_peer['id'])
+    functions.fight = arena_tracking.fight = False
+    web_card = client.get('/steam-peers').get_json()['peers'][0]
+    overlay_card = arena_overlay_cards()[0]
+    assert web_card['role'] == overlay_card['role'] == 'duelist'
+    assert not web_card.get('lobby_host') and not overlay_card.get('lobby_host')
+
 assert client.post('/auto-game-start', data={'enabled':'true'}).get_json()['enabled'] is True
 assert client.post('/auto-game-start', data={'enabled':'invalid'}).status_code == 400
 assert client.post('/auto-game-start', data={'enabled':'false'}).get_json()['enabled'] is False
@@ -1757,8 +2573,177 @@ with patch.object(functions, 'apply_score') as score, \
             for now, text in [(0, curly_search), (1, curly_search), (2, ''), (4, ''), (7, ''), (8, curly_search), (9, curly_search)]:
                 clock.return_value = now
                 functions.process_game_text(text, str(image_path), frame)
-        assert event.call_count == 2 and not functions.fight
-        assert all(call.args[0].startswith('<!--search-start-->') for call in event.call_args_list)
+        # A long OCR absence alone cannot establish that a search was stopped
+        # and restarted; a single continuous search still produces one entry.
+        assert event.call_count == 1 and not functions.fight
+        assert event.call_args.args[0].startswith('<!--search-start-->')
+
+        # A focus loss may occur either before or after the 5-second OCR
+        # absence. The next visible message still belongs to the same
+        # search, including when WGC reads a changed extent in background.
+        # A later reliable foreground absence cannot establish a new search.
+        other_extent = 'Vous tentez d’envahir un autre monde… (Étendue : proches/distants)'
+        for lose_focus_after_absence in (False, True):
+            functions.invasion_search_visibility.reset()
+            functions.invasion_phase = None
+            functions.invasion_search_extent = None
+            functions.invasion_search_history_id = None
+            functions.mode_select = 'Arena'
+            event.reset_mock()
+            with patch.object(functions.time, 'monotonic') as clock:
+                def process_at(now, text, *, reliable=True):
+                    clock.return_value = now
+                    functions.process_game_text(text, str(image_path), frame,
+                                                search_absence_reliable=reliable)
+                process_at(0, curly_search)
+                functions.invasion_search_history_id = 123
+                process_at(1, '')
+                process_at(3, '')
+                if lose_focus_after_absence:
+                    process_at(7, '')
+                    assert functions.invasion_phase == 'search_absent'
+                # The monitor does this on lost focus, even without a frame.
+                functions.invasion_search_visibility.suspend()
+                process_at(8, other_extent, reliable=False)
+                process_at(9, other_extent, reliable=False)
+                for now in (16, 18, 21):
+                    process_at(now, '')
+                assert functions.invasion_phase == 'search_absent'
+                process_at(22, other_extent)
+                assert functions.invasion_phase == 'search'
+                assert functions.invasion_search_history_id == 123
+                assert event.call_count == 2
+                assert event.call_args_list[0].args[0].startswith('<!--search-start-->')
+                assert event.call_args_list[1].args[0].startswith('<!--search-update-->')
+                for now in (23, 25, 28):
+                    process_at(now, '')
+                assert functions.invasion_phase == 'search_absent'
+                process_at(29, other_extent)
+                assert event.call_count == 2
+                assert functions.invasion_search_history_id == 123
+
+        # A positive boundary still permits a distinct subsequent attempt.
+        # Failure and loading are actual game notices, unlike an OCR gap.
+        for boundary in (functions.game_messages()['frafr']['2411200'],
+                         "Invasion d'un autre monde…"):
+            functions.invasion_search_visibility.reset()
+            functions.invasion_phase = None
+            functions.mode_select = 'Arena'
+            functions.invasion_failure_last_seen = None
+            event.reset_mock()
+            functions.process_game_text(curly_search, str(image_path), frame)
+            functions.process_game_text(boundary, str(image_path), frame)
+            functions.process_game_text(curly_search, str(image_path), frame)
+            starts = [call for call in event.call_args_list
+                      if call.args[0].startswith('<!--search-start-->')]
+            assert len(starts) == 2, (boundary, event.call_args_list)
+
+        # Entering an arena ends even a still-visible invasion search; a new
+        # invasion search after that has its own entry.
+        functions.invasion_search_visibility.reset()
+        functions.invasion_phase = None
+        functions.mode_select = 'Arena'
+        functions.fighter_find = False
+        event.reset_mock()
+        functions.process_game_text(curly_search, str(image_path), frame)
+        arena_notice = functions.game_messages()['frafr']['2311413']
+        functions.process_game_text(arena_notice, str(image_path), frame)
+        assert functions.invasion_phase is None
+        functions.process_game_text(curly_search, str(image_path), frame)
+        starts = [call for call in event.call_args_list
+                  if call.args[0].startswith('<!--search-start-->')]
+        assert len(starts) == 2, event.call_args_list
+
+        # Simultaneous conflicting OCR readings do not establish that the
+        # search ended and do not erase its history identity.
+        functions.invasion_search_history_id = 123
+        functions.process_game_text(curly_search, str(image_path), frame,
+                                    notification_text=arena_notice)
+        assert functions.invasion_phase == 'search'
+        assert functions.invasion_search_history_id == 123
+
+        # An actually ended search must not block an independently observed
+        # defense victory. No real capture or statistics are touched.
+        for lost_focus in (False, True):
+            functions.invasion_search_visibility.reset()
+            functions.invasion_phase = None
+            functions.mode_select = 'Arena'
+            with patch.object(functions.time, 'monotonic') as clock:
+                clock.return_value = 0
+                functions.process_game_text(curly_search, str(image_path), frame)
+                if lost_focus:
+                    functions.invasion_search_visibility.suspend()
+                for now in (1, 3, 7):
+                    clock.return_value = now
+                    functions.process_game_text('', str(image_path), frame)
+                assert functions.invasion_phase == 'search_absent'
+                with patch.object(functions, '_recent_saved_defense_victory', return_value=False), \
+                     patch.object(functions, 'recent_defense_victories', {}), \
+                     patch.object(functions, 'recent_defense_reentries', {}), \
+                     patch.object(functions, 'add_mode_score') as independent, \
+                     patch.object(functions, 'session_summary'), patch.object(functions, 'captures_stats', []):
+                    assert functions._untracked_defense_victory({'name': 'SyntheticDefender'}, str(image_path))
+                    independent.assert_called_once()
+                    assert functions.invasion_phase == 'finished'
+
+        # Lobby evidence seen before a focus loss cannot be reused. A WGC
+        # search message in the background does not restore its time bound;
+        # a later foreground search can establish a new, conservative one.
+        from application.steam_lobby_owner import annotate_lobby_owner
+        for absent_first, foreground_resume in ((False, False), (False, True), (True, True)):
+            functions.invasion_search_visibility.reset()
+            functions.invasion_host_window.reset()
+            functions.invasion_phase = None
+            functions.mode_select = 'Arena'
+            functions.fight = False
+            event.reset_mock()
+            with patch.object(functions.time, 'monotonic') as clock, \
+                 patch.object(functions.time, 'time') as wall:
+                def host_step(now, text, *, reliable=True):
+                    clock.return_value = now
+                    wall.return_value = 100 + now
+                    functions.process_game_text(text, str(image_path), frame,
+                                                search_absence_reliable=reliable)
+                host_step(0, curly_search)
+                if absent_first:
+                    for now in (1, 3, 7):
+                        host_step(now, '')
+                    assert functions.invasion_phase == 'search_absent'
+                # The monitor performs both operations when focus is lost.
+                functions.invasion_search_visibility.suspend()
+                functions.invasion_host_window.reset()
+                host_step(8, curly_search, reliable=False)
+                if foreground_resume:
+                    host_step(9, curly_search)
+                host_step(10, "Invasion d'un autre monde…")
+                host_step(11, start)
+                assert functions.fight
+                floor = functions.lobby_host_session_started_at()
+                assert floor == (109 if foreground_resume else 110), (floor, absent_first, foreground_resume)
+                cards = [{'id': '76561198000000911', 'lobby_owner': True}]
+                options = dict(mode='Invasion', active=True, fight=True, owner_observed=True,
+                               session_started_at=floor, now=111)
+                old = annotate_lobby_owner(cards, owner_seen_at=floor - 1, **options)
+                current = annotate_lobby_owner(cards, owner_seen_at=floor, **options)
+                assert old[0].get('role') is None and current[0]['role'] == 'host'
+
+        # A recognized arena activity also discards the remembered search.
+        functions.invasion_search_visibility.reset()
+        functions.invasion_host_window.reset()
+        functions.fight = False
+        functions.invasion_phase = None
+        functions.mode_select = 'Invasion'
+        with patch.object(functions.time, 'monotonic') as clock:
+            for now, text in ((0, curly_search), (1, ''), (3, ''), (7, '')):
+                clock.return_value = now
+                functions.process_game_text(text, str(image_path), frame)
+            functions.invasion_search_history_id = 123
+            assert functions.invasion_phase == 'search_absent'
+            clock.return_value = 8
+            functions.process_game_text(functions.detect_text_active[3], str(image_path), frame)
+            assert functions.invasion_phase is None
+            assert functions.invasion_search_history_id is None
+
         functions.invasion_search_visibility.reset()
         functions.invasion_phase = None
         functions.mode_select = 'Arena'
@@ -2434,6 +3419,7 @@ with patch.object(functions, 'apply_score') as score, \
         assert score.call_args.args[4] == 1, locale
         shown = event.call_args.args[0]
         assert shown.startswith('<!--invasion-no-result-->'), (locale, shown)
+        assert event.call_args.kwargs.get('unexpected', False) is False, locale
         display_goal = functions.localize_return_notice(goal, functions.langue_select, source_locale=locale)
         assert functions.message_text(shown) == display_goal, (locale, shown, display_goal)
         with patch.object(functions.time, 'monotonic', return_value=110):
@@ -2458,6 +3444,9 @@ with patch.object(functions, 'apply_score'), \
      patch.object(functions, 'time_start', 90), \
      patch.object(functions.time, 'monotonic', return_value=105):
     functions.handle_invasion('', str(image_path), frame)
+    assert tracker_overlay_event.snapshot()['kind'] == 'default'
+    assert functions.tracking_events[-1][1].startswith('<!--invasion-no-result-->')
+    assert '<!--unexpected-end-->' not in functions.tracking_events[-1][1]
     visible = client.get('/interval').get_json()['datas']['text']
     assert functions.message_text(visible) == thai_display
     recent = client.get('/detection-history?mode=Invasion').get_json()['events']
@@ -2682,7 +3671,8 @@ for hunter_mode, detected, in_fight, hunter_relation, hunter_name, hunter_langua
         assert publish.call_count == 1 and publish.call_args.args == (expected_html,)
         assert publish.call_args.kwargs['language'] == ui_language and callable(publish.call_args.kwargs['renderer'])
         assert tracker_overlay_event.latest() == expected_overlay, tracker_overlay_event.latest()
-        assert hunter_roles.annotate([hunter_peer])[0]['role'] is None
+        assert hunter_roles.annotate([hunter_peer])[0]['role'] == 'hunter'
+        assert hunter_peer['id'] not in hunter_roles._bindings
     rows = [item for item in player_sightings.read_sightings() if item['name'].startswith(hunter_name)]
     assert len(rows) == 1 and rows[0]['name'] == hunter_name and rows[0]['role'] == 'hunter' and rows[0]['event'] == 'completed'
     assert rows[0]['relation'] == hunter_relation and rows[0]['mode'] == expected_mode
@@ -2768,3 +3758,335 @@ with patch.object(functions, 'array_stats', {'text': ''}), \
     view = state.call_args.args[3]
     assert view['event'] == expected['text'] and view['event_kind'] == 'default', view
     tracker_overlay_event.clear()
+
+# A genuine transition into an invaded world must drop the previous world's
+# roles before Steam reports the host. A search alone is still in our world.
+transition_roles = type(functions.overlay_peer_roles)()
+host_peer = {'id': '76561198000000911', 'name': 'Host Steam'}
+other_peer = {'id': '76561198000000912', 'name': 'Other Steam'}
+old_invader = {'name': 'Ancien envahisseur', 'role': 'invader', 'event': 'invaded',
+               'mode': 'Defense', 'relation': 'opponent'}
+search_text = "Vous tentez d'envahir un autre monde… (Étendue : proches uniquement)"
+loading_text = "Invasion d'un autre monde…"
+started_text = "Invasion d'un autre monde.\nTerrassez Hote, Hôte des Doigts !"
+test_frame = np.zeros((30, 30, 3), dtype=np.uint8)
+with patch.object(functions, 'overlay_peer_roles', transition_roles), \
+     patch.object(functions, 'overlay_invasion_tracker', player_sightings.SightingTracker()), \
+     patch.object(functions, 'fight', False), patch.object(functions, 'mode_select', 'Defense'), \
+     patch.object(functions, 'mode_detected', True), patch.object(functions, 'invasion_phase', None), \
+     patch.object(functions, 'invasion_roles_prepared', False), \
+     patch.object(functions, 'opponent_name', ''), patch.object(functions, 'stape', 0), \
+     patch.object(functions, 'emit_tracking_event'), patch.object(functions, 'apply_score'), \
+     patch.object(functions, '_begin_pvp_encounter'), \
+     patch.object(functions.sound_notifications, 'notify'), \
+     patch.object(functions.cv2, 'imread', return_value=test_frame), \
+     patch.object(functions.cv2, 'imwrite', return_value=True), \
+     patch.object(transition_roles, 'begin_invasion', wraps=transition_roles.begin_invasion) as begin_world:
+    transition_roles.update_peers('active', [host_peer])
+    transition_roles.observe(old_invader)
+    assert transition_roles.annotate([host_peer])[0]['role'] == 'invader'
+    functions.handle_invasion(search_text, None, test_frame)
+    assert transition_roles.annotate([host_peer])[0]['role'] == 'invader'
+    begin_world.assert_not_called()
+    functions.handle_invasion(loading_text, None, test_frame)
+    functions.handle_invasion(loading_text, None, test_frame)
+    assert transition_roles.annotate([host_peer])[0]['role'] is None
+    begin_world.assert_called_once()
+    functions.handle_invasion(started_text, None, test_frame)
+    assert functions.fight and functions.mode_select == 'Invasion'
+    assert transition_roles.annotate([host_peer])[0]['role'] == 'host'
+    begin_world.assert_called_once()  # confirmation does not reset a second time
+    transition_roles.update_peers('active', [host_peer, other_peer])
+    transition_roles.observe({'name': other_peer['name'], 'role': 'invader', 'event': 'invaded',
+                              'mode': 'Invasion', 'relation': 'coinvader'})
+    assert [card['role'] for card in transition_roles.annotate([host_peer, other_peer])] == ['host', 'invader']
+
+    # Missing loading OCR still resets the old role when invasion is confirmed.
+    functions.fight, functions.mode_select, functions.invasion_phase = False, 'Defense', None
+    transition_roles.clear()
+    transition_roles.update_peers('active', [host_peer])
+    transition_roles.observe(old_invader)
+    begin_world.reset_mock()
+    functions.handle_invasion(started_text, None, test_frame)
+    assert transition_roles.annotate([host_peer])[0]['role'] == 'host'
+    begin_world.assert_called_once()
+
+    # A failed reset during loading must be retried on the confirmed start.
+    from unittest.mock import DEFAULT
+    functions.fight, functions.mode_select, functions.invasion_phase = False, 'Defense', None
+    transition_roles.clear()
+    transition_roles.update_peers('active', [host_peer])
+    transition_roles.observe(old_invader)
+    begin_world.reset_mock()
+    begin_world.side_effect = [RuntimeError('synthetic reset failure'), DEFAULT]
+    functions.handle_invasion(loading_text, None, test_frame)
+    assert not functions.invasion_roles_prepared
+    functions.handle_invasion(started_text, None, test_frame)
+    assert begin_world.call_count == 2
+    assert transition_roles.annotate([host_peer])[0]['role'] == 'host'
+    begin_world.side_effect = None
+
+    # More than one peer does not identify a host by position or after one
+    # peer leaves; a loading notice also cannot interrupt an active defense.
+    functions.fight, functions.mode_select, functions.invasion_phase = False, 'Defense', None
+    transition_roles.clear()
+    transition_roles.update_peers('active', [host_peer, other_peer])
+    functions.handle_invasion(loading_text, None, test_frame)
+    functions.handle_invasion(started_text, None, test_frame)
+    assert all(card['role'] is None for card in transition_roles.annotate([host_peer, other_peer]))
+    transition_roles.update_peers('active', [host_peer])
+    transition_roles.observe_host('Hote')
+    assert transition_roles.annotate([host_peer])[0]['role'] is None
+    functions.fight, functions.mode_select, functions.invasion_phase = True, 'Defense', 'fight'
+    transition_roles.clear()
+    transition_roles.update_peers('active', [host_peer])
+    transition_roles.observe(old_invader)
+    begin_world.reset_mock()
+    functions.handle_invasion(loading_text, None, test_frame)
+    begin_world.assert_not_called()
+    assert transition_roles.annotate([host_peer])[0]['role'] == 'invader'
+
+# Steam can report a lobby owner during an identified invasion search before
+# the game displays the combat-start message. The endpoint and overlay must
+# use the same search boundary while preserving unrelated OCR role evidence.
+host_window_roles = type(functions.overlay_peer_roles)()
+host_window_peer = {'id': '76561198000000661', 'name': 'HostSteam', 'lobby_owner': True}
+host_window_other = {'id': '76561198000000662', 'name': 'OtherSteam', 'lobby_owner': False}
+host_window_snapshot = {'status': 'active', 'enabled': True,
+                        'peers': [host_window_peer, host_window_other],
+                        'lobby_owner_observed': True, 'lobby_owner_revision': 7}
+def validated_window_host(mode, revision, seen_at):
+    return (host_window_peer['id'] if mode == 'Invasion' and revision == 7
+            and seen_at == host_window_snapshot.get('lobby_owner_seen_at') else '')
+host_window_tracking = types.SimpleNamespace(**vars(fake_tracking))
+host_window_tracking.overlay_peer_roles = host_window_roles
+host_window_tracking.mode_select = 'Invasion'
+host_window_tracking.peer_tracking = types.SimpleNamespace(passive_snapshot=lambda: host_window_snapshot)
+host_window_tracking.lobby_host_session_started_at = functions.lobby_host_session_started_at
+host_window_tracking.steam_history = types.SimpleNamespace(
+    active_session_host_id=lambda mode: host_window_peer['id'],
+    active_session_host_id_for_snapshot=validated_window_host)
+with ExitStack() as host_window_patches:
+    host_window_patches.enter_context(patch.object(functions, 'invasion_host_window', functions.InvasionHostWindow()))
+    host_window_patches.enter_context(patch.object(functions, 'overlay_peer_roles', host_window_roles))
+    host_window_patches.enter_context(patch.object(functions.peer_tracking, 'snapshot', side_effect=lambda: dict(host_window_snapshot)))
+    for key, value in (('run_monitor', True), ('monitor_ready', True), ('monitor_error', False),
+                       ('fight', False), ('mode_select', 'Arena'), ('mode_detected', False),
+                       ('invasion_phase', None), ('invasion_roles_prepared', False), ('opponent_name', '')):
+        host_window_patches.enter_context(patch.object(functions, key, value))
+    host_window_patches.enter_context(patch.object(functions, 'emit_tracking_event'))
+    host_window_patches.enter_context(patch.object(functions, 'apply_score'))
+    host_window_patches.enter_context(patch.object(functions, '_begin_pvp_encounter'))
+    host_window_patches.enter_context(patch.object(functions.sound_notifications, 'notify'))
+    host_window_patches.enter_context(patch.object(functions.cv2, 'imread', return_value=test_frame))
+    host_window_patches.enter_context(patch.object(functions.cv2, 'imwrite', return_value=True))
+    host_window_patches.enter_context(patch.object(functions.overlay_settings, 'options', return_value=opts))
+    host_window_patches.enter_context(patch.object(functions.steam_encounter_counts, 'snapshot', return_value={}))
+    host_window_patches.enter_context(patch.object(peer_rankings, 'tracker_members', return_value={}))
+    host_window_patches.enter_context(patch.object(functions.steam_history, 'active_session_host_id', return_value=host_window_peer['id']))
+    host_window_patches.enter_context(patch.object(functions.steam_history, 'active_session_host_id_for_snapshot', side_effect=validated_window_host))
+    host_window_roles.update_peers('active', host_window_snapshot['peers'])
+    functions.handle_invasion(search_text, None, test_frame)
+    functions.time.sleep(.02)
+    host_window_snapshot['lobby_owner_seen_at'] = functions.time.time()
+    functions.handle_invasion(loading_text, None, test_frame)
+    functions.time.sleep(.02)
+    functions.handle_invasion(started_text, None, test_frame)
+    assert functions.lobby_host_session_started_at() <= host_window_snapshot['lobby_owner_seen_at'] < functions.time_start
+    result = client.get('/steam-peers').get_json()
+    assert result['peers'][0]['role'] == 'host' and result['world_host']['peer_id'] == host_window_peer['id'], result
+    assert result['peers'][0].get('lobby_host') is True, result
+    with patch.object(tracker_overlay.overlay_settings, 'enabled', return_value=True), \
+         patch.object(tracker_overlay.overlay_settings, 'options', return_value=opts), \
+         patch.object(tracker_overlay.tracker_overlay_window, 'OverlayWindow', OverlayTestWindow), \
+         patch.object(tracker_overlay.threading, 'Event', return_value=OneOverlayCycle()):
+        try:
+            tracker_overlay._worker(host_window_tracking)
+        except StopIteration:
+            pass
+    assert tracker_overlay._view['cards'][0]['role'] == 'host'
+    assert tracker_overlay._view['cards'][0].get('lobby_host') is True
+    # A peer snapshot arriving after the history snapshot has changed must
+    # not briefly display the previous owner's badge in either interface.
+    host_window_snapshot['lobby_owner_revision'] = 8
+    assert not any(peer.get('lobby_host') for peer in client.get('/steam-peers').get_json()['peers'])
+    with patch.object(tracker_overlay.overlay_settings, 'enabled', return_value=True), \
+         patch.object(tracker_overlay.overlay_settings, 'options', return_value=opts), \
+         patch.object(tracker_overlay.tracker_overlay_window, 'OverlayWindow', OverlayTestWindow), \
+         patch.object(tracker_overlay.threading, 'Event', return_value=OneOverlayCycle()):
+        try:
+            tracker_overlay._worker(host_window_tracking)
+        except StopIteration:
+            pass
+    assert not any(card.get('lobby_host') for card in tracker_overlay._view['cards'])
+    host_window_snapshot['lobby_owner_revision'] = 7
+    # A previously proved host keeps its badge on the same visible card after
+    # the result, even if Steam transfers the lobby in the meantime. It is
+    # never presented as the new owner's badge or an active event proof.
+    token = host_window_roles.update_peers('active', host_window_snapshot['peers'], owner_observation={
+        'observed': True, 'is_local': False, 'revision': 7,
+        'seen_at': host_window_snapshot['lobby_owner_seen_at']})
+    host_window_roles.set_invasion_steam_host(host_window_peer['id'], token)
+    host_window_roles.observe_host('Hote')
+    host_window_roles.freeze_finished_invasion_host()
+    host_window_roles.end_invasion()
+    functions.fight = False
+    transferred = [dict(host_window_peer, lobby_owner=False), dict(host_window_other, lobby_owner=True)]
+    host_window_snapshot.update(peers=transferred, lobby_owner_revision=8)
+    host_window_roles.update_peers('active', transferred, owner_observation={
+        'observed': True, 'is_local': False, 'revision': 8, 'seen_at': functions.time.time()})
+    cards = client.get('/steam-peers').get_json()['peers']
+    assert [card.get('lobby_host', False) for card in cards] == [True, False], cards
+    with patch.object(host_window_tracking, 'fight', False), \
+         patch.object(tracker_overlay.overlay_settings, 'enabled', return_value=True), \
+         patch.object(tracker_overlay.overlay_settings, 'options', return_value=opts), \
+         patch.object(tracker_overlay.tracker_overlay_window, 'OverlayWindow', OverlayTestWindow), \
+         patch.object(tracker_overlay.threading, 'Event', return_value=OneOverlayCycle()):
+        try:
+            tracker_overlay._worker(host_window_tracking)
+        except StopIteration:
+            pass
+    assert [card.get('lobby_host', False) for card in tracker_overlay._view['cards']] == [True, False]
+    host_window_snapshot['peers'] = [dict(host_window_other, lobby_owner=True)]
+    host_window_roles.update_peers('active', host_window_snapshot['peers'])
+    assert not any(card.get('lobby_host') for card in client.get('/steam-peers').get_json()['peers'])
+    host_window_snapshot.update(peers=[host_window_peer, host_window_other], lobby_owner_revision=7)
+    # A search seen after a long OCR gap gets a fresh lobby-evidence window;
+    # an owner observed before it must not attach to the later invasion.
+    functions.fight = False
+    functions.mode_select = 'Invasion'
+    functions.invasion_phase = 'search'
+    functions.invasion_host_window.search(functions.time.time() - 5)
+    host_window_roles.clear()
+    host_window_roles.update_peers('active', host_window_snapshot['peers'])
+    with patch.object(functions.invasion_search_visibility, 'observe', return_value=True), \
+         patch.object(functions.sighting_tracker, 'observe', return_value=[]), \
+         patch.object(functions, 'record_sighting', return_value=False):
+        functions.process_game_text(search_text, None, test_frame, notification_text='')
+    assert functions.invasion_phase == 'search'
+    resumed_at = functions.invasion_host_window._floor
+    functions.time.sleep(.02)
+    functions.handle_invasion(started_text, None, test_frame)
+    assert functions.lobby_host_session_started_at() == resumed_at
+    result = client.get('/steam-peers').get_json()
+    assert result['world_host']['peer_id'] is None, result
+    assert not any(peer.get('role') == 'host' for peer in result['peers']), result
+    assert not any(peer.get('lobby_host') for peer in result['peers']), result
+
+# Catalogued return/result notifications remain actionable when OCR joins
+# their words. The generic return waits four seconds for a specific result.
+return_frame = Path(os.environ['APPDATA']) / 'isolated-return-frame.jpg'
+return_frame.write_bytes(b'isolated return frame')
+with patch.object(functions, 'apply_score') as return_score, \
+     patch.object(functions, '_finish_pvp_result', return_value=(False, None, None)) as finish_return, \
+     patch.object(functions, 'emit_tracking_event', return_value=123), \
+     patch.object(functions, 'add_capture', return_value=1), \
+     patch.object(functions.steam_history, 'seal_pvp_duration'), \
+     patch.object(functions, '_pvp_steam_display_name', return_value=''), \
+     patch.object(functions.cv2, 'imwrite', return_value=True), \
+     patch.object(functions, 'captures_stats', []), \
+     patch.object(functions.time, 'time', return_value=150), \
+     patch.object(functions.time, 'monotonic', return_value=100) as return_clock:
+    def reset_return_case(locale):
+        functions.game_locale = locale
+        functions.fight = True
+        functions.mode_select = 'Invasion'
+        functions.mode_detected = True
+        functions.invasion_phase = 'fight'
+        functions.invasion_return_pending = None
+        functions.invasion_return_message = None
+        functions.recent_invasion_no_result = None
+        functions.opponent_name = ''
+        functions.time_start = 100
+        return_clock.return_value = 100
+        return_score.reset_mock()
+        finish_return.reset_mock()
+
+    for locale, notice in [('frafr', 'Retourdansvotremonde…'),
+                           ('engus', 'Returningtoyourworld')]:
+        reset_return_case(locale)
+        # Exercise the actual frame-processing path, including the French and
+        # translated catalogs, rather than only the isolated handler.
+        with patch.object(functions, 'run_monitor', False), \
+             patch.object(functions.sighting_tracker, 'observe', return_value=[]):
+            functions.process_game_text(notice, str(return_frame), frame)
+        assert functions.fight and functions.invasion_return_pending == 100
+        return_clock.return_value = 103
+        functions.handle_invasion('', str(return_frame), frame)
+        assert functions.fight and not finish_return.called
+        return_clock.return_value = 105
+        functions.handle_invasion('', str(return_frame), frame)
+        assert not functions.fight and finish_return.call_args.args[0] == 'no_result'
+
+    reset_return_case('frafr')
+    functions.handle_invasion('Retourdansvotremonde', str(return_frame), frame)
+    return_clock.return_value = 102
+    functions.handle_invasion('HôtedesDoigtsvaincu.Retourdansvotremonde.', str(return_frame), frame)
+    assert not functions.fight and finish_return.call_args.args[0] == 'victory'
+    assert return_score.call_args.args[:2] == (1, 0)
+
+    # A host may transfer Steam lobby ownership during a slow capture write.
+    # Seal the result first, with no second UUID, and do not invent a local
+    # capture or counter if the capture cannot actually be read.
+    reset_return_case('frafr')
+    functions.add_capture.reset_mock()
+    with patch.object(functions, 'open', side_effect=OSError('synthetic capture failure'), create=True):
+        try:
+            functions.handle_invasion('HôtedesDoigtsvaincu.Retourdansvotremonde.', str(return_frame), frame)
+        except OSError:
+            pass
+        else:
+            raise AssertionError('Expected isolated capture failure')
+    finish_return.assert_called_once()
+    assert finish_return.call_args.args[0] == 'victory'
+    assert not functions.fight and functions.invasion_phase == 'finished'
+    functions.add_capture.assert_not_called()
+    return_score.assert_not_called()
+
+    for notice, outcome in [('Vousavezpéri.Retourdansvotremonde.', 'defeat'),
+                            ('Uneerreurdeconnexionestsurvenue.Retourdansvotremonde…', 'connection_error')]:
+        reset_return_case('frafr')
+        functions.handle_invasion(notice, str(return_frame), frame)
+        assert not functions.fight and finish_return.call_args.args[0] == outcome
+
+    reset_return_case('engus')
+    functions.handle_invasion('HostofFingersdefeated.Returningtoyourworld.', str(return_frame), frame)
+    assert not functions.fight and finish_return.call_args.args[0] == 'victory'
+
+    reset_return_case('frafr')
+    functions.handle_invasion('HôtedesDoigtsvaincu.Retourdansvotremonde.\nVousavezpéri.Retourdansvotremonde.',
+                              str(return_frame), frame)
+    assert functions.fight and not finish_return.called and not return_score.called
+    functions.handle_invasion('Le Chasseur Test est retourné dans son monde.', str(return_frame), frame)
+    assert functions.fight and functions.invasion_return_pending is None
+
+    # A primary and alternate OCR read are separate evidence: fragments may
+    # not be stitched into a victory, defeat, or connection error.
+    for fragment in ('HôtedesDoigtsvaincu.', 'Vousavezpéri.',
+                     'Uneerreurdeconnexionestsurvenue.', 'Hôte des Doigts vaincu.',
+                     'Vous avez péri.'):
+        reset_return_case('frafr')
+        with patch.object(functions, 'run_monitor', False), \
+             patch.object(functions.sighting_tracker, 'observe', return_value=[]):
+            functions.process_game_text(fragment, str(return_frame), frame,
+                                        notification_text='Retour dans votre monde…')
+        assert functions.fight and not finish_return.called and not return_score.called
+        assert functions.invasion_return_pending == 100
+
+    # Even complete but contradictory readings cannot decide an outcome.
+    for other in ('Vousavezpéri.Retourdansvotremonde.',
+                  'Uneerreurdeconnexionestsurvenue.Retourdansvotremonde…'):
+        reset_return_case('frafr')
+        functions.handle_invasion('HôtedesDoigtsvaincu.Retourdansvotremonde.',
+                                  str(return_frame), frame, secondary_text=other)
+        assert functions.fight and not finish_return.called and not return_score.called
+
+    # One complete specific result overrides a generic return, regardless of
+    # which independent read saw it, as long as they do not conflict.
+    for primary, secondary in [('Retour dans votre monde…', 'HôtedesDoigtsvaincu.Retourdansvotremonde.'),
+                               ('HôtedesDoigtsvaincu.Retourdansvotremonde.', 'Retour dans votre monde…')]:
+        reset_return_case('frafr')
+        with patch.object(functions, 'run_monitor', False), \
+             patch.object(functions.sighting_tracker, 'observe', return_value=[]):
+            functions.process_game_text(primary, str(return_frame), frame, notification_text=secondary)
+        assert not functions.fight and finish_return.call_args.args[0] == 'victory'

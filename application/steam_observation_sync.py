@@ -5,6 +5,7 @@ import logging
 import math
 import re
 import sqlite3
+import sys
 import threading
 import time
 import uuid
@@ -194,7 +195,29 @@ def _allow_observation(metadata, character_id, event_id, *, historical_through, 
     return isinstance(character, str) and character == character_id
 
 
-def capture_provenance_on_connection(db, namespace, *, schema='main'):
+def _pending_defense_revocation(metadata, character_id, event_id):
+    # Read the live in-memory guard only after the history row and its owner
+    # passed the usual origin/consent checks. An unloaded history module has
+    # no in-memory revocations; do not initialize the live Flask application
+    # merely to export a stored observation.
+    history = sys.modules.get('application.steam_history')
+    if history is None:
+        return False, False
+    guard = getattr(history, 'pending_defense_revocation', None)
+    # During partial initialization, suppress live evidence until the guard
+    # becomes available instead of accidentally exporting a pending revoke.
+    return guard(metadata, character_id, event_id) if callable(guard) else (True, True)
+
+
+def _pending_pvp_revocation(metadata, character_id, event_id):
+    history = sys.modules.get('application.steam_history')
+    if history is None:
+        return False
+    guard = getattr(history, 'pending_pvp_revocation', None)
+    return guard(metadata, character_id, event_id) if callable(guard) else True
+
+
+def capture_provenance_on_connection(db, namespace, *, schema='main', retry_database_errors=False):
     """Read local consent and identity from the caller's existing transaction.
 
     No token or raw account ID is returned. The caller must hold the
@@ -230,7 +253,16 @@ def capture_provenance_on_connection(db, namespace, *, schema='main'):
         if not consent or type(consent[0]) is not int or consent[0] != 1:
             return None
         return {'character_id': owner, 'origin_key': _origin_key(origin, installation)}
-    except (sqlite3.Error, ValueError, TypeError, AttributeError):
+    except (sqlite3.Error, ValueError, TypeError, AttributeError) as error:
+        if retry_database_errors:
+            # Character/protocol validators can wrap the original SQLite
+            # exception. Preserve it for an asynchronous caller that can
+            # safely retry; a genuine missing/withdrawn consent remains None.
+            cause = error
+            while cause is not None:
+                if isinstance(cause, sqlite3.Error):
+                    raise cause
+                cause = cause.__cause__
         return None
 
 
@@ -251,6 +283,39 @@ def capture_provenance(namespace=None):
             return capture_provenance_on_connection(db, namespace)
     except (OSError, sqlite3.Error, ValueError, TypeError):
         return None
+
+
+def capture_provenance_for_retry(namespace=None):
+    """Like capture_provenance, but let temporary database errors be retried."""
+    namespace = _namespace(namespace)
+    if namespace is None or not namespace.network_allowed:
+        return None
+    uri = Path(init.database_user).resolve().as_uri() + '?mode=ro'
+    with closing(sqlite3.connect(uri, uri=True, timeout=.1)) as db:
+        db.execute('BEGIN')
+        return capture_provenance_on_connection(db, namespace, retry_database_errors=True)
+
+
+def capture_character_for_retry():
+    """Distinguish a refused legacy consent from a temporary SQLite failure."""
+    namespace = _namespace(None)
+    if namespace is not None:
+        proof = capture_provenance_for_retry(namespace)
+        return proof['character_id'] if proof else False
+    setting_uri = Path(init.database_setting).resolve().as_uri() + '?mode=ro'
+    with closing(sqlite3.connect(setting_uri, uri=True, timeout=.1)) as settings:
+        decision = settings.execute('SELECT enabled,delete_pending,event_permission FROM online_leaderboard WHERE id=1').fetchone()
+    if not decision or not decision[0] or decision[1] or not decision[2]:
+        return False
+    user_uri = Path(init.database_user).resolve().as_uri() + '?mode=ro'
+    with closing(sqlite3.connect(user_uri, uri=True, timeout=.1)) as db:
+        row = db.execute('SELECT selected_id FROM tracker_character_selection WHERE id=1').fetchone()
+        if not row or not row[0]:
+            return False
+        try:
+            return row[0] if character_consent.decision(db, row[0]) is True else False
+        except (ValueError, TypeError):
+            return False
 
 
 def _context_allowed(context, policy, *, namespace=None):
@@ -339,6 +404,48 @@ def _context(*, namespace=None):
     return root, ident, legacy, permitted
 
 
+def _game_name_consent_cycle(namespace, context):
+    """Drain durable withdrawals before preparing any current local grants."""
+    if FROZEN or not isinstance(namespace, LeaderboardNamespace) or not namespace.origin or not namespace.network_allowed:
+        return {}
+    from application import online_leaderboard as online, steam_name_consent_sync as consent
+    root = online._base_url()
+    if root != namespace.origin or not local_test.is_loopback_origin(root):
+        return {}
+    enabled, installation, encrypted, pending, server = online._settings(namespace=namespace)
+    if not installation or not encrypted or server != root:
+        return {}
+
+    def send(payload):
+        guard = online._CHARACTER_SELECTION_LOCK
+        if not guard.acquire(blocking=False):
+            raise RuntimeError('character_selection_busy')
+        try:
+            with online._LOCK:
+                current = online._settings(namespace=namespace)
+                if current[1] != installation or current[4] != root or not current[2] or online._base_url() != root:
+                    raise ValueError('installation_changed')
+                action = payload['game_name_consent']['action']
+                if action.startswith('grant_') and (context is None or _context(namespace=namespace) != context):
+                    raise ValueError('participation_changed')
+                token = online._stored_token(root, namespace=namespace)
+                return online._call('POST', 'remote:observations', payload, token, root=root)
+        finally:
+            guard.release()
+
+    uri = Path(init.database_user).resolve().as_uri() + '?mode=rw'
+    with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
+        if not consent.drain_revocations(db, namespace, installation, send):
+            return {}
+        if context is None or context[0] != root or context[1] != installation:
+            return {}
+        allowed = lambda: _context(namespace=namespace) == context
+        if consent.prepare_grants(db, namespace, installation, context[3], send, allowed):
+            # Names omitted while a grant was pending need a fresh scan.
+            notify(1)
+        return consent.acknowledged(db, namespace, installation, context[3])
+
+
 def _run(*, namespace=None):
     global _priority
     namespace = _namespace(namespace)
@@ -347,9 +454,26 @@ def _run(*, namespace=None):
     while True:
         delay = 60
         context = None
+        rate_context = None
         try:
             context = _context() if namespace is None else _context(namespace=namespace)
-            remaining = rate_limit.remaining(context, time.monotonic())
+            # Withdrawals also run when participation has been disabled. They
+            # still share the same server's Retry-After deadline.
+            rate_context = context or ((namespace.origin,) if namespace is not None and namespace.origin else None)
+            remaining = rate_limit.remaining(rate_context, time.monotonic())
+            if remaining:
+                _wake.wait(min(remaining, 60))
+                _wake.clear()
+                continue
+            try:
+                name_grants = _game_name_consent_cycle(namespace, context)
+            except Exception as error:
+                # The local observation sync must continue if the server does
+                # not yet understand this optional consent protocol.
+                name_grants = {}
+                logging.getLogger(__name__).exception('Unable to synchronize game-name consent')
+                rate_limit.defer(rate_context, error, time.monotonic())
+            remaining = rate_limit.remaining(rate_context, time.monotonic())
             if remaining:
                 # Wake notifications remain represented by _priority and are
                 # processed after the server permits another request.
@@ -377,11 +501,24 @@ def _run(*, namespace=None):
                                               legacy=legacy, permitted=permitted,
                                               namespace=namespace, installation=ident)
                 def send(items):
-                    with online._LOCK:
-                        if not allowed():
-                            raise ValueError('participation_changed')
-                        token = online._stored_token(root) if namespace is None else online._stored_token(root, namespace=namespace)
-                        return online._call('POST', 'remote:observations', {'observations': items}, token, root=root)
+                    if not online._CHARACTER_SELECTION_LOCK.acquire(blocking=False):
+                        raise RuntimeError('character_selection_busy')
+                    try:
+                        with online._LOCK:
+                            if not allowed():
+                                raise ValueError('participation_changed')
+                            if any('game_names' in item for item in items):
+                                from application import steam_name_consent_sync as consent
+                                uri = Path(init.database_user).resolve().as_uri() + '?mode=rw'
+                                with closing(sqlite3.connect(uri, uri=True, timeout=2)) as consent_db:
+                                    current_grants = consent.acknowledged(consent_db, namespace, ident, permitted)
+                                for item in items:
+                                    if 'game_names' in item and current_grants.get(item.get('game_names_character_id')) != (item.get('game_names_global_epoch'), item.get('game_names_character_epoch')):
+                                        raise ValueError('game_name_consent_changed')
+                            token = online._stored_token(root) if namespace is None else online._stored_token(root, namespace=namespace)
+                            return online._call('POST', 'remote:observations', {'observations': items}, token, root=root)
+                    finally:
+                        online._CHARACTER_SELECTION_LOCK.release()
                 state_path = data_dir() / 'steam-observation-sync.db'
                 state_path.parent.mkdir(parents=True, exist_ok=True)
                 history_uri = Path(init.database_capture).resolve().as_uri() + '?mode=ro'
@@ -389,14 +526,16 @@ def _run(*, namespace=None):
                     scoped_checks = {} if namespace is None else {'require_consistent_provenance': True}
                     cursor, more = steam_observation_export.sync_page(history, state, origin, cursor, decrypt=decrypt_value,
                         send=send, allowed=allowed, include_outcomes=True, allow_observation=allow_observation,
-                        cleanup_purged=cursor == floor, **scoped_checks)
+                        allow_game_names=lambda metadata, owner, event_id: name_grants.get(owner),
+                        cleanup_purged=cursor == floor, pending_revocation=_pending_defense_revocation,
+                        pending_pvp_revocation=_pending_pvp_revocation, **scoped_checks)
                 progress.complete(cursor, more, time.monotonic())
                 if more:
                     delay = 1
         except Exception as error:
             logging.getLogger(__name__).exception('Unable to synchronize Steam observations')
             progress.failed()
-            rate_limit.defer(context, error, time.monotonic())
+            rate_limit.defer(rate_context, error, time.monotonic())
         _wake.wait(delay)
         _wake.clear()
 

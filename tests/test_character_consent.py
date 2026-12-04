@@ -5,6 +5,7 @@ import sqlite3
 import tempfile
 import types
 import unittest
+from unittest.mock import patch
 
 from application import character_consent
 from application.character_service import _global_participation
@@ -36,6 +37,21 @@ class CharacterConsentTests(unittest.TestCase):
             self.assertIsNone(character_consent.decision(db, LEGACY))
             self.assertFalse(character_consent.allowed(db, LEGACY))
         self.assertEqual(before, self.path.read_bytes())
+
+    def test_withdrawal_invalidates_pending_ping_authorization_even_if_regranted(self):
+        invalidations = []
+        history = types.SimpleNamespace(invalidate_peer_ping_authorization=lambda: invalidations.append(1))
+        with patch.dict('sys.modules', {'application.steam_history': history}):
+            with closing(sqlite3.connect(self.path)) as db:
+                db.execute('BEGIN IMMEDIATE')
+                character_consent.set_decision(db, LEGACY, True)
+                self.assertEqual(invalidations, [1])
+                character_consent.set_decision(db, LEGACY, True)
+                self.assertEqual(invalidations, [1])
+                character_consent.set_decision(db, LEGACY, False)
+                character_consent.set_decision(db, LEGACY, True)
+                self.assertEqual(invalidations, [1, 1, 1])
+                db.rollback()
 
     def test_namespaced_decisions_and_withdrawals_do_not_affect_other_origins(self):
         local = LeaderboardNamespace.development('http://127.0.0.1:8000')

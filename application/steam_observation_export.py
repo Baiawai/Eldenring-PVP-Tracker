@@ -9,13 +9,113 @@ import hashlib
 import logging
 import re
 import time
+import uuid
 from datetime import datetime
 
 from cryptography.fernet import InvalidToken
+from application.pvp_event_rules import validate_wire_event
+from application.steam_game_names import SCOPE as _GAME_NAMES_SCOPE, shareable_names as _validated_game_names
 
 _OUTCOMES = frozenset(('victory', 'defeat', 'draw', 'no_result', 'opponent_left',
                        'abandon', 'connection_error', 'game_closed'))
+_LIVE_DEFENSE_SCOPE = 'observed_during_defense_v1'
 _CONFLICT_RETRY_SECONDS = 15 * 60
+
+
+def _validated_participant_results(value):
+    if not isinstance(value, list) or len(value) > 256:
+        return None
+    seen, results = set(), []
+    for item in value:
+        if (not isinstance(item, dict)
+                or set(item) != {'event_id', 'role', 'outcome', 'basis', 'occurred_at'}
+                or item.get('basis') != 'defense_death_inference_v1'
+                or (item.get('role'), item.get('outcome')) not in
+                    (('invader', 'defeat'), ('ally', 'victory'), ('hunter', 'victory'))):
+            return None
+        try:
+            death_id = uuid.UUID(item['event_id'])
+            stamp = datetime.strptime(item['occurred_at'], '%Y-%m-%dT%H:%M:%SZ')
+        except (ValueError, TypeError, AttributeError):
+            return None
+        if (death_id.version != 4 or str(death_id) != item['event_id'] or item['event_id'] in seen
+                or stamp.strftime('%Y-%m-%dT%H:%M:%SZ') != item['occurred_at']):
+            return None
+        seen.add(item['event_id'])
+        results.append(dict(item))
+    return results
+
+
+def _validated_invasion_results(value):
+    if not isinstance(value, list) or len(value) > 256:
+        return None
+    seen, results = set(), []
+    for item in value:
+        if (not isinstance(item, dict)
+                or set(item) != {'event_id', 'role', 'outcome', 'basis', 'occurred_at'}
+                or item.get('role') != 'cooperator' or item.get('outcome') != 'defeat'
+                or item.get('basis') != 'invasion_cooperator_death_v1'):
+            return None
+        try:
+            parsed = uuid.UUID(item['event_id'])
+            stamp = datetime.strptime(item['occurred_at'], '%Y-%m-%dT%H:%M:%SZ')
+        except (ValueError, TypeError, AttributeError):
+            return None
+        if (parsed.version != 4 or str(parsed) != item['event_id'] or item['event_id'] in seen
+                or stamp.strftime('%Y-%m-%dT%H:%M:%SZ') != item['occurred_at']):
+            return None
+        seen.add(item['event_id'])
+        results.append(dict(item))
+    return results
+
+
+def _validated_pvp_events(value):
+    if not isinstance(value, list) or len(value) > 256:
+        return None
+    result, seen = [], set()
+    for item in value:
+        if not validate_wire_event(item) or item['event_id'] in seen:
+            return None
+        seen.add(item['event_id'])
+        result.append(dict(item))
+    return result
+
+
+def _unscoped_host_death_witness(metadata, events):
+    """Recover a lost event scope from one independently retained witness.
+
+    A prior result update could remove only ``_session_host_scope`` while
+    leaving the actual host, local event and both subject/host references
+    intact.  Keep recovery deliberately narrower than ordinary export: a
+    single identical local/network host-death event with matching internal
+    references, and a host that has not been explicitly revoked.  Never
+    mutate history or let one event establish a host for other events.
+    """
+    if (metadata.get('_session_host_scope') is not None
+            or metadata.get('_pvp_managed') is not True
+            or metadata.get('session_host') != 'peer'
+            or metadata.get('session_host_basis') != 'steam_lobby_v1'
+            or metadata.get('_local_pvp_events_scope') != 'local_pvp_event_v1'
+            or not isinstance(events, list) or len(events) != 1
+            or metadata.get('local_pvp_events') != events):
+        return False
+    event = events[0]
+    if (not validate_wire_event(event) or event['event_type'] != 'death'
+            or event['subject_role'] != 'host' or event['subject_is_reporter']
+            or event['reporter_role'] != 'invader' or event['reporter_outcome'] != 'victory'):
+        return False
+    ident = metadata.get('session_host_peer_id')
+    ref = metadata.get('_session_host_peer_event_id')
+    event_id = event['event_id']
+    if (event['subject_steam_id'] != ident or type(ref) is not int or ref <= 0
+            or not isinstance(metadata.get('_pvp_event_subject_refs'), dict)
+            or metadata['_pvp_event_subject_refs'].get(event_id) != ref
+            or not isinstance(metadata.get('_local_pvp_event_subject_refs'), dict)
+            or metadata['_local_pvp_event_subject_refs'].get(event_id) != ref
+            or not isinstance(metadata.get('_local_pvp_event_host_refs'), dict)
+            or metadata['_local_pvp_event_host_refs'].get(event_id) != {'event_id': ref, 'steam_id': ident}):
+        return False
+    return True
 
 
 class ObservationConflict(Exception):
@@ -79,8 +179,54 @@ def _consistent_provenance(db, ident, archived, decrypt):
     return provenance is not None
 
 
+def _authorized_host_peer(db, event_id, host_id, current_id, current_metadata, current_owner,
+                          archived, decrypt, allow_metadata, allow_observation,
+                          require_consistent_provenance):
+    """Recheck a host's same-session event without exporting its internal ID."""
+    if type(event_id) is not int or event_id <= 0:
+        return False
+    current_steam = current_metadata.get('id')
+    if event_id == current_id:
+        return host_id == current_steam
+    # A host linked to a different participant is only exportable when both
+    # observations retain the same explicit installation/character binding.
+    character = current_metadata.get('_directory_character')
+    origin = current_metadata.get('_directory_origin')
+    if not isinstance(character, str) or not character or not isinstance(origin, str) or not origin:
+        return False
+    owner_column = ',character_id' if allow_observation is not None else ''
+    query = 'SELECT kind,metadata' + owner_column + ' FROM detection_history WHERE id=?'
+    params = [event_id]
+    if archived:
+        query += ' UNION ALL SELECT kind,metadata' + owner_column + ' FROM history_archive_events WHERE original_id=?'
+        params.append(event_id)
+    seen = False
+    for row in db.execute(query, params):
+        seen = True
+        if row[0] != 'steam_encounter' or not row[1]:
+            return False
+        try:
+            plain = decrypt(row[1])
+            metadata = json.loads(plain.decode('utf-8') if isinstance(plain, bytes) else plain)
+            if (not isinstance(metadata, dict) or metadata.get('id') != host_id
+                    or metadata.get('_directory_character') != character
+                    or metadata.get('_directory_origin') != origin
+                    or (allow_metadata is not None and not allow_metadata(metadata))):
+                return False
+            if allow_observation is not None:
+                if row[2] != current_owner or not allow_observation(metadata, row[2], event_id):
+                    return False
+        except (InvalidToken, ValueError, TypeError, AttributeError, UnicodeError):
+            return False
+    if not seen or (require_consistent_provenance and
+                    not _consistent_provenance(db, event_id, archived, decrypt)):
+        return False
+    return True
+
+
 def page(db, after=0, limit=100, *, decrypt, include_outcomes=False, allow_metadata=None, allow_observation=None,
-         require_consistent_provenance=False):
+         require_consistent_provenance=False, pending_revocation=None, pending_pvp_revocation=None,
+         allow_game_names=None):
     """Read a page of active and archived observations without duplicating restores."""
     if not isinstance(after, int) or after < 0 or not isinstance(limit, int) or not 1 <= limit <= 100:
         raise ValueError('invalid_page')
@@ -130,6 +276,10 @@ def page(db, after=0, limit=100, *, decrypt, include_outcomes=False, allow_metad
                     continue
                 if not allow_observation(metadata, owner, ident):
                     continue
+            blocked_host, blocked_role = (pending_revocation(metadata, owner, ident)
+                                          if pending_revocation is not None else (False, False))
+            if type(blocked_host) is not bool or type(blocked_role) is not bool:
+                continue
             steam_id = str(metadata.get('id', ''))
             if (len(steam_id) != 17 or not steam_id.isascii() or not steam_id.isdigit()
                     or not '76561197960265729' <= steam_id <= '76561202255233023'):
@@ -150,6 +300,12 @@ def page(db, after=0, limit=100, *, decrypt, include_outcomes=False, allow_metad
                                metadata.get('tracker_outcome_scope') == 'observed_during_fight_v1' else None)
             if tracker_outcome not in _OUTCOMES or (tracker_outcome == 'draw' and mode != 'Arena'):
                 tracker_outcome = None
+            if mode in ('Invasion', 'Defense') and metadata.get('_pvp_managed') is True:
+                # New per-player PvP events replace the reporter-only legacy
+                # result. Never send that result first: an old site could
+                # otherwise display a host win before the victim is known,
+                # and a new site would count the same encounter twice.
+                outcome = tracker_outcome = None
             match_at = metadata.get('match_date') if outcome or tracker_outcome else None
             match_at_utc = metadata.get('match_at_utc') if outcome or tracker_outcome else None
             try:
@@ -166,8 +322,102 @@ def page(db, after=0, limit=100, *, decrypt, include_outcomes=False, allow_metad
                            'mode': mode if mode in ('Arena', 'Invasion', 'Defense') else 'Unknown',
                            'outcome': outcome, 'observed_at': recorded_at, 'match_at': match_at,
                            'match_at_utc': match_at_utc}
+            live_role = (metadata.get('_peer_role_scope') == _LIVE_DEFENSE_SCOPE)
+            if (not blocked_role and include_outcomes and mode == 'Defense' and (outcome or tracker_outcome or live_role)
+                    and metadata.get('peer_role') == 'invader'
+                    and metadata.get('peer_role_basis') == 'session_inference_v1'):
+                observation.update(peer_role='invader', peer_role_basis='session_inference_v1')
             if tracker_outcome:
                 observation['tracker_outcome'] = tracker_outcome
+            if (include_outcomes and mode == 'Defense'
+                    and metadata.get('_participant_results_scope') == 'defense_death_inference_v1'):
+                results = _validated_participant_results(metadata.get('participant_results'))
+                if results is not None:
+                    observation['participant_results'] = results
+            live_invasion = (mode == 'Invasion'
+                             and metadata.get('_invasion_participant_results_scope') == 'invasion_cooperator_death_v1')
+            if include_outcomes and live_invasion:
+                results = _validated_invasion_results(metadata.get('invasion_participant_results'))
+                if results is not None:
+                    observation['invasion_participant_results'] = results
+            live_pvp = (include_outcomes and mode in ('Defense', 'Invasion')
+                        and metadata.get('_pvp_events_scope') == 'pvp_event_v1')
+            if live_pvp:
+                if pending_pvp_revocation is not None and pending_pvp_revocation(metadata, owner, ident):
+                    continue
+                results = _validated_pvp_events(metadata.get('pvp_events'))
+                refs = metadata.get('_pvp_event_subject_refs', {})
+                if results is None or not isinstance(refs, dict):
+                    # Do not silently clear a previously published array when
+                    # local data is corrupt or its evidence cannot be read.
+                    continue
+                for event in results:
+                    subject = event['subject_steam_id']
+                    if subject is not None and not _authorized_host_peer(
+                            db, refs.get(event['event_id']), subject, ident, metadata, owner,
+                            archived, decrypt, allow_metadata, allow_observation,
+                            require_consistent_provenance):
+                        break
+                else:
+                    observation['pvp_events'] = results
+                    results = None
+                if results is not None:
+                    continue
+            duration = metadata.get('session_duration_seconds')
+            if (include_outcomes and (outcome or tracker_outcome)
+                    and metadata.get('_session_duration_scope') == 'tracker_ocr_v1'
+                    and type(duration) is int and 0 <= duration <= 86400):
+                observation['session_duration_seconds'] = duration
+            average_ping = metadata.get('average_ping_ms')
+            # A measured peer ping is independent of the reporter's result.
+            # Modern PvP observations intentionally suppress legacy outcomes,
+            # so requiring one here would silently drop valid measurements.
+            if (include_outcomes and mode in ('Arena', 'Invasion', 'Defense')
+                    and metadata.get('_average_ping_scope') == 'tracker_peer_samples_v1'
+                    and type(average_ping) is int and 0 <= average_ping <= 60000):
+                observation['average_ping_ms'] = average_ping
+            tokens = (allow_game_names(metadata, owner, ident) if include_outcomes and allow_observation is not None
+                      and require_consistent_provenance and allow_game_names is not None else None)
+            if isinstance(tokens, tuple) and len(tokens) == 2:
+                names = _validated_game_names(metadata, tokens)
+                if names:
+                    observation.update(game_names=names, game_names_scope=_GAME_NAMES_SCOPE,
+                                       game_names_character_id=owner, game_names_global_epoch=tokens[0],
+                                       game_names_character_epoch=tokens[1])
+            # A confirmed live defense can establish the reporter's world
+            # before its result; older rows still need a trusted fight result.
+            live_defense = (mode == 'Defense' and metadata.get('_session_host_scope') == _LIVE_DEFENSE_SCOPE
+                            and metadata.get('session_host') == 'reporter'
+                            and metadata.get('session_host_basis') == 'defense_world_v1'
+                            and metadata.get('session_host_peer_id') is None)
+            live_invasion_host = (live_invasion and metadata.get('_session_host_scope') == 'observed_during_invasion_death_v1'
+                                  and 'invasion_participant_results' in observation)
+            live_pvp_host = (live_pvp and metadata.get('_session_host_scope') in
+                             ('observed_during_pvp_event_v1', 'observed_during_invasion_death_v1')
+                             and 'pvp_events' in observation)
+            if (not live_pvp_host and mode == 'Invasion' and live_pvp
+                    and 'pvp_events' in observation):
+                # Compatibility with the result-sealing path which removed
+                # only this scope after recording an authenticated host.
+                # Remaining ownership/ref checks below still apply normally.
+                live_pvp_host = _unscoped_host_death_witness(metadata, observation['pvp_events'])
+            if not blocked_host and include_outcomes and (outcome or tracker_outcome or live_defense or live_invasion_host or live_pvp_host):
+                if mode == 'Defense':
+                    observation.update(session_host='reporter', session_host_basis='defense_world_v1')
+                elif mode in ('Arena', 'Invasion') and metadata.get('session_host_basis') == 'steam_lobby_v1':
+                    host = metadata.get('session_host')
+                    host_id = metadata.get('session_host_peer_id')
+                    if host == 'reporter' and mode == 'Arena' and host_id is None:
+                        observation.update(session_host='reporter', session_host_basis='steam_lobby_v1')
+                    elif (host == 'peer' and isinstance(host_id, str) and len(host_id) == 17
+                          and host_id.isascii() and host_id.isdigit()
+                          and '76561197960265729' <= host_id <= '76561202255233023'
+                          and (mode != 'Arena' or host_id == steam_id)
+                          and _authorized_host_peer(db, metadata.get('_session_host_peer_event_id'),
+                              host_id, ident, metadata, owner, archived, decrypt, allow_metadata,
+                              allow_observation, require_consistent_provenance)):
+                        observation.update(session_host='peer', session_host_basis='steam_lobby_v1',
+                                           session_host_peer_id=host_id)
             country_code = metadata.get('country_code')
             if isinstance(country_code, str) and re.fullmatch(r'[A-Z]{2}', country_code.upper()):
                 observation['country_code'] = country_code.upper()
@@ -182,15 +432,25 @@ def page(db, after=0, limit=100, *, decrypt, include_outcomes=False, allow_metad
 
 
 def sync_page(history, state, origin_key, after, *, decrypt, send, allowed, include_outcomes=False, allow_metadata=None,
-              allow_observation=None, require_consistent_provenance=False, now=None, cleanup_purged=None):
+              allow_observation=None, require_consistent_provenance=False, now=None, cleanup_purged=None,
+              pending_revocation=None, pending_pvp_revocation=None, allow_game_names=None):
     """Send changed observations and only acknowledge an explicitly accepted batch."""
     if not allowed():
         return after, False
     observations, cursor, more = page(history, after, decrypt=decrypt, include_outcomes=include_outcomes,
                                       allow_metadata=allow_metadata, allow_observation=allow_observation,
-                                      require_consistent_provenance=require_consistent_provenance)
+                                      require_consistent_provenance=require_consistent_provenance,
+                                      pending_revocation=pending_revocation,
+                                      pending_pvp_revocation=pending_pvp_revocation,
+                                      allow_game_names=allow_game_names)
     state.execute('CREATE TABLE IF NOT EXISTS observation_ack (origin TEXT NOT NULL, event_id INTEGER NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(origin,event_id))')
     state.execute('CREATE TABLE IF NOT EXISTS observation_conflict (origin TEXT NOT NULL, event_id INTEGER NOT NULL, digest TEXT NOT NULL, retry_at REAL NOT NULL, PRIMARY KEY(origin,event_id))')
+    state.execute('CREATE TABLE IF NOT EXISTS observation_host_ack (origin TEXT NOT NULL, event_id INTEGER NOT NULL, PRIMARY KEY(origin,event_id))')
+    state.execute('CREATE TABLE IF NOT EXISTS observation_role_ack (origin TEXT NOT NULL, event_id INTEGER NOT NULL, PRIMARY KEY(origin,event_id))')
+    state.execute('CREATE TABLE IF NOT EXISTS observation_participant_results_ack (origin TEXT NOT NULL, event_id INTEGER NOT NULL, PRIMARY KEY(origin,event_id))')
+    state.execute('CREATE TABLE IF NOT EXISTS observation_duration_ack (origin TEXT NOT NULL, event_id INTEGER NOT NULL, PRIMARY KEY(origin,event_id))')
+    state.execute('CREATE TABLE IF NOT EXISTS observation_ping_ack (origin TEXT NOT NULL, event_id INTEGER NOT NULL, PRIMARY KEY(origin,event_id))')
+    state.execute('CREATE TABLE IF NOT EXISTS observation_pvp_events_ack (origin TEXT NOT NULL, event_id INTEGER NOT NULL, PRIMARY KEY(origin,event_id))')
     if (after == 0 if cleanup_purged is None else cleanup_purged):
         _remove_purged_conflicts(history, state, origin_key)
     now = time.time() if now is None else now
@@ -200,10 +460,51 @@ def sync_page(history, state, origin_key, after, *, decrypt, send, allowed, incl
         digest = hashlib.sha256(encoded).hexdigest()
         row = state.execute('SELECT digest FROM observation_ack WHERE origin=? AND event_id=?', (origin_key, observation['event_id'])).fetchone()
         conflict = state.execute('SELECT digest,retry_at FROM observation_conflict WHERE origin=? AND event_id=?', (origin_key, observation['event_id'])).fetchone()
+        previously_shared_host = (include_outcomes and state.execute(
+            'SELECT 1 FROM observation_host_ack WHERE origin=? AND event_id=?',
+            (origin_key, observation['event_id'])).fetchone() is not None)
+        clear_host = previously_shared_host and 'session_host' not in observation
+        previously_shared_role = (include_outcomes and state.execute(
+            'SELECT 1 FROM observation_role_ack WHERE origin=? AND event_id=?',
+            (origin_key, observation['event_id'])).fetchone() is not None)
+        clear_role = previously_shared_role and 'peer_role' not in observation
+        previously_shared_duration = (include_outcomes and state.execute(
+            'SELECT 1 FROM observation_duration_ack WHERE origin=? AND event_id=?',
+            (origin_key, observation['event_id'])).fetchone() is not None)
+        clear_duration = previously_shared_duration and 'session_duration_seconds' not in observation
+        previously_shared_ping = (include_outcomes and state.execute(
+            'SELECT 1 FROM observation_ping_ack WHERE origin=? AND event_id=?',
+            (origin_key, observation['event_id'])).fetchone() is not None)
+        clear_ping = previously_shared_ping and 'average_ping_ms' not in observation
+        previously_shared_pvp = (include_outcomes and state.execute(
+            'SELECT 1 FROM observation_pvp_events_ack WHERE origin=? AND event_id=?',
+            (origin_key, observation['event_id'])).fetchone() is not None)
+        clear_pvp = previously_shared_pvp and 'pvp_events' not in observation
+        # A clear requires a supported encounter mode on the server. Keep an
+        # unclassifiable event pending locally instead of rejecting its batch.
+        if (clear_host or clear_duration or clear_ping) and observation['mode'] not in ('Arena', 'Invasion', 'Defense'):
+            continue
+        if clear_role and observation['mode'] != 'Defense':
+            continue
+        if clear_pvp and observation['mode'] not in ('Invasion', 'Defense'):
+            continue
+        wire = dict(observation)
+        if clear_host:
+            wire['session_host_action'] = 'clear'
+        if clear_role:
+            wire['peer_role_action'] = 'clear'
+        if clear_duration:
+            wire['session_duration_action'] = 'clear'
+        if clear_ping:
+            wire['average_ping_action'] = 'clear'
+        if clear_pvp:
+            wire['pvp_events'] = []
         # A previous acknowledgement never clears a later conflict: even a
         # reversion to the old digest needs a fresh server acceptance.
-        if (conflict or row is None or row[0] != digest) and not (conflict and conflict[0] == digest and now < conflict[1] <= now + _CONFLICT_RETRY_SECONDS):
-            changed.append((observation, digest))
+        if (clear_host or clear_role or clear_duration or clear_ping or clear_pvp or conflict or row is None or row[0] != digest) and not (conflict and conflict[0] == digest and now < conflict[1] <= now + _CONFLICT_RETRY_SECONDS):
+            # The digest describes the natural observation, not the one-time
+            # clear instruction, so a successful clear is not sent twice.
+            changed.append((wire, digest))
     while changed:
         if not allowed():
             return after, False
@@ -233,13 +534,71 @@ def sync_page(history, state, origin_key, after, *, decrypt, send, allowed, incl
         # scan retries them without blocking unrelated observations.
         supports_tracker_outcome = response.get('tracker_outcome_supported') is True
         supports_country = response.get('country_supported') is True
+        supports_peer_role = response.get('peer_role_supported') is True
+        supports_session_host = response.get('session_host_supported') is True
+        supports_session_duration = response.get('session_duration_supported') is True
+        supports_average_ping = response.get('average_ping_supported') is True
+        supports_game_names = response.get('game_names_supported') is True
+        supports_participant_results = response.get('participant_results_supported') is True
+        supports_invasion_results = response.get('invasion_participant_results_supported') is True
+        supports_pvp_events = response.get('pvp_events_supported') is True
         acknowledged = [(observation, digest) for observation, digest in changed
                         if ('tracker_outcome' not in observation or supports_tracker_outcome)
-                        and ('country_code' not in observation or supports_country)]
+                        and ('country_code' not in observation or supports_country)
+                        and ('peer_role' not in observation or supports_peer_role)
+                        and ('peer_role_action' not in observation or supports_peer_role)
+                        and ('session_host' not in observation or supports_session_host)
+                        and ('session_host_action' not in observation or supports_session_host)
+                        and ('session_duration_seconds' not in observation or supports_session_duration)
+                        and ('session_duration_action' not in observation or supports_session_duration)
+                        and ('average_ping_ms' not in observation or supports_average_ping)
+                        and ('average_ping_action' not in observation or supports_average_ping)
+                        and ('game_names' not in observation or supports_game_names)
+                        and ('participant_results' not in observation or supports_participant_results)
+                        and ('invasion_participant_results' not in observation or supports_invasion_results)
+                        and ('pvp_events' not in observation or supports_pvp_events)]
         with state:
             state.executemany('INSERT OR REPLACE INTO observation_ack(origin,event_id,digest) VALUES(?,?,?)',
                               [(origin_key, observation['event_id'], digest) for observation, digest in acknowledged])
             state.executemany('DELETE FROM observation_conflict WHERE origin=? AND event_id=?',
                               [(origin_key, observation['event_id']) for observation, _ in acknowledged])
+            # Host capability is acknowledged separately: the server may have
+            # applied this field even when another enrichment is unsupported.
+            state.executemany('INSERT OR IGNORE INTO observation_host_ack(origin,event_id) VALUES(?,?)',
+                              [(origin_key, observation['event_id']) for observation, _ in changed
+                               if supports_session_host and 'session_host' in observation])
+            state.executemany('DELETE FROM observation_host_ack WHERE origin=? AND event_id=?',
+                              [(origin_key, observation['event_id']) for observation, _ in changed
+                               if supports_session_host and observation.get('session_host_action') == 'clear'])
+            state.executemany('INSERT OR IGNORE INTO observation_role_ack(origin,event_id) VALUES(?,?)',
+                              [(origin_key, observation['event_id']) for observation, _ in changed
+                               if supports_peer_role and 'peer_role' in observation])
+            state.executemany('DELETE FROM observation_role_ack WHERE origin=? AND event_id=?',
+                              [(origin_key, observation['event_id']) for observation, _ in changed
+                               if supports_peer_role and observation.get('peer_role_action') == 'clear'])
+            state.executemany('INSERT OR IGNORE INTO observation_participant_results_ack(origin,event_id) VALUES(?,?)',
+                              [(origin_key, observation['event_id']) for observation, _ in changed
+                               if supports_participant_results and observation.get('participant_results')])
+            state.executemany('DELETE FROM observation_participant_results_ack WHERE origin=? AND event_id=?',
+                              [(origin_key, observation['event_id']) for observation, _ in changed
+                               if supports_participant_results and observation.get('participant_results') == []])
+            state.executemany('INSERT OR IGNORE INTO observation_duration_ack(origin,event_id) VALUES(?,?)',
+                              [(origin_key, observation['event_id']) for observation, _ in changed
+                               if supports_session_duration and 'session_duration_seconds' in observation])
+            state.executemany('DELETE FROM observation_duration_ack WHERE origin=? AND event_id=?',
+                              [(origin_key, observation['event_id']) for observation, _ in changed
+                               if supports_session_duration and observation.get('session_duration_action') == 'clear'])
+            state.executemany('INSERT OR IGNORE INTO observation_ping_ack(origin,event_id) VALUES(?,?)',
+                              [(origin_key, observation['event_id']) for observation, _ in changed
+                               if supports_average_ping and 'average_ping_ms' in observation])
+            state.executemany('DELETE FROM observation_ping_ack WHERE origin=? AND event_id=?',
+                              [(origin_key, observation['event_id']) for observation, _ in changed
+                               if supports_average_ping and observation.get('average_ping_action') == 'clear'])
+            state.executemany('INSERT OR IGNORE INTO observation_pvp_events_ack(origin,event_id) VALUES(?,?)',
+                              [(origin_key, observation['event_id']) for observation, _ in changed
+                               if supports_pvp_events and observation.get('pvp_events')])
+            state.executemany('DELETE FROM observation_pvp_events_ack WHERE origin=? AND event_id=?',
+                              [(origin_key, observation['event_id']) for observation, _ in changed
+                               if supports_pvp_events and observation.get('pvp_events') == []])
         changed = []
     return cursor, more

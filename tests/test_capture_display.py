@@ -11,6 +11,47 @@ from application import capture_display
 
 
 class CaptureDisplayTests(TestCase):
+    def test_fullscreen_calibration_survives_backend_switch_in_both_directions(self):
+        for x, y in ((0, 0), (-1920, 20)):
+            for style in (0, capture_display.win32con.WS_POPUP, -2147483648):
+                with self.subTest(origin=(x, y), style=style):
+                    screen = ['DISPLAY1', x, y, 1920, 1080, x, y, x + 1920, y + 1080, style]
+                    wgc = ['wgc', 42, 7, x, y, x + 1920, y + 1080]
+                    self.assertTrue(capture_display.compatible_capture_geometry(screen, wgc))
+                    self.assertTrue(capture_display.compatible_capture_geometry(wgc, screen))
+
+    def test_different_capture_framing_invalidates_calibration(self):
+        wgc = ['wgc', 42, 7, 0, 0, 1920, 1080]
+        for screen in (
+                ['DISPLAY1', 0, 0, 2560, 1440, 0, 0, 1920, 1080, 0],
+                ['DISPLAY1', 0, 0, 1920, 1080, 10, 10, 1910, 1070, 0],
+                ['DISPLAY1', 1920, 0, 1920, 1080, 1920, 0, 3840, 1080, 0],
+                ['DISPLAY1', 0, 0, 1920, 1080, 0, 0, 1920, 1080, capture_display.win32con.WS_CAPTION],
+                ['DISPLAY1', 0, 0, 1920, 1080, 0, 0, 1920, 1080, capture_display.win32con.WS_THICKFRAME]):
+            with self.subTest(screen=screen):
+                self.assertFalse(capture_display.compatible_capture_geometry(screen, wgc))
+                self.assertFalse(capture_display.compatible_capture_geometry(wgc, screen))
+
+    def test_same_backend_keeps_existing_context_change_detection(self):
+        wgc = ['wgc', 42, 7, 0, 0, 1920, 1080]
+        screen = ['DISPLAY1', 0, 0, 1920, 1080, 0, 0, 1920, 1080, 0]
+        for geometry in (wgc, screen):
+            self.assertTrue(capture_display.compatible_capture_geometry(geometry, list(geometry)))
+        for changed in (['wgc', 43, 7, 0, 0, 1920, 1080], ['wgc', 42, 8, 0, 0, 1920, 1080],
+                        ['wgc', 42, 7, 0, 0, 1280, 720]):
+            self.assertFalse(capture_display.compatible_capture_geometry(wgc, changed))
+        self.assertFalse(capture_display.compatible_capture_geometry(screen, ['DISPLAY2', *screen[1:]]))
+
+    def test_unknown_or_malformed_context_cannot_reuse_other_backend_calibration(self):
+        wgc = ['wgc', 42, 7, 0, 0, 1920, 1080]
+        for unknown in (None, [], ['screen'], 'screen', {},
+                        ['DISPLAY1', 0, 0, '1920', 1080, 0, 0, 1920, 1080, 0],
+                        ['DISPLAY1', False, 0, 1920, 1080, 0, 0, 1920, 1080, 0],
+                        ['DISPLAY1', 0, 0, 0, 1080, 0, 0, 1920, 1080, 0]):
+            with self.subTest(context=unknown):
+                self.assertFalse(capture_display.compatible_capture_geometry(unknown, wgc))
+                self.assertFalse(capture_display.compatible_capture_geometry(wgc, unknown))
+
     def test_frame_bytes_match_saved_file_and_previous_decoded_pixels(self):
         image = Image.fromarray(np.random.default_rng(42).integers(0, 256, (120, 200, 3), dtype=np.uint8))
         previous = BytesIO()

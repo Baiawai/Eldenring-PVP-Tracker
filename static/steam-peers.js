@@ -7,12 +7,11 @@
     const pingStatus = document.getElementById('steam_ping_status');
     const pingButton = document.getElementById('steam_ping_activate');
     const pingHelp = document.getElementById('steam_ping_help');
+    // Keep an older cached page's manual command in sync with this script.
+    const steamCommand = document.getElementById('steam_command');
+    if (steamCommand) steamCommand.textContent = 'log_ipc "BeginAuthSession,EndAuthSession,LeaveLobby,SendClanChatMessage,GetLobbyOwner"';
     const storeBuild = document.body.dataset.storeBuild === 'true';
     if (storeBuild) { pingButton.hidden = true; pingHelp.hidden = true; }
-    const host = document.createElement('p');
-    host.className = 'steam-world-host';
-    host.hidden = true;
-    status.before(host);
     let state = null;
     let pingPending = false;
     let playerOptions = Object.assign({}, window.trackerOverlayOptions || {});
@@ -55,9 +54,9 @@
         const info = document.createElement('div'); info.className = 'steam-peer-info';
         const heading = document.createElement('div'); heading.className = 'steam-peer-heading';
         const name = document.createElement('button'); name.type = 'button'; name.className = 'steam-peer-name';
-        const badge = document.createElement('span'); badge.className = 'steam-peer-host';
         const trackerUser = document.createElement('div'); trackerUser.className = 'steam-peer-tracker-user';
-        const role = document.createElement('div'); role.className = 'steam-peer-role';
+        const gameName = document.createElement('div'); gameName.className = 'steam-peer-game-name';
+        const hostRole = document.createElement('div'); hostRole.className = 'steam-peer-host';
         const steamId = document.createElement('div'); steamId.className = 'steam-peer-id';
         const encounters = document.createElement('div'); encounters.className = 'steam-peer-encounters';
         const country = document.createElement('div'); country.className = 'steam-peer-country';
@@ -71,7 +70,7 @@
         details.append(duration, average, jitter);
         identity.append(avatar);
         heading.append(name, ping); network.append(quality);
-        info.append(heading, badge, role, trackerUser, steamId, details, network, encounters); item.append(identity, info, country);
+        info.append(heading, gameName, hostRole, trackerUser, steamId, details, network, encounters); item.append(identity, info, country);
         name.addEventListener('click', async function() {
             window.uiSetStatus(profileStatus);
             try {
@@ -80,7 +79,7 @@
                 window.uiSetStatus(profileStatus, 'steam_profile_sent', 'Profil demandé : revenez dans le jeu pour voir Steam.');
             } catch (_) { window.uiSetStatus(profileStatus, 'steam_profile_error', 'Impossible d’ouvrir ce profil Steam.'); }
         });
-        item._peerNodes = {identity, avatar, info, name, badge, role, trackerUser, steamId, ping, quality, country,
+        item._peerNodes = {identity, avatar, info, name, gameName, hostRole, trackerUser, steamId, ping, quality, country,
                            details, duration, average, jitter, encounters};
         item._avatarState = {wanted:null, loaded:null, pending:false, nextTry:0, token:0};
         return item;
@@ -93,13 +92,30 @@
         n.country.hidden = !visible('show_country');
         n.name.textContent = peer.name && peer.name !== peer.id ? peer.name : tr('steam_world_host_unknown', 'Non identifié');
         n.name.title = tr('steam_profile_open', 'Ouvrir le profil dans Steam');
-        n.badge.hidden = !(state.world_host && state.world_host.peer_id && peer.id === state.world_host.peer_id);
-        n.badge.textContent = tr('steam_host_probable', 'Hôte');
+        const gameName = typeof peer.game_name === 'string' ? peer.game_name.trim() : '';
+        const possibleName = typeof peer.possible_game_name === 'string' ? peer.possible_game_name.trim() : '';
+        n.gameName.hidden = !visible('show_player_name') || !(gameName || possibleName);
+        n.gameName.textContent = gameName || (possibleName ? '≈ ' + possibleName : '');
+        n.gameName.title = !gameName && possibleName ? tr('player_possible_game_names', 'Pseudos en jeu possibles') : '';
         const roles = {ally:['ally', 'Allié'], cooperator:['enemy_cooperator', 'Allié adverse'],
-                       hunter:['hunter', 'Chasseur'], invader:['invader', 'Envahisseur'], duelist:['duelist', 'Duelliste']};
-        const role = typeof peer.role === 'string' && Object.prototype.hasOwnProperty.call(roles, peer.role) ? roles[peer.role] : null;
-        n.role.hidden = !visible('show_role') || !role;
-        n.role.textContent = role ? tr(role[0], role[1]) : '';
+                       hunter:['hunter', 'Chasseur'], invader:['invader', 'Envahisseur'], duelist:['duelist', 'Duelliste'],
+                       host:['steam_host_probable', 'Hôte']};
+        // The badge requires Steam owner proof for this encounter; a finished
+        // invasion can retain that label while the same peer remains visible.
+        const roleKey = peer.role === 'host' && peer.lobby_host !== true ? null : peer.role;
+        const role = visible('show_role') && typeof roleKey === 'string' && Object.prototype.hasOwnProperty.call(roles, roleKey) ? roles[roleKey] : null;
+        const showHost = visible('show_role') && peer.lobby_host === true;
+        if (role) {
+            item.dataset.peerRole = roleKey;
+        } else {
+            delete item.dataset.peerRole;
+        }
+        const labels = role ? [tr(role[0], role[1])] : [];
+        if (showHost && roleKey !== 'host') labels.push(tr('steam_host_probable', 'Hôte'));
+        if (labels.length) item.setAttribute('aria-label', n.name.textContent + ' · ' + labels.join(' · '));
+        else item.removeAttribute('aria-label');
+        n.hostRole.hidden = !showHost;
+        n.hostRole.textContent = showHost ? tr('steam_host_probable', 'Hôte') : '';
         n.trackerUser.hidden = !visible('show_tracker_user') || peer.tracker_member !== true;
         n.trackerUser.textContent = tr('tracker_user_badge', 'Utilisateur du tracker');
         n.steamId.hidden = !visible('show_steam_id');
@@ -184,12 +200,6 @@
     function render() {
         if (!state) return;
         const peers = Array.isArray(state.peers) ? state.peers : [];
-        host.hidden = !state.world_host;
-        if (state.world_host) {
-            const hostName = typeof state.world_host.name === 'string' ? state.world_host.name.trim() : '';
-            host.textContent = tr('steam_world_host', 'Hôte du monde (nom en jeu)') + ' : ' +
-                (hostName || tr('steam_world_host_unknown', 'Non identifié'));
-        }
         settingsStatus.textContent = state.status === 'active' ? tr('detection_enabled', 'Détection activée') : message(state.status);
         enabled.value = state.enabled ? 'true' : 'false';
         if (['active', 'steam_only', 'unavailable', 'denied'].includes(state.ping_mode)) pingPending = false;
@@ -226,12 +236,16 @@
             if (!current.has(id)) { item.remove(); cards.delete(id); }
         });
     }
+    let refreshing = false;
     async function refresh() {
+        if (refreshing) return;
+        refreshing = true;
         try {
             const r = await fetch('/steam-peers', {cache:'no-store'});
             if (!r.ok) throw new Error('request');
             state = await r.json(); render();
         } catch (_) { state = {status:'helper_error', peers:[], enabled:true}; render(); }
+        finally { refreshing = false; }
     }
     enabled.addEventListener('change', async function() {
         enabled.disabled = true;
@@ -266,5 +280,5 @@
         playerOptions = Object.assign({}, event.detail);
         render();
     });
-    refresh(); setInterval(refresh, 3000);
+    refresh(); setInterval(refresh, 1000);
 })();

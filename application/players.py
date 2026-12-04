@@ -18,8 +18,9 @@ from __main__ import app
 from application.init import database_capture
 from application.secur import decrypt_rows
 from application.player_sightings import read_sightings
+from application.player_encounter_events import project_steam_events
 from application.detection_history import read_steam_history
-from application import steam_avatar_store, player_tags, steam_friendships, character_data_scope, capture_ownership, dominance
+from application import steam_avatar_store, player_tags, steam_friendships, character_data_scope, capture_ownership, dominance, steam_game_names
 
 
 _steam_event_index_lock = threading.Lock()
@@ -374,6 +375,8 @@ def _build_players(character_id=None):
 
     decoded_records = decrypt_rows(records)
     steam_events = read_steam_history(character_id=character_id)
+    game_names_by_steam = steam_game_names.read_names(character_id)
+    participant_events = project_steam_events(steam_events)
     friendships = steam_friendships.known_relationships(steam_events)
     # A recorded arena result identifies one Steam participant only when both
     # the capture and the Steam event are unique for the date and outcome.
@@ -517,6 +520,8 @@ def _build_players(character_id=None):
                           'country_code': steam.get('country_code'), 'mode': observed['mode']},
             }
         player = players_by_name[key]
+        if sid in game_names_by_steam:
+            player['steam']['game_names'] = game_names_by_steam[sid]
         if not player['steam']['country_code'] and steam.get('country_code'):
             player['steam']['country_code'] = steam['country_code']
         player['last_seen'] = max(player['last_seen'], observed['date'])
@@ -526,7 +531,15 @@ def _build_players(character_id=None):
                  'abandon', 'connection_error', 'game_closed')
         trusted = observed['mode'] == 'Arena' or (observed['mode'] in ('Invasion', 'Defense') and
                   steam.get('result_scope') == 'tracker_encounter_v1')
-        outcome = recorded if trusted and recorded in valid and not (recorded == 'draw' and observed['mode'] != 'Arena') else (match['outcome'] if match else None)
+        tracker_outcome = steam.get('tracker_outcome')
+        trusted_tracker = (observed['mode'] in ('Invasion', 'Defense') and
+                           steam.get('tracker_outcome_scope') == 'observed_during_fight_v1')
+        if trusted and recorded in valid and not (recorded == 'draw' and observed['mode'] != 'Arena'):
+            outcome = recorded
+        elif trusted_tracker and tracker_outcome in valid and tracker_outcome != 'draw':
+            outcome = tracker_outcome
+        else:
+            outcome = match['outcome'] if match else None
         match_date = steam.get('match_date') or (match['end'].strftime('%Y-%m-%d %H:%M:%S') if match else observed['date'])
         if outcome in ('victory', 'defeat', 'draw') and observed['mode'] == 'Arena':
             player['total'] += 1
@@ -535,19 +548,46 @@ def _build_players(character_id=None):
             add_unique(player['relations'], 'opponent')
         matched_row = explicit_capture.get(observed['id']) or (record_by_id.get(match['id']) if match else None)
         entry = {'kind':'steam', 'date':match_date, 'mode':observed['mode'],
-                 'event':observed['event'], 'outcome':outcome}
+                 'event':observed['event'], 'outcome':outcome,
+                 'outcome_perspective': 'tracker' if observed['mode'] in ('Invasion', 'Defense') else None}
         if matched_row is not None:
             entry['capture_id'] = matched_row[0]
             seen = steam_capture_ids.setdefault(sid, set())
             if matched_row[0] not in seen:
                 seen.add(matched_row[0])
                 player['capture_refs'].append(capture_ref(matched_row, str(matched_row[1]).strip() or steam.get('name') or sid))
-        player['history'].append(entry)
+        # A legacy tracker result may explicitly name the exact modern PvP
+        # event that already carries that same reporter result. Never infer
+        # equivalence from dates or a nearby Steam encounter.
+        linked_id = steam.get('_pvp_outcome_event_id') if steam.get('_pvp_managed') is True else None
+        duplicated = bool(linked_id and outcome and any(
+            item.get('event_id') == linked_id and item.get('reporter_outcome') == outcome
+            for item in participant_events.get(sid, ())))
+        if not duplicated:
+            player['history'].append(entry)
+
+    for sid, events in participant_events.items():
+        player = players_by_name.get(('steam', sid))
+        if not player:
+            continue
+        for event in events:
+            player['history'].append(event)
+            player['last_seen'] = max(player['last_seen'], event['date'])
+            role, reporter = event['participant_role'], event['reporter_role']
+            if role in ('host', 'invader', 'ally', 'hunter'):
+                add_unique(player['roles'], role)
+            if role != 'unknown' and reporter != 'unknown':
+                defenders = ('host', 'ally', 'hunter')
+                if role == reporter == 'invader':
+                    add_unique(player['relations'], 'coinvader')
+                elif (role == 'invader' and reporter in defenders) or (reporter == 'invader' and role in defenders):
+                    add_unique(player['relations'], 'opponent')
+                elif role in defenders and reporter in defenders:
+                    add_unique(player['relations'], 'ally')
 
     result = list(players_by_name.values())
     for player in result:
         player['history'].sort(key=lambda match: match['date'], reverse=True)
-        player['history'] = player['history'][:20]
         player['capture_refs'].sort(key=lambda capture: capture['id'], reverse=True)
     result.sort(key=lambda player: (player['last_seen'], player['name'].casefold()), reverse=True)
     return result, unnamed
@@ -559,9 +599,17 @@ def _with_avatars(players):
         cached_avatars = steam_avatar_store.available(steam_ids)
     except (OSError, sqlite3.Error):
         cached_avatars = set()
+    # Keep full histories in the server snapshot; send at most 20 initially.
     # Avoid mutating cached snapshots while requests may overlap.
-    return [{**player, 'steam': {**player['steam'], 'avatar_available': player['steam']['id'] in cached_avatars}}
-            if player.get('steam') else player for player in players]
+    result = []
+    for player in players:
+        history = player.get('history') or []
+        item = {**player, 'history': history[:20], 'history_total': len(history),
+                'history_has_more': bool(player.get('steam') and len(history) > 20)}
+        if player.get('steam'):
+            item['steam'] = {**player['steam'], 'avatar_available': player['steam']['id'] in cached_avatars}
+        result.append(item)
+    return result
 
 
 def _search_key(value):
@@ -675,7 +723,7 @@ def players():
         target_name = _search_key(request.args.get('target_name', ''))
         if active_filter not in ('all', 'opponent', 'ally', 'hunter', 'victory', 'defeat', 'favourite') or sort not in ('recent', 'matches', 'name') or (category and category not in {c['id'] for c in player_tags.categories()}):
             return jsonify(error='invalid_request'), 400
-        filtered = [p for p in result if (query in _search_key(p['name']) or (target_id and str(p.get('steam', {}).get('id', '')) == target_id)) and
+        filtered = [p for p in result if (query in _search_key(p['name']) or any(query in _search_key(name) for name in (p.get('steam') or {}).get('game_names', [])) or (target_id and str((p.get('steam') or {}).get('id', '')) == target_id)) and
                     (active_filter == 'all' or
                      active_filter in ('opponent', 'ally') and active_filter in p['relations'] or
                      active_filter == 'hunter' and 'hunter' in p['roles'] or
@@ -727,3 +775,34 @@ def players():
                     'tracker_user_revision':snapshot['tracker_user_revision'],
                     'tracker_user_complete':snapshot['tracker_user_complete'],
                     'tracker_user_available':snapshot['tracker_user_available']})
+
+
+@app.route('/players/steam/<steam_id>/history', methods={'GET'})
+def steam_player_history(steam_id):
+    """Page one player's activities from the same character-scoped snapshot."""
+    if not (len(steam_id) == 17 and steam_id.isascii() and steam_id.isdigit()):
+        return jsonify(error='invalid_request'), 400
+    owner = _owner()
+    try:
+        offset = int(request.args.get('offset', '0'))
+        if offset < 0:
+            raise ValueError
+    except ValueError:
+        return jsonify(error='invalid_request'), 400
+    token = request.args.get('snapshot', '')
+    now = time.monotonic()
+    with _player_snapshots_lock:
+        snapshot = _player_snapshots.get(token)
+        if not snapshot or snapshot.get('character_id') != owner or now - snapshot['created'] > _PLAYER_SNAPSHOT_TTL:
+            return jsonify(error='snapshot_expired'), 409
+        player = next((value for value in snapshot['players']
+                       if str((value.get('steam') or {}).get('id', '')) == steam_id), None)
+        if player is None:
+            return jsonify(error='not_found'), 404
+        snapshot['created'] = now
+        history = player.get('history') or []
+        page = history[offset:offset + 20]
+        has_more = offset + len(page) < len(history)
+    if _owner() != owner:
+        return jsonify(error='scope_changed'), 409
+    return jsonify(request='success', history=page, next_offset=offset + len(page), has_more=has_more)

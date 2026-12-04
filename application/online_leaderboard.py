@@ -1301,7 +1301,7 @@ def _online_leaderboard_settings_impl():
                     pending, cancel_pending, transition_nonce = row[:3]
                     if enabled and (pending or cancel_pending):
                         return jsonify(error='delete_pending'), 409
-                    old_enabled = db.execute('SELECT enabled FROM ' + table + ' WHERE id=1').fetchone()
+                    old_enabled = db.execute('SELECT enabled,event_permission FROM ' + table + ' WHERE id=1').fetchone()
                     if (enabled and namespace.origin is None and old_enabled and not old_enabled[0]
                             and not _character_consent_initialized()):
                         return jsonify(error='character_consent_initialization_required'), 409
@@ -1316,6 +1316,16 @@ def _online_leaderboard_settings_impl():
                         blocker = _event_transition_blocker(db, 'tracker_user')
                         if blocker:
                             return jsonify(error=blocker), 409
+                    event_permission = enabled and data.get('event_consent') is True
+                    if not old_enabled or bool(old_enabled[0]) != enabled or bool(old_enabled[1]) != event_permission:
+                        # A queued local-only observation must not inherit a
+                        # later permission. Rotate in the same transaction.
+                        history = sys.modules.get('application.steam_history')
+                        invalidate = getattr(history, 'invalidate_peer_ping_authorization', None)
+                        if callable(invalidate):
+                            invalidate()
+                        from application import steam_game_names
+                        steam_game_names.rotate_share_token(db, namespace)
                     if enabled:
                         db.execute('UPDATE ' + table + ' SET enabled=1,delete_pending=0,language_permission=?,event_permission=?,server_transition_nonce=NULL,server_consent_url=?,legacy_unbound_guard=0 WHERE id=1', (int(data.get('language_consent') is True), int(data.get('event_consent') is True), _base_url()))
                     else:
@@ -1327,6 +1337,8 @@ def _online_leaderboard_settings_impl():
         finally:
             if tracking is not None:
                 tracking.monitor_lock.release()
+        from application import steam_game_names
+        steam_game_names.wake_sync()
         if not enabled:
             _RECOVERY_GRANT = None
             _AUTO_LOGIN_PROOF = None
@@ -1425,12 +1437,26 @@ def online_leaderboard_event_consent():
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or data.get('consent') is not True:
         return jsonify(error='invalid_request'), 400
-    with closing(_db()) as db, db:
-        db.execute('BEGIN IMMEDIATE')
-        enabled, pending = db.execute('SELECT enabled,delete_pending FROM ' + _table('online_leaderboard') + ' WHERE id=1').fetchone()
-        if not enabled or pending:
-            return jsonify(error='participation_disabled'), 409
-        db.execute('UPDATE ' + _table('online_leaderboard') + ' SET event_permission=1 WHERE id=1')
+    if not _CHARACTER_SELECTION_LOCK.acquire(blocking=False):
+        return jsonify(error='busy'), 409
+    try:
+        with _LOCK, closing(_db()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            enabled, pending, event_permission = db.execute('SELECT enabled,delete_pending,event_permission FROM ' + _table('online_leaderboard') + ' WHERE id=1').fetchone()
+            if not enabled or pending:
+                return jsonify(error='participation_disabled'), 409
+            if not event_permission:
+                history = sys.modules.get('application.steam_history')
+                invalidate = getattr(history, 'invalidate_peer_ping_authorization', None)
+                if callable(invalidate):
+                    invalidate()
+                from application import steam_game_names
+                steam_game_names.rotate_share_token(db, active_namespace())
+            db.execute('UPDATE ' + _table('online_leaderboard') + ' SET event_permission=1 WHERE id=1')
+    finally:
+        _CHARACTER_SELECTION_LOCK.release()
+    from application import steam_game_names
+    steam_game_names.wake_sync()
     return jsonify(ok=True)
 
 

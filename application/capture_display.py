@@ -128,6 +128,32 @@ def game_geometry(display):
         return None
 
 
+def compatible_capture_geometry(saved, current):
+    """Keep calibration across backends only for the same borderless full screen.
+
+    Screen capture includes the whole monitor, whereas WGC includes only the
+    client area. Their context formats differ even when those pixels coincide.
+    A windowed capture, resize or unknown context still needs recalibration.
+    """
+    if saved == current:
+        return True
+    if not all(isinstance(value, (list, tuple)) for value in (saved, current)):
+        return False
+    for window, screen in ((saved, current), (current, saved)):
+        if (len(window) != 7 or window[0] != 'wgc' or len(screen) != 10 or
+                not isinstance(screen[0], str) or not screen[0] or screen[0] == 'wgc' or
+                not all(type(value) is int for value in (*window[1:], *screen[1:]))):
+            continue
+        _, hwnd, pid, left, top, right, bottom = window
+        _, x, y, width, height, screen_left, screen_top, screen_right, screen_bottom, style = screen
+        if (hwnd <= 0 or pid <= 0 or width <= 0 or height <= 0 or
+                style & (win32con.WS_CAPTION | win32con.WS_THICKFRAME)):
+            return False
+        return ((left, top, right, bottom) == (x, y, x + width, y + height) ==
+                (screen_left, screen_top, screen_right, screen_bottom))
+    return False
+
+
 def capture(display, filename=None, region=None):
     x, y, width, height = (display[key] for key in ('x', 'y', 'width', 'height'))
     if region is not None:

@@ -74,9 +74,89 @@ def _patterns(language):
             previous = match.end()
         parts.append(_literal_pattern(template[previous:]))
         pattern = ''.join(parts)
+        if language == 'frafr' and identifier in ('2411200', '2411210', '2521200', '2521210'):
+            # An OCR read may miss the apostrophe in « l'invasion ». Both
+            # distinctive clauses remain required; unrelated matchmaking
+            # failures must not be interpreted as an invasion failure.
+            pattern = pattern.replace("l'invasion", "l'?invasion")
+        if language == 'frafr' and identifier in ('dialogue:334510', 'dialogue:334511', 'dialogue:334520'):
+            # Missing apostrophes are a common OCR artefact. Keep both the
+            # acquisition and inventory-limit clauses mandatory.
+            pattern = pattern.replace("d'acquerir", "d'?acquerir").replace("d'inventaire", "d'?inventaire")
+        if language == 'frafr' and identifier == '2120201':
+            # The OCR has been observed splitting the plural and omitting
+            # the final t of « seront ». Require the distinctive complete
+            # automatic-summoning clause, so a cropped hunter name cannot
+            # become this setting notification.
+            degraded = (r'(?<!\w)les\s+chasseur\s*s\s+ne\s+seront?\s+'
+                        r'plus\s+invoques?\s+automatiquement\b[\s.。!！?？:：,，،؟…]*')
+            pattern = '(?:' + pattern + '|' + degraded + ')'
         if pattern:
             result.append((identifier, re.compile(pattern), fields))
     return result
+
+
+@lru_cache(maxsize=32)
+def _hunter_assistance_fragments(language):
+    """Distinctive character sequences from the game's actual guide text."""
+    # A long phrase is required: isolated words such as a player's name must
+    # never become a reason to discard a real individual notification.
+    result = []
+    for identifier in ('2120200', '2120201'):
+        guide = messages().get(language, {}).get(identifier, '')
+        normalized, _ = _normalize_with_offsets(guide.split('\n', 1)[0])
+        compact = ''.join(char for char in normalized if char.isalnum())
+        if len(compact) < 8:
+            continue
+        width = min(32, len(compact))
+        result.extend(compact[i:i + width] for i in range(len(compact) - width + 1))
+    return tuple(result)
+
+
+def _hunter_assistance_spans(normalized, language):
+    """Find long guide fragments, tolerating OCR-inserted word breaks."""
+    pairs = [(index, char) for index, char in enumerate(normalized) if char.isalnum()]
+    compact = ''.join(char for _, char in pairs)
+    spans = []
+    for fragment in _hunter_assistance_fragments(language):
+        start = compact.find(fragment)
+        while start >= 0:
+            first = pairs[start][0]
+            last = pairs[start + len(fragment) - 1][0] + 1
+            # A guide fragment cannot start halfway through a player's word;
+            # a long but legitimate name may contain similar letters.
+            # A short, complete guide also must not end inside a longer name.
+            if ((first == 0 or not normalized[first - 1].isalnum()) and
+                    (len(fragment) == 32 or last == len(normalized) or not normalized[last].isalnum())):
+                spans.append((first, last))
+            start = compact.find(fragment, start + 1)
+    if language == 'frafr':
+        # OCR can split « Chasseurs » and omit the final t of « seront ».
+        # Require either the guide's initial article or its distinctive
+        # automatic-summoning suffix; a player's name alone is not enough.
+        disabled = re.compile(
+            r'\b(?:les\s+chasseur\s*s\s+ne\s+seront?\s+plus\s+invoques?\b'
+            r'|chasseur\s*s\s+ne\s+seront?\s+plus\s+invoques?\s+automatiquement\b)')
+        spans.extend(match.span() for match in disabled.finditer(normalized))
+    return spans
+
+
+def french_hunter_assistance_overlaps(text, start, end):
+    """Check a complete candidate against guide spans without altering OCR."""
+    normalized, offsets = _normalize_with_offsets(text or '')
+    return any(start < offsets[right - 1] + 1 and offsets[left] < end
+               for left, right in _hunter_assistance_spans(normalized, 'frafr'))
+
+
+@lru_cache(maxsize=32)
+def _hunter_notice_separator(language):
+    catalog = messages().get(language, {})
+    prefixes = {template.split('<?joinName?>', 1)[0] for identifier in ('2600304', '2602304', '2602354')
+                if isinstance((template := catalog.get(identifier)), str) and '<?joinName?>' in template}
+    patterns = [_literal_pattern(prefix) for prefix in prefixes if any(char.isalnum() for char in prefix)]
+    if not patterns:
+        return None
+    return re.compile(r'(?<=[.!?。！])\s+(?=(?:' + '|'.join(patterns) + '))')
 
 
 def recognize(text, language):
@@ -85,33 +165,168 @@ def recognize(text, language):
     if not offsets:
         return []
     result = []
-    for identifier, pattern, fields in _patterns(language):
-        match = pattern.search(normalized)
-        if not match:
-            continue
-        values = {}
-        for field, group in fields:
-            start, end = match.span(group)
-            values[field] = text[offsets[start]:offsets[end - 1] + 1].strip().rstrip('.。…!?！？，,:：،؟')
-        result.append({'id': identifier, 'values': values, 'span': match.span()})
+    guide_spans = _hunter_assistance_spans(normalized, language)
+    separator = _hunter_notice_separator(language)
+    boundaries = [(0, len(normalized))]
+    if separator:
+        boundaries, start = [], 0
+        for split in separator.finditer(normalized):
+            boundaries.append((start, split.start()))
+            start = split.end()
+        boundaries.append((start, len(normalized)))
+    # Some languages end the deactivation notice without punctuation. OCR
+    # may join that exact notice and a real arrival on one line. Keep each
+    # complete notice separate without splitting a guide-like player name.
+    patterns = _patterns(language)
+    arrivals = [pattern for identifier, pattern, _ in patterns
+                if identifier in ('2600304', '2602304', '2602354')]
+    disabled = next((pattern for identifier, pattern, _ in patterns if identifier == '2120201'), None)
+    cuts = set()
+    if disabled:
+        for guide in disabled.finditer(normalized):
+            start, end = guide.span()
+            # A matching prefix followed immediately by more letters can be
+            # part of a player's name, rather than a complete notice.
+            if end < len(normalized) and normalized[end].isalnum() and not normalized[end - 1].isspace():
+                continue
+            left = next((low for low, high in boundaries if low <= start < high), 0)
+            before_end = start
+            while before_end > left and normalized[before_end - 1].isspace():
+                before_end -= 1
+            separate = (before_end == left or normalized[before_end - 1] in '.!?。！\n' or
+                        any(pattern.fullmatch(normalized, left, before_end) for pattern in arrivals))
+            if separate:
+                cuts.update((start, end))
+    if cuts:
+        divided = []
+        for left, right in boundaries:
+            points = [left] + sorted(cut for cut in cuts if left < cut < right) + [right]
+            divided.extend(zip(points, points[1:]))
+        boundaries = divided
+    for identifier, pattern, fields in patterns:
+        hunter_arrival = identifier in ('2600304', '2602304', '2602354')
+        matches = (match for left, right in boundaries for match in pattern.finditer(normalized, left, right)) if hunter_arrival else (pattern.search(normalized),)
+        for match in matches:
+            if not match:
+                continue
+            if hunter_arrival:
+                # The guide may also be literal text inside a real name. A
+                # non-greedy placeholder can stop at the guide's own word
+                # « summoned », before the actual end of the notification.
+                # Retry only this ambiguous case within the same notice.
+                if any(match.start() < end and start < match.end() for start, end in guide_spans):
+                    source = pattern.pattern
+                    for field, group in fields:
+                        if field == 'joinName':
+                            source = source.replace('(?P<' + group + r'>[^\n]{1,80}?)',
+                                                    '(?P<' + group + r'>[^\n]{1,80})')
+                    boundary_end = next((right for left, right in boundaries
+                                         if left <= match.start() < right), len(normalized))
+                    retry = re.compile(source).match(normalized, match.start(), boundary_end)
+                    if retry:
+                        match = retry
+                name_ranges = [match.span(group) for field, group in fields if field == 'joinName']
+                if any(match.start() < end and start < match.end() and
+                       not any(left <= start and end <= right for left, right in name_ranges)
+                       for start, end in guide_spans):
+                    continue
+            values, name_spans = {}, []
+            for field, group in fields:
+                start, end = match.span(group)
+                values[field] = text[offsets[start]:offsets[end - 1] + 1].strip().rstrip('.。…!?！？，,:：،؟')
+                if field == 'joinName':
+                    name_spans.append((start, end))
+            result.append({'id': identifier, 'values': values, 'span': match.span(), '_name_spans': name_spans})
+    # A full guide phrase can itself be part of a legitimate character name,
+    # particularly where game scripts do not separate words with spaces.
+    names = [span for item in result if item['id'] in ('2600304', '2602304', '2602354')
+             for span in item['_name_spans']]
+    result = [item for item in result if item['id'] not in ('2120200', '2120201') or
+              not any(left <= item['span'][0] and item['span'][1] <= right for left, right in names)]
+    for item in result:
+        item.pop('_name_spans')
     return result
+
+
+def exact_hunter_notification(texts, language, *, name=None, assistance_id='2120200'):
+    """Rebuild only a uniquely recognized original game notification.
+
+    For a named hunter, an ID and that same OCR name must match in one of the
+    original readings. Different visible variants are left ambiguous rather
+    than choosing a text that the game may not have displayed.
+    """
+    if not isinstance(texts, (tuple, list)):
+        return None
+    catalog = messages().get(language, {})
+    # Keep the original activation default for existing callers; the inverse
+    # setting is a separate, explicitly requested game message.
+    if assistance_id not in ('2120200', '2120201') or (name is not None and assistance_id != '2120200'):
+        return None
+    ids = (assistance_id,) if name is None else ('2600304', '2602304', '2602354')
+    key = ' '.join(unicodedata.normalize('NFKC', name).split()).casefold() if isinstance(name, str) else None
+    if name is not None and not key:
+        return None
+    found = set()
+    for text in texts:
+        if not isinstance(text, str) or not text:
+            continue
+        for item in recognize(text, language):
+            if item['id'] not in ids:
+                continue
+            template = catalog.get(item['id'])
+            if not isinstance(template, str):
+                continue
+            if name is None:
+                found.add(template)
+            else:
+                observed = item['values'].get('joinName', '')
+                observed_key = ' '.join(unicodedata.normalize('NFKC', observed).split()).casefold()
+                if observed_key == key:
+                    found.add(template.replace('<?joinName?>', name))
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def hunter_notification_templates(texts, language):
+    """Return uniquely recognized hunter templates, keyed by OCR name.
+
+    A value of None records contradictory variants for the same name. The
+    caller must preserve that ambiguity instead of picking an arbitrary ID.
+    """
+    if not isinstance(texts, (tuple, list)):
+        return {}
+    catalog = messages().get(language, {})
+    groups = {}
+    for text in texts:
+        if not isinstance(text, str) or not text:
+            continue
+        for item in recognize(text, language):
+            if item['id'] not in ('2600304', '2602304', '2602354'):
+                continue
+            name, template = item['values'].get('joinName', ''), catalog.get(item['id'])
+            key = ' '.join(unicodedata.normalize('NFKC', name).split()).casefold()
+            if key and isinstance(template, str) and '<?joinName?>' in template:
+                groups.setdefault(key, set()).add(template)
+    return {key: next(iter(templates)) if len(templates) == 1 else None
+            for key, templates in groups.items()}
 
 # A semantic event is intentionally separate from the game text and from UI
 # translations. Several IDs are the same event in different network roles.
 _EVENTS = {
+    'hunter_assistance_enabled': ('2120200',),
+    'hunter_assistance_disabled': ('2120201',),
     'ally_summoning': ('2300000',),
     'ally_summon_failed': ('2460000', '2490000'),
     'invasion_loading': ('2301200',),
     'arena_assembled': ('2311413',),
     'invasion_search_near': ('2331200',),
     'invasion_search_any': ('2331201',),
+    'invasion_failed': ('2411200', '2411210', '2521200', '2521210'),
     'arena_waiting': ('2341413',),
     'ally_joined': ('2600000',),
     'defense_invaded': ('2600200','2600210','2602200','2602210','2602250','2602260'),
-    'hunter_joined': ('2600304','2602304'),
+    'hunter_joined': ('2600304','2602304','2602354'),
     'hunter_objective_completed': ('2610304','2612304'),
     'invasion_started': ('2601200','2601210'),
-    'hunter_summoning': ('2602354',),
     'invasion_victory': ('2611200','2611210'),
     'cooperator_died': ('2620000','2622000'),
     'invader_died': ('2620200','2620210','2622200','2622210'),
@@ -176,19 +391,53 @@ def classify(text, language):
             other['event'] == 'hunter_objective_completed' and overlaps(item, other)
             for other in found))]
 
-    # Some localizations use the same text for summoning and arrival.
-    ambiguous = []
-    for joined in [item for item in found if item['event'] == 'hunter_joined']:
-        for summoning in [item for item in found if item['event'] == 'hunter_summoning']:
-            if overlaps(joined, summoning) and joined['values'] == summoning['values']:
-                ambiguous.append((joined, summoning))
-                break
-    for joined, summoning in ambiguous:
-        if joined in found and summoning in found:
-            found.remove(joined)
-            found.remove(summoning)
-            found.append({'event':'hunter_observed', 'values':joined['values'], '_span':joined['_span']})
     return [{'event': item['event'], 'values': item['values']} for item in found]
+
+
+def inventory_limit_notifications(text, language):
+    """Return complete inventory-limit notices with their actual game IDs.
+
+    A short « unable to acquire » fragment alone does not establish that the
+    inventory limit was reached. Keep each OCR reading independent and use
+    the complete game templates, including the clause explaining the limit.
+    Prefer the more specific template where a partial-acquisition notice is
+    also matched by the generic item placeholder.
+    """
+    catalog = messages().get(language, {})
+    ids = set(_EVENTS['inventory_limit'])
+    normalized, offsets = _normalize_with_offsets(text or '')
+    if not offsets:
+        return []
+    # recognize() intentionally returns only the first occurrence of most
+    # message IDs. Inventory warnings need all of them: two item messages
+    # on the same OCR frame must remain distinguishable to the caller.
+    matches = []
+    for identifier, pattern, fields in _patterns(language):
+        if identifier not in ids:
+            continue
+        for match in pattern.finditer(normalized):
+            values = {}
+            for field, group in fields:
+                start, end = match.span(group)
+                source_end = offsets[end - 1] + 1
+                # Normalization drops combining marks, so the final grapheme
+                # can extend past its last recorded character offset.
+                while source_end < len(text) and unicodedata.category(text[source_end]).startswith('M'):
+                    source_end += 1
+                values[field] = text[offsets[start]:source_end].strip().rstrip('.。…!?！？，,:：،؟')
+            matches.append({'id': identifier, 'values': values, 'span': match.span()})
+    matches.sort(key=lambda item: len(PLACEHOLDER.sub('', catalog[item['id']])), reverse=True)
+    accepted = []
+    for match in matches:
+        start, end = match['span']
+        if any(start < other['span'][1] and end > other['span'][0] for other in accepted):
+            continue
+        item = match['values'].get('itemName')
+        if match['id'] != 'dialogue:334520' and not (item and any(c.isalnum() for c in item)):
+            continue
+        accepted.append(match)
+    return [{'id': match['id'], 'item': match['values'].get('itemName')}
+            for match in sorted(accepted, key=lambda match: match['span'][0])]
 
 def tracker_notifications(text, language):
     """Produce internal French compatibility messages for existing detectors.
@@ -208,6 +457,7 @@ def tracker_notifications(text, language):
             'arena_assembled': 'Tous les combattants sont rassemblés.',
             'invasion_search_near': "Vous tentez d'envahir un autre monde… (Étendue : proches uniquement)",
             'invasion_search_any': "Vous tentez d'envahir un autre monde… (Étendue : proches/distants)",
+            'invasion_failed': "Échec de l'invasion.\nImpossible de rejoindre la session.",
             'arena_waiting': 'Veuillez attendre que tous les combattants soient rassemblés.',
             'ally_joined': 'Doigt crochu allié ' + name + ' invoqué.',
             'defense_invaded': 'Le Doigt sanglant ' + name + ' a envahi votre monde !',

@@ -100,6 +100,41 @@
         });
         return section;
     }
+    function characterPortrait(character, className) {
+        const portrait = el('span', className);
+        portrait.setAttribute('aria-hidden', 'true');
+        const avatar = character && character.avatar;
+        if (typeof avatar === 'string' && avatar.length > 0 && avatar.length <= 4000000 &&
+                avatar.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(avatar)) {
+            const image = document.createElement('img');
+            image.alt = '';
+            image.addEventListener('error', () => image.remove(), {once:true});
+            image.src = 'data:image/jpeg;base64,' + avatar;
+            portrait.appendChild(image);
+        }
+        return portrait;
+    }
+    function characterStat(stats, key) {
+        if (!stats || typeof stats !== 'object') return '—';
+        const values = ['Arena', 'Invasion', 'Defense'].map(mode => stats[mode] && stats[mode][key]);
+        if (!values.every(value => Number.isSafeInteger(value) && value >= 0)) return '—';
+        const total = values.reduce((sum, value) => sum + value, 0);
+        return Number.isSafeInteger(total) ? new Intl.NumberFormat(document.documentElement.lang || 'en').format(total) : '—';
+    }
+    function characterPvpStats(stats) {
+        const section = el('div', 'character-pvp-stats');
+        [
+            ['victory', 'victories', 'Victoires', 'Victories'],
+            ['defeat', 'defeats', 'Défaites', 'Defeats'],
+            ['egality', 'draw', 'Égalité', 'Draw']
+        ].forEach(([key, label, french, english]) => {
+            const counter = el('div', 'character-pvp-stat');
+            counter.append(el('strong', 'character-pvp-value', characterStat(stats, key)),
+                el('span', 'character-pvp-label', interfaceText(label, french, english)));
+            section.append(counter);
+        });
+        return section;
+    }
     function el(tag, className, value) {
         const node = document.createElement(tag);
         if (className) node.className = className;
@@ -153,7 +188,8 @@
         let current = null, chosenSlot = null, chosenIdentity = '', identityConfirmed = false,
             legacyConfirmed = false, legacyRenameRequested = false, legacyRenameName = '', legacyRenameConfirmed = false,
             legacyStoredName = '',
-            busy = false, sequence = 0, accountId = null, pollTimer = null;
+            busy = false, previewChecking = false, previewStale = false, previewError = 'stale',
+            sequence = 0, previewSequence = 0, accountId = null, pollTimer = null;
         function publishSelection() {
             window.trackerSelectedCharacter = current && current.selected || null;
             window.dispatchEvent(new CustomEvent('tracker-character-selection', {detail: window.trackerSelectedCharacter}));
@@ -167,6 +203,82 @@
             return candidate && typeof candidate.id === 'string' && candidate.match === 'consistent_unverified'
                 ? candidate : null;
         }
+        function clearActiveBadges() {
+            content.querySelectorAll('.character-card-active, .character-detail-active').forEach(node => node.remove());
+        }
+        function refreshPreview(character) {
+            // A status read never selects a profile. Update only the same
+            // verified association from the same save snapshot; keep the
+            // form and any confirmation choices the user has made.
+            const ticket = ++previewSequence;
+            const selected = automaticCandidate(character);
+            if (!current) return;
+            const slot = character.slot_index, account = current.account_id, snapshot = current.snapshot_token;
+            const signature = item => JSON.stringify((Array.isArray(item && item.candidates) ? item.candidates : [])
+                .filter(candidate => candidate && typeof candidate.id === 'string')
+                .map(candidate => [candidate.id, candidate.match || '']).sort((a, b) => a[0].localeCompare(b[0])));
+            previewChecking = true; syncControls();
+            Promise.resolve().then(() => api.status()).then(value => {
+                if (ticket !== previewSequence || !dialog.open || !current || current.state !== 'ready' ||
+                        chosenSlot !== slot || current.account_id !== account || current.snapshot_token !== snapshot ||
+                        !value) return;
+                if (value.state !== 'ready') {
+                    previewStale = true;
+                    previewError = 'unavailable';
+                    content.querySelectorAll('.character-pvp-value').forEach(node => { node.textContent = '—'; });
+                    content.querySelectorAll('.character-card-active, .character-detail-active').forEach(node => node.remove());
+                    content.querySelector('.character-card-summary')?.remove();
+                    status.textContent = translateLabel(previewError);
+                    return;
+                }
+                const oldCharacter = (current.characters || []).find(item => item.slot_index === slot);
+                const newCharacter = (value.characters || []).find(item => item.slot_index === slot);
+                ['tracking_active', 'active_combat', 'change_blocked'].forEach(key => {
+                    if (typeof value[key] === 'boolean') current[key] = value[key];
+                });
+                const oldActive = current.selected && current.selected.id, newActive = value.selected && value.selected.id;
+                if (!oldCharacter || !newCharacter || value.account_id !== account || value.snapshot_token !== snapshot ||
+                        signature(oldCharacter) !== signature(newCharacter) || oldActive !== newActive) {
+                    previewStale = true;
+                    previewError = 'stale';
+                    if (oldCharacter) oldCharacter.stats = null;
+                    const sameSnapshot = value.account_id === account && value.snapshot_token === snapshot;
+                    current.selected = sameSnapshot ? value.selected || null : null;
+                    if (sameSnapshot && oldActive !== newActive) publishSelection();
+                    clearActiveBadges();
+                    content.querySelector('.character-card-summary')?.remove();
+                    status.textContent = translateLabel('stale');
+                } else if (!previewStale) {
+                    // A missing or ambiguous association never supplies stats.
+                    oldCharacter.stats = selected ? newCharacter.stats : null;
+                    oldCharacter.tracker_summary = selected ? newCharacter.tracker_summary : null;
+                    oldCharacter.ranking_consent = selected ? newCharacter.ranking_consent : null;
+                    const summary = content.querySelector('.character-card-summary');
+                    if (summary) {
+                        const focused = document.activeElement;
+                        const help = Array.from(summary.querySelectorAll('.character-card-summary-help'));
+                        const focusIndex = help.indexOf(focused);
+                        const replacement = characterTrackerSummary(oldCharacter.tracker_summary, oldCharacter.ranking_consent);
+                        summary.replaceWith(replacement);
+                        if (focusIndex >= 0) replacement.querySelectorAll('.character-card-summary-help')[focusIndex]?.focus({preventScroll:true});
+                    }
+                }
+                content.querySelectorAll('.character-pvp-value').forEach((node, index) => {
+                    node.textContent = characterStat(previewStale ? null : oldCharacter && oldCharacter.stats, ['victory', 'defeat', 'egality'][index]);
+                });
+                if (!previewStale && blocked() && (!current.selected || !selected || current.selected.id !== selected.id)) status.textContent = translateLabel('busy');
+                else if (status.textContent === translateLabel('busy')) status.textContent = '';
+            }).catch(() => {
+                if (ticket !== previewSequence || !dialog.open || !current || chosenSlot !== slot) return;
+                previewStale = true; previewError = 'unavailable';
+                content.querySelectorAll('.character-pvp-value').forEach(node => { node.textContent = '—'; });
+                clearActiveBadges();
+                content.querySelector('.character-card-summary')?.remove();
+                status.textContent = translateLabel(previewError);
+            }).finally(() => {
+                if (ticket === previewSequence) { previewChecking = false; syncControls(); }
+            });
+        }
         function syncControls() {
             const ready = current && current.state === 'ready';
             const accountChoice = current && current.state === 'account_selection_required';
@@ -178,10 +290,13 @@
                 (chosenIdentity && (chosenIdentity === 'new' || identityConfirmed));
             const legacyValid = !current || !current.legacy_association_required || legacyConfirmed;
             const renameValid = !legacyRenameRequested || (!!legacyRenameName.trim() && legacyRenameConfirmed);
-            const unavailable = busy || !ready || blocked();
+            const unavailable = busy || previewChecking || previewStale || !ready || blocked();
             refresh.disabled = busy || !!(current && current.state === 'loading') || !!(accountChoice && !accountId);
             close.disabled = busy;
-            content.querySelectorAll('.character-card input, .character-identity select').forEach(node => { node.disabled = unavailable; });
+            // Browsing is safe while tracking: only changes and associations
+            // are locked, not the preview of another character.
+            content.querySelectorAll('.character-card input').forEach(node => { node.disabled = busy || !ready; });
+            content.querySelectorAll('.character-identity select').forEach(node => { node.disabled = unavailable; });
             const accountSelect = content.querySelector('.character-account select');
             if (accountSelect) accountSelect.disabled = busy;
             const identityConfirm = content.querySelector('#character-confirm-identity');
@@ -211,6 +326,8 @@
         }
         function closeDialog() {
             if (busy) return;
+            ++previewSequence;
+            previewChecking = false;
             if (typeof dialog.close === 'function' && dialog.open) dialog.close(); else dialog.removeAttribute('open');
             trigger.setAttribute('aria-expanded', 'false');
             trigger.focus();
@@ -221,6 +338,8 @@
             return row;
         }
         function render() {
+            const previousListScroll = content.querySelector('.character-list')?.scrollTop || 0;
+            const previousContentScroll = content.scrollTop;
             content.replaceChildren(); status.textContent = '';
             if (!current) { submit.disabled = true; return; }
             if (current.state === 'account_selection_required') {
@@ -238,58 +357,98 @@
             if (current.state !== 'ready') {
                 status.textContent = translateLabel(stateLabels[current.state] || 'unavailable'); syncControls(); return;
             }
+            const characters = Array.isArray(current.characters) ? current.characters : [];
+            const chosen = characters.find(item => item.slot_index === chosenSlot);
+            const isActive = character => {
+                const candidate = automaticCandidate(character);
+                return !!(!previewStale && candidate && current.selected && current.selected.id === candidate.id);
+            };
             const legacyErrors = {legacy_name_mismatch: 'legacy_name_mismatch',
                 legacy_name_missing: 'legacy_name_missing', legacy_profile_unreadable: 'legacy_profile_unreadable'};
-            if (Object.hasOwn(legacyErrors, current.legacy_error)) status.textContent = translateLabel(legacyErrors[current.legacy_error]);
-            else if (blocked()) status.textContent = translateLabel('busy');
+            if (previewStale) status.textContent = translateLabel(previewError);
+            else if (Object.hasOwn(legacyErrors, current.legacy_error)) status.textContent = translateLabel(legacyErrors[current.legacy_error]);
+            else if (blocked() && chosen && !isActive(chosen)) status.textContent = translateLabel('busy');
             else if (current.migration_pending === true) status.textContent = translateLabel('migration');
             else if (current.profile_refresh_pending === true) status.textContent = translateLabel('profile_refresh_pending');
             if (current.legacy_association_required) content.append(el('p', 'character-legacy-help', translateLabel('legacy_help')));
-            const characters = Array.isArray(current.characters) ? current.characters : [];
-            if (!characters.length) { content.append(el('p', '', translateLabel('no_characters'))); syncControls(); return; }
-            const list = el('fieldset', 'character-list'); const legend = el('legend', '', translateLabel('choose')); list.append(legend);
+            if (!characters.length) content.append(el('p', 'character-list-empty-message', translateLabel('no_characters')));
+            const picker = el('div', 'character-picker');
+            const list = el('fieldset', 'character-list');
+            const legend = el('legend', '', translateLabel('character')); list.append(legend);
+            const classFallbacks = {vagabond:'Vagabond', warrior:'Guerrier', hero:'Héros', bandit:'Bandit',
+                astrologer:'Astrologue', prophet:'Prophète', confessor:'Confesseur', samurai:'Samouraï',
+                prisoner:'Prisonnier', wretch:'Indigent', idus_knight:'Chevalier d’Idus'};
+            const className = character => {
+                const key = typeof character.starting_class === 'string' ? character.starting_class : '';
+                return Object.hasOwn(classFallbacks, key)
+                    ? (typeof window.uiT === 'function' ? window.uiT(['character', 'class', key].join('_'), classFallbacks[key]) : classFallbacks[key])
+                    : '';
+            };
+            const slots = new Map();
             characters.forEach(character => {
-                if (!Number.isInteger(character.slot_index) || character.slot_index < 0 || character.slot_index > 9) return;
+                if (character && Number.isInteger(character.slot_index) && character.slot_index >= 0 && character.slot_index <= 9 && !slots.has(character.slot_index)) {
+                    slots.set(character.slot_index, character);
+                }
+            });
+            for (let slot = 0; slot < 10; slot++) {
+                const character = slots.get(slot);
+                if (!character) {
+                    const empty = el('div', 'character-card character-card-empty');
+                    empty.dataset.slotIndex = String(slot);
+                    empty.setAttribute('aria-disabled', 'true');
+                    const body = el('span', 'character-card-body');
+                    body.append(el('span', 'character-card-empty-name', interfaceText('character_slot_empty', 'Emplacement vide', 'Empty slot')),
+                        el('span', 'character-card-level', '#' + (slot + 1)));
+                    empty.append(characterPortrait(null, 'character-card-portrait'), body);
+                    list.append(empty);
+                    continue;
+                }
                 const label = el('label', 'character-card');
+                label.dataset.slotIndex = String(slot);
+                if (typeof character.name === 'string') label.title = character.name;
                 const radio = el('input'); radio.type = 'radio'; radio.name = 'tracker-character-slot'; radio.value = String(character.slot_index);
+                radio.addEventListener('click', () => {
+                    // A second click on the current preview refreshes it too;
+                    // radios do not emit a change event when already checked.
+                    if (chosenSlot === character.slot_index) refreshPreview(character);
+                });
                 radio.checked = chosenSlot === character.slot_index; radio.addEventListener('change', () => {
                     chosenSlot = character.slot_index; chosenIdentity = ''; identityConfirmed = false; legacyConfirmed = false;
                     legacyRenameRequested = false; legacyRenameName = ''; legacyRenameConfirmed = false;
                     render();
                     content.querySelector('input[name="tracker-character-slot"]:checked')?.focus({preventScroll:true});
+                    refreshPreview(character);
                 });
-                // The server supplies only an avatar it can associate with
-                // this candidate. Missing or malformed data uses the same
-                // silhouette as the right-hand profile panel.
-                const portrait = el('span', 'character-card-portrait');
-                portrait.setAttribute('aria-hidden', 'true');
-                const avatar = character.avatar;
-                if (typeof avatar === 'string' && avatar.length > 0 && avatar.length <= 4000000 &&
-                        avatar.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(avatar)) {
-                    const image = document.createElement('img');
-                    image.alt = '';
-                    image.addEventListener('error', () => image.remove(), {once:true});
-                    image.src = 'data:image/jpeg;base64,' + avatar;
-                    portrait.appendChild(image);
-                }
                 const body = el('span', 'character-card-body');
                 body.append(el('strong', 'character-card-name', typeof character.name === 'string' ? character.name : translateLabel('unknown')));
-                const level = Number.isInteger(character.level) && character.level > 0 ? String(character.level) : '';
-                const classFallbacks = {vagabond:'Vagabond', warrior:'Guerrier', hero:'Héros', bandit:'Bandit',
-                    astrologer:'Astrologue', prophet:'Prophète', confessor:'Confesseur', samurai:'Samouraï',
-                    prisoner:'Prisonnier', wretch:'Indigent', idus_knight:'Chevalier d’Idus'};
-                const classKey = typeof character.starting_class === 'string' ? character.starting_class : '';
-                const className = Object.hasOwn(classFallbacks, classKey)
-                    ? (typeof window.uiT === 'function' ? window.uiT(['character', 'class', classKey].join('_'), classFallbacks[classKey]) : classFallbacks[classKey])
-                    : '';
-                const weapon = weaponLabel(character);
-                body.append(detailsRow('level', level), detailsRow('class', className), detailsRow('weapon', weapon),
-                    detailsRow('playtime', durationLabel(character.seconds_played)));
-                body.append(characterTrackerSummary(character.tracker_summary, character.ranking_consent));
-                label.append(radio, portrait, body); list.append(label);
-            });
-            content.append(list);
-            const chosen = characters.find(item => item.slot_index === chosenSlot);
+                const level = Number.isInteger(character.level) && character.level > 0 ? String(character.level) : '—';
+                const meta = el('span', 'character-card-meta');
+                meta.append(el('span', 'character-card-level', translateLabel('level') + ' ' + level));
+                if (isActive(character)) meta.append(el('span', 'character-card-active', interfaceText('character_profile_active', 'Actif', 'Active')));
+                body.append(meta);
+                label.append(radio, characterPortrait(character, 'character-card-portrait'), body); list.append(label);
+            }
+            const detail = el('section', 'character-detail');
+            detail.setAttribute('aria-live', 'polite');
+            if (!chosen) {
+                detail.append(el('p', 'character-detail-empty', translateLabel('choose')));
+            } else {
+                const header = el('div', 'character-detail-header');
+                const identity = el('div', 'character-detail-identity');
+                identity.append(el('span', 'character-detail-eyebrow', interfaceText('character_preview_selected', 'Sélectionné', 'Selected')),
+                    el('h3', 'character-detail-name', typeof chosen.name === 'string' ? chosen.name : translateLabel('unknown')));
+                if (isActive(chosen)) identity.append(el('span', 'character-detail-active', interfaceText('character_profile_active', 'Actif', 'Active')));
+                const level = el('div', 'character-detail-level');
+                level.append(el('span', '', translateLabel('level')),
+                    el('strong', '', Number.isInteger(chosen.level) && chosen.level > 0 ? String(chosen.level) : '—'));
+                header.append(characterPortrait(chosen, 'character-detail-portrait'), identity, level);
+                const facts = el('div', 'character-detail-facts');
+                facts.append(detailsRow('class', className(chosen)), detailsRow('weapon', weaponLabel(chosen)),
+                    detailsRow('playtime', durationLabel(chosen.seconds_played)));
+                detail.append(header, facts, characterPvpStats(previewStale ? null : chosen.stats));
+                if (!previewStale) detail.append(characterTrackerSummary(chosen.tracker_summary, chosen.ranking_consent));
+            }
+            picker.append(list, detail); content.append(picker);
             const candidates = chosen && Array.isArray(chosen.candidates) ? chosen.candidates.filter(item => item && typeof item.id === 'string') : [];
             if (candidates.length && !automaticCandidate(chosen)) {
                 const label = el('label', 'character-identity'); label.append(el('span', '', translateLabel('select_identity')));
@@ -303,10 +462,10 @@
                     option.value = candidate.id; option.dataset.match = candidate.match || 'ambiguous'; select.append(option);
                 });
                 select.value = chosenIdentity;
-                label.append(select); content.append(label);
+                label.append(select); detail.append(label);
                 const confirm = el('label', 'character-confirm'); const checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.id = 'character-confirm-identity';
                 checkbox.checked = identityConfirmed;
-                confirm.append(checkbox, el('span', '', translateLabel('ambiguous'))); content.append(confirm); confirm.hidden = !select.value || select.value === 'new';
+                confirm.append(checkbox, el('span', '', translateLabel('ambiguous'))); detail.append(confirm); confirm.hidden = !select.value || select.value === 'new';
                 select.addEventListener('change', () => {
                     chosenIdentity = select.value; identityConfirmed = false; render();
                     content.querySelector('#character-identity-choice')?.focus();
@@ -316,7 +475,7 @@
             if (current.legacy_association_required) {
                 const confirm = el('label', 'character-confirm'); const checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.id = 'character-confirm-legacy';
                 checkbox.checked = legacyConfirmed;
-                confirm.append(checkbox, el('span', '', translateLabel('legacy'))); content.append(confirm);
+                confirm.append(checkbox, el('span', '', translateLabel('legacy'))); detail.append(confirm);
                 checkbox.addEventListener('change', () => {legacyConfirmed = checkbox.checked; syncControls();});
             }
             if (current.legacy_association_required && chosen && legacyRenameRequested) {
@@ -331,16 +490,20 @@
                     if (confirmation) confirmation.checked = false;
                     syncControls();
                 });
-                nameLabel.append(input); content.append(nameLabel);
+                nameLabel.append(input); detail.append(nameLabel);
                 const confirm = el('label', 'character-confirm'); const checkbox = el('input');
                 checkbox.type = 'checkbox'; checkbox.id = 'character-confirm-legacy-rename'; checkbox.checked = legacyRenameConfirmed;
-                confirm.append(checkbox, el('span', '', translateLabel('legacy_rename_confirm'))); content.append(confirm);
+                confirm.append(checkbox, el('span', '', translateLabel('legacy_rename_confirm'))); detail.append(confirm);
                 checkbox.addEventListener('change', () => {legacyRenameConfirmed = checkbox.checked; syncControls();});
             }
             syncControls();
+            list.scrollTop = previousListScroll;
+            content.scrollTop = previousContentScroll;
         }
         async function load(action, pollCount) {
             clearTimeout(pollTimer);
+            ++previewSequence;
+            previewChecking = false; previewStale = false; previewError = 'stale';
             const token = ++sequence; setBusy(true); status.textContent = translateLabel('loading');
             try {
                 const value = action === 'refresh' ? await api.refresh(accountId) : await api.status();
@@ -380,7 +543,7 @@
         dialog.addEventListener('cancel', event => {event.preventDefault(); closeDialog();});
         document.addEventListener('ui-language-change', translate);
         submit.addEventListener('click', async () => {
-            if (busy || !current || current.state !== 'ready' || blocked()) return;
+            if (busy || previewChecking || previewStale || !current || current.state !== 'ready' || blocked()) return;
             const character = (current.characters || []).find(item => item.slot_index === chosenSlot);
             if (!character) {status.textContent = translateLabel('choose'); return;}
             const identity = content.querySelector('#character-identity-choice');

@@ -18,7 +18,7 @@ from win32com.shell import shell, shellcon
 
 from application.init import database_setting
 
-COMMAND_FILTER = 'BeginAuthSession,EndAuthSession,LeaveLobby,SendClanChatMessage'
+COMMAND_FILTER = 'BeginAuthSession,EndAuthSession,LeaveLobby,SendClanChatMessage,GetLobbyOwner'
 _wake = threading.Event()
 _start_lock = threading.Lock()
 _started = False

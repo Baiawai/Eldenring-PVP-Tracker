@@ -21,7 +21,6 @@ LANGUAGES = ['fra', *json.loads((ROOT / 'application/locales/ui_packs.json').rea
 FIELDS = {
     'show_avatars': '.steam-peer-avatar',
     'show_player_name': '.steam-peer-name',
-    'show_role': '.steam-peer-role',
     'show_tracker_user': '.steam-peer-tracker-user',
     'show_steam_id': '.steam-peer-id',
     'show_country': '.steam-peer-country',
@@ -109,13 +108,15 @@ def run(browser, base, width, height):
             set_option(page, name, True)
         for name, selector in FIELDS.items():
             assert field_is_visible(card, selector), (width, name, 'not shown')
+        set_option(page, 'show_role', True)
+        assert card.get_attribute('data-peer-role') == 'hunter'
+        assert card.locator('.steam-peer-role').count() == 0
         # Both interfaces should present the same data in this sequence. Keep
         # the expectations literal so a changed translation or format cannot
         # silently mask a divergence from the overlay.
         expected_fields = [
             ('.steam-peer-name', 'Player Test'),
             ('.steam-peer-ping', '42 ms'),
-            ('.steam-peer-role', 'Chasseur'),
             ('.steam-peer-tracker-user', 'Utilisateur du tracker'),
             ('.steam-peer-id', 'SteamID : ' + peer_id),
             ('.steam-peer-duration', 'Connexion : 00:02:03'),
@@ -135,7 +136,7 @@ def run(browser, base, width, height):
                     hunter:'Chasseur', tracker_user_badge:'Utilisateur du tracker', steam_peer_duration:'Connexion',
                     steam_peer_ping_average:'Ping moyen', steam_peer_jitter:'Variation du ping',
                     steam_peer_connection_quality:'Qualité de connexion', overlay_encounter_count:'Nombre de rencontres'};
-                return {'.steam-peer-role':words.hunter, '.steam-peer-tracker-user':words.tracker_user_badge,
+                return {'.steam-peer-tracker-user':words.tracker_user_badge,
                     '.steam-peer-duration':words.steam_peer_duration + ' : 00:02:03',
                     '.steam-peer-ping-detail':words.steam_peer_ping_average + ' : 47 ms',
                     '.steam-peer-jitter':words.steam_peer_jitter + ' : 4 ms',
@@ -199,13 +200,13 @@ def run(browser, base, width, height):
             node.checked = false; node.dispatchEvent(new Event('change', {bubbles:true}));
         }''')
         page.wait_for_function('() => window.__releaseTestSave !== null')
-        assert not field_is_visible(card, FIELDS['show_role']), (width, 'not applied before save')
+        assert card.get_attribute('data-peer-role') is None, (width, 'not applied before save')
         assert options(page)['show_role'] is True
         page.evaluate('() => window.__releaseTestSave()')
         page.wait_for_function("async () => !(await (await fetch('/overlay-settings')).json()).options.show_role")
         page.evaluate('() => { window.fetch = window.__originalTestFetch; }')
         set_option(page, 'show_role', True)
-        assert field_is_visible(card, FIELDS['show_role'])
+        assert card.get_attribute('data-peer-role') == 'hunter'
 
         # A failed save restores both the control and the player card.
         page.evaluate('''() => {
@@ -250,7 +251,7 @@ def run(browser, base, width, height):
         page.wait_for_selector('.steam-peer-item', state='attached')
         page.wait_for_function("() => !document.querySelector('#overlay_custom_show_avatars').disabled")
         card = page.locator('.steam-peer-item').first
-        assert not field_is_visible(card, FIELDS['show_role'])
+        assert card.get_attribute('data-peer-role') is None
         assert not field_is_visible(card, FIELDS['show_tracker_user'])
         assert card.locator('.steam-peer-rank').count() == 0
         assert field_is_visible(card, FIELDS['show_quality'])

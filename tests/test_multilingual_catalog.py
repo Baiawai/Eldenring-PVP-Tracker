@@ -119,9 +119,30 @@ class MultilingualCatalogTests(unittest.TestCase):
                                ('engus', 'Unable to summon adversary')]:
             self.assertNotIn('ally_summon_failed', [event['event'] for event in classify(text, language)])
 
-    def test_english_hunter_message_remains_ambiguous(self):
+    def test_invasion_failure_is_recognized_once_in_all_game_languages(self):
+        for language, entries in messages().items():
+            for identifier in ('2411200', '2411210', '2521200', '2521210'):
+                with self.subTest(language=language, identifier=identifier):
+                    text = entries[identifier]
+                    self.assertEqual(classify(text, language), [{'event': 'invasion_failed', 'values': {}}])
+                    self.assertEqual(tracker_notifications(text, language), [
+                        "Échec de l'invasion.\nImpossible de rejoindre la session."])
+
+    def test_invasion_failure_tolerates_french_ocr_variations_but_not_other_errors(self):
+        for text in ("Echec de l'invasion Impossible de rejoindre la session",
+                     "ÉCHEC DE L’INVASION\nImpossible de rejoindre la session.",
+                     'Echec de linvasion.\nImpossible de rejoindre la session.'):
+            with self.subTest(text=text):
+                self.assertEqual(classify(text, 'frafr'), [{'event': 'invasion_failed', 'values': {}}])
+        for text in ('Échec du matchmaking.\nImpossible de rejoindre la session.',
+                     'Invocation annulée.\nImpossible de rejoindre la session.',
+                     "Échec de l'invasion."):
+            with self.subTest(text=text):
+                self.assertNotIn('invasion_failed', [event['event'] for event in classify(text, 'frafr')])
+
+    def test_english_hunter_message_is_arrival(self):
         text = messages()['engus']['2600304'].replace('<?joinName?>', 'Xeno')
-        self.assertEqual(classify(text, 'engus'), [{'event':'hunter_observed', 'values':{'joinName':'Xeno'}}])
+        self.assertEqual(classify(text, 'engus'), [{'event':'hunter_joined', 'values':{'joinName':'Xeno'}}])
 
     def test_hunter_objective_departure_is_recognized_in_every_game_language(self):
         for language, entries in messages().items():

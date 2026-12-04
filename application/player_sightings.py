@@ -4,6 +4,7 @@ import hmac
 import re
 import sqlite3
 import sys
+import threading
 import time
 import unicodedata
 from contextlib import closing
@@ -12,6 +13,18 @@ from pathlib import Path
 
 from application.init import database_capture
 from application.secur import decrypt_value, encrypt_value, encryption_key
+from application.locale_catalog import french_hunter_assistance_overlaps
+
+_last_recorded = threading.local()
+
+
+def clear_recorded_sighting_identity():
+    _last_recorded.value = None
+
+
+def recorded_sighting_identity():
+    """Return the accepted id, character, previous death and recorded time."""
+    return getattr(_last_recorded, 'value', None)
 
 
 def _connect():
@@ -74,25 +87,36 @@ def parse_sightings(text, mode, mode_detected, in_combat=True):
                            'relation': 'opponent' if hostile else 'ally',
                            'mode': 'Invasion' if hostile else 'Defense',
                            'event': 'dismissed' if re.search(r'renvoy[ée]', departure.group(2), re.IGNORECASE) else 'left'})
-    hunter = re.search(r'\binvocation\s+du\s+chasseur\s+([^\r\n]{1,64})', text, re.IGNORECASE)
-    if hunter:
+    # Discard the whole candidate when it overlaps the game's long automatic
+    # rescue guide; editing a fragment in place could invent a shorter name.
+    seen_hunters = set()
+    for hunter in re.finditer(r'\binvocation\s+du\s+chasseur\s+([^\r\n]{1,64}?)(?=(?:[.!?]\s+(?:invocation\s+du\s+)?chasseur\b)|[\r\n]|$)', text, re.IGNORECASE):
+        if french_hunter_assistance_overlaps(text, *hunter.span()):
+            continue
         name = ' '.join(hunter.group(1).split()).strip(' .!…')
-        if name and any(char.isalnum() for char in name):
+        key = (name.casefold(), 'joined')
+        if name and any(char.isalnum() for char in name) and key not in seen_hunters:
             relation = 'opponent' if context == 'Invasion' else 'ally' if context == 'Defense' else 'unknown'
             result.append({'name': name, 'role': 'hunter', 'relation': relation,
-                           'mode': context, 'event': 'summoning'})
+                           'mode': context, 'event': 'joined'})
+            seen_hunters.add(key)
     completed_hunter = re.search(
         r"\bson\s+objectif\s+accompli\s*,?\s*le\s+chasseur\s+([^\r\n]{1,64}?)\s+"
         r"s['’]en\s+est\s+retourn[ée]\s+dans\s+son\s+monde\b", text, re.IGNORECASE)
-    hunter_event = re.search(r'\bchasseur\s+([^\r\n]{1,64}?)\s+(est\s+mort|est\s+retourn[ée]\s+dans\s+son\s+monde|a\s+[ée]t[ée]\s+renvoy[ée]\s+dans\s+son\s+monde|invoqu[ée]|a\s+rejoint\s+votre\s+monde)\b', text, re.IGNORECASE)
-    if hunter_event and not (completed_hunter and hunter_event.start() < completed_hunter.end()
-                             and completed_hunter.start() < hunter_event.end()):
+    for hunter_event in re.finditer(r'\bchasseur\s+([^\r\n]{1,64}?)\s+(est\s+mort|est\s+retourn[ée]\s+dans\s+son\s+monde|a\s+[ée]t[ée]\s+renvoy[ée]\s+dans\s+son\s+monde|invoqu[ée]|a\s+rejoint\s+votre\s+monde)\b', text, re.IGNORECASE):
+        if (french_hunter_assistance_overlaps(text, *hunter_event.span()) or
+                (completed_hunter and hunter_event.start() < completed_hunter.end()
+                 and completed_hunter.start() < hunter_event.end())):
+            continue
         name = ' '.join(hunter_event.group(1).split()).strip(' .!…')
         if name and any(char.isalnum() for char in name):
             action = hunter_event.group(2).casefold()
             event = 'died' if 'mort' in action else 'dismissed' if 'renvoy' in action else 'left' if 'retourn' in action else 'joined'
             relation = 'opponent' if context == 'Invasion' else 'ally' if context == 'Defense' else 'unknown'
-            result.append({'name': name, 'role': 'hunter', 'relation': relation, 'mode': context, 'event': event})
+            key = (name.casefold(), event)
+            if key not in seen_hunters:
+                result.append({'name': name, 'role': 'hunter', 'relation': relation, 'mode': context, 'event': event})
+                seen_hunters.add(key)
     if completed_hunter:
         name = ' '.join(completed_hunter.group(1).split()).strip(' .!…')
         if name and any(char.isalnum() for char in name):
@@ -137,6 +161,7 @@ def parse_sightings(text, mode, mode_detected, in_combat=True):
 
 def record_sighting(sighting, observed_at=None):
     """Coalesce repeated frames without merging separate arrivals."""
+    clear_recorded_sighting_identity()
     # Selection takes this guard before monitor locks. Never wait for it here:
     # on contention an observation is retained in the unattributed view.
     online = sys.modules.get('application.online_leaderboard')
@@ -191,23 +216,51 @@ def _record_sighting(sighting, observed_at, guarded):
                 WHERE name_key=? AND role='invader' AND relation='opponent' AND mode='Defense'
                 AND event=? AND id>? AND observed_at<=? AND character_id IS ? LIMIT 1''',
                 (key, intervening, previous[0], timestamp, owner)).fetchone())
-        if previous and not new_defense_cycle and 0 <= (observed - datetime.fromisoformat(previous[1])).total_seconds() < 45:
+        previous_death = None
+        if previous and sighting['role'] == 'invader' and sighting['event'] == 'died':
+            new_arrival = bool(con.execute('''SELECT 1 FROM player_sightings
+                WHERE name_key=? AND role='invader' AND relation='opponent' AND mode='Defense'
+                AND event='invaded' AND id>? AND observed_at<=? AND character_id IS ? LIMIT 1''',
+                (key, previous[0], timestamp, owner)).fetchone())
+            if not new_arrival:
+                previous_death = previous[0]
+        new_cooperator_cycle = False
+        if (previous and sighting['role'] in ('ally', 'cooperator')
+                and sighting['event'] in ('joined', 'left', 'dismissed', 'died')):
+            # A confirmed departure followed by an arrival, or vice versa,
+            # proves a new episode even inside the OCR deduplication window.
+            intervening = ('left', 'dismissed', 'died') if sighting['event'] == 'joined' else ('joined',)
+            placeholders = ','.join('?' for _ in intervening)
+            new_cooperator_cycle = bool(con.execute('''SELECT 1 FROM player_sightings
+                WHERE name_key=? AND role=? AND relation=? AND mode=?
+                AND event IN (''' + placeholders + ''') AND id>? AND observed_at<=?
+                AND character_id IS ? LIMIT 1''',
+                (key, sighting['role'], sighting['relation'], sighting['mode'],
+                 *intervening, previous[0], timestamp, owner)).fetchone())
+        if previous and not new_defense_cycle and not new_cooperator_cycle and 0 <= (observed - datetime.fromisoformat(previous[1])).total_seconds() < 45:
             if previous[2] == 'unknown' and sighting['relation'] != 'unknown':
                 con.execute('UPDATE player_sightings SET relation=?, mode=? WHERE id=?',
                             (sighting['relation'], sighting['mode'], previous[0]))
                 con.commit()
+                _last_recorded.value = (previous[0], owner, previous_death, previous[1])
                 return True
             if previous[2] == sighting['relation']:
                 if previous[3] == 'Unknown' and sighting['mode'] != 'Unknown':
                     con.execute('UPDATE player_sightings SET mode=? WHERE id=?', (sighting['mode'], previous[0]))
                     con.commit()
+                    _last_recorded.value = (previous[0], owner, previous_death, previous[1])
                     return True
                 con.commit()
                 return False
-        con.execute('''INSERT INTO player_sightings
+        cursor = con.execute('''INSERT INTO player_sightings
             (name, name_key, role, relation, mode, event, observed_at, character_id) VALUES (?,?,?,?,?,?,?,?)''',
             (encrypt_value(name), key, sighting['role'], sighting['relation'], sighting['mode'], sighting['event'], timestamp, owner))
         con.commit()
+        # This is a new row: preserve its subsecond observation time in the
+        # in-memory receipt. The database timestamp remains second precision.
+        # Upgrades of an existing row still return that row's original time.
+        _last_recorded.value = (cursor.lastrowid, owner, previous_death,
+                                observed.strftime('%Y-%m-%d %H:%M:%S.%f'))
     return True
 
 
@@ -290,10 +343,24 @@ class SightingTracker:
     """Confirm a name using both OCR readings or two successive frames."""
     def __init__(self):
         self.pending = {}
+        self._hunter_templates = {}
+        self._hunter_frame_templates = {}
+        self._hunter_context = object()
+
+    def stage_hunter_templates(self, templates, context):
+        """Tie original game templates to the same pending sighting/world."""
+        if context != self._hunter_context:
+            self._hunter_templates.clear()
+            self.pending = {key: when for key, when in self.pending.items()
+                            if not (key[1] == 'hunter' and key[4] == 'joined')}
+            self._hunter_context = context
+        self._hunter_frame_templates = dict(templates) if isinstance(templates, dict) else {}
 
     def observe(self, primary, alternate, mode, mode_detected, now=None, in_combat=True):
         now = time.monotonic() if now is None else now
         self.pending = {key: seen for key, seen in self.pending.items() if now - seen <= 15}
+        self._hunter_templates = {key: value for key, value in self._hunter_templates.items() if key in self.pending}
+        frame_templates, self._hunter_frame_templates = self._hunter_frame_templates, {}
         first = parse_sightings(primary, mode, mode_detected, in_combat)
         second = parse_sightings(alternate, mode, mode_detected, in_combat)
         key_for = lambda item: (item['name'].casefold(), item['role'], item['relation'], item['mode'], item['event'])
@@ -304,9 +371,24 @@ class SightingTracker:
         confirmed = []
         for candidate in candidates:
             key = key_for(candidate)
+            is_hunter = candidate['role'] == 'hunter' and candidate['event'] == 'joined'
+            absent = object()
+            template = self._hunter_templates.get(key, absent) if is_hunter else absent
+            current = frame_templates.get(key[0], absent) if is_hunter else absent
+            if current is not absent:
+                if current is None or template is None or (template is not absent and template != current):
+                    template = None
+                else:
+                    template = current
             if (key in primary_keys and key in secondary_keys) or key in self.pending:
                 self.pending.pop(key, None)
+                self._hunter_templates.pop(key, None)
+                if is_hunter and template is not absent:
+                    candidate = dict(candidate, _hunter_game_template=template,
+                                     _hunter_game_ambiguous=template is None)
                 confirmed.append(candidate)
             else:
                 self.pending[key] = now
+                if is_hunter and template is not absent:
+                    self._hunter_templates[key] = template
         return confirmed

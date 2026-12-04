@@ -556,6 +556,11 @@ def stop_flask(icon):
     suppress_current_game()
     functions.flush_notification_sample()
     try:
+        functions.steam_history.queue_active_peer_pings()
+        functions.steam_history.flush_pending_peer_pings(timeout=2.0)
+    except Exception:
+        app.logger.exception('Unable to flush measured peer pings')
+    try:
         usage_metrics.finish()
     except Exception:
         app.logger.exception('Unable to finish local usage metrics')

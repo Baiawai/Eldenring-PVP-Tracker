@@ -7,6 +7,7 @@ tracker and synchronization locks and supply a single write transaction.
 from __future__ import annotations
 
 import sqlite3
+import sys
 import uuid
 from application.leaderboard_namespaces import LeaderboardNamespace
 
@@ -85,6 +86,14 @@ def set_decision(db, character_id, consent, *, namespace=None):
     ns = _namespace(namespace)
     if consent and not ns.network_allowed:
         raise ValueError('not_configured')
+    if decision(db, ident, namespace=ns) is not consent:
+        # A local-only OCR observation must not inherit a later grant.
+        history = sys.modules.get('application.steam_history')
+        invalidate = getattr(history, 'invalidate_peer_ping_authorization', None)
+        if callable(invalidate):
+            invalidate()
+        from application import steam_game_names
+        steam_game_names.rotate_share_token(db, ns, owner=ident)
     _schema(db, namespace=ns)
     db.execute(f'INSERT INTO {ns.quoted("leaderboard_character_consent")}(character_id,allowed) VALUES(?,?) '
                'ON CONFLICT(character_id) DO UPDATE SET allowed=excluded.allowed', (ident, int(consent)))

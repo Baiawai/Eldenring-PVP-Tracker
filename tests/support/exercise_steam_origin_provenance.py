@@ -117,6 +117,37 @@ steam_observation_sync.threading.Thread = FakeThread
 assert steam_observation_sync.start()
 assert threads[0]['kwargs']['namespace'] == first
 
+# A live probable role is frozen only onto its same defense observation, with
+# the already-authorized character/origin and never onto an earlier fight.
+from application.overlay_peer_roles import RoleTracker  # noqa: E402
+steam_history.character_changed()
+assert steam_history.observe('active', [peer], 'Defense', namespace=first) == 1
+roles = RoleTracker()
+roles.update_peers('active', [peer])
+roles.observe({'name': 'Different game name', 'role': 'invader', 'event': 'invaded',
+               'mode': 'Defense', 'relation': 'opponent'})
+steam_history.begin_pvp_encounter('Defense', namespace=first)
+role_event = steam_history._pvp_encounter['participants'][peer['id']]['id']
+token = steam_history.pvp_role_token()
+steam_history.capture_pvp_invaders(token, roles.defense_invader_snapshot())
+live_role_data = stored(role_event)[1]
+assert live_role_data['peer_role'] == 'invader' and live_role_data['peer_role_basis'] == 'session_inference_v1'
+assert live_role_data['_directory_character'] == owner and live_role_data['_directory_origin'] == first_proof
+roles.observe({'name': 'Different game name', 'role': 'invader', 'event': 'died',
+               'mode': 'Defense', 'relation': 'opponent'})
+steam_history.capture_pvp_invaders(token, roles.defense_invader_snapshot())
+steam_history.finish_pvp_encounter('victory', '2026-11-30 22:00:00', 'Defense')
+role_data = stored(role_event)[1]
+assert role_data['peer_role'] == 'invader' and role_data['peer_role_basis'] == 'session_inference_v1'
+assert role_data['_directory_character'] == owner and role_data['_directory_origin'] == first_proof
+assert 'peer_role' not in stored(implicit_id)[1]
+steam_history.observe('active', [peer], 'Defense', namespace=first)
+assert stored(role_event)[1]['peer_role'] == 'invader'
+steam_history.begin_pvp_encounter('Defense', namespace=first)
+next_role_event = steam_history._pvp_encounter['participants'][peer['id']]['id']
+assert next_role_event != role_event and 'peer_role' not in stored(next_role_event)[1]
+steam_history.cancel_pvp_encounter()
+
 # An update may change details, but may not replace or add frozen provenance.
 assert detection_history.update_detection(event_first, 'Updated', metadata=dict(peer, _directory_character=owner, _directory_origin=third_proof))
 assert stored(event_first)[1]['_directory_origin'] == first_proof

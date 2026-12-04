@@ -8,7 +8,7 @@ import sys
 from pytesseract import pytesseract
 
 
-def _run_ocr(image, extension, lang=None, config=''):
+def _run_ocr(image, extension, lang=None, config='', timeout=None):
     # pytesseract is pinned in requirements.txt; use its image preparation and
     # cleanup so its handling of arrays, temporary files and encodings stays intact.
     with pytesseract.save(image) as (output_base, input_filename):
@@ -29,7 +29,7 @@ def _run_ocr(image, extension, lang=None, config=''):
             if error.errno == errno.ENOENT:
                 raise pytesseract.TesseractNotFoundError() from error
             raise
-        with pytesseract.timeout_manager(process) as error_output:
+        with pytesseract.timeout_manager(process, timeout) as error_output:
             if process.returncode:
                 raise pytesseract.TesseractError(process.returncode, pytesseract.get_errors(error_output))
         return pytesseract._read_output(output_base + '.' + extension)
@@ -37,6 +37,11 @@ def _run_ocr(image, extension, lang=None, config=''):
 
 def image_to_string(image, lang=None, config=''):
     return _run_ocr(image, 'txt', lang, config)
+
+
+def bounded_image_to_string(image, lang=None, config='', *, timeout=2):
+    """Independent, time-limited recognition for optional visual evidence."""
+    return _run_ocr(image, 'txt', lang, config, timeout)
 
 
 def image_to_data(image, lang=None, config=''):

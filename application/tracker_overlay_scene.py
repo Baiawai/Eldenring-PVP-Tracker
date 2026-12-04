@@ -55,6 +55,7 @@ def cards(peer_snapshot, options, avatar_reader=None, language='eng'):
                        'quality': _number(peer.get('quality'), 1),
                        'duration': _duration(peer.get('connected_seconds')),
                        'steam_friend': peer.get('steam_friend') if type(peer.get('steam_friend')) is bool else None,
+                       'lobby_owner': peer.get('lobby_owner') is True,
                        'avatar': avatar})
     return result
 

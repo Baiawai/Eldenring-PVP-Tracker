@@ -87,6 +87,12 @@ class DevelopmentLauncherTests(unittest.TestCase):
         unknown = subprocess.CalledProcessError(1, 'site', stderr=b'secret-path')
         self.assertNotIn('secret-path', launcher.site_start_error(unknown))
 
+    def test_php_and_composer_errors_give_actionable_diagnostics(self):
+        php_error = subprocess.CalledProcessError(1, 'site', stderr=b'Le PHP local du site est introuvable ou incompatible')
+        self.assertIn('PHP compatible', launcher.site_start_error(php_error))
+        composer_error = subprocess.CalledProcessError(1, 'site', stderr=b'Les d\xe9pendances Composer du site local sont introuvables')
+        self.assertIn('dépendances Composer', launcher.site_start_error(composer_error))
+
     def test_unavailable_browser_still_starts_tracker_online(self):
         result, _, _, browser, tracker = self.run_launcher(browser=False)
         self.assertEqual(result, 1)

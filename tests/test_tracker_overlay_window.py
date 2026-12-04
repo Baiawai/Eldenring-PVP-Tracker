@@ -75,6 +75,27 @@ class OverlayWindowTests(unittest.TestCase):
             lines.extend(page_lines)
         self.assertEqual(' '.join(lines), view['event'])
 
+    def test_inventory_warning_keeps_red_across_wrapped_pages_and_styles(self):
+        view = self.scene()
+        view.update(event='Objet indisponible\n' + ' '.join(['Libérez de la place'] * 12),
+                    event_kind='default', event_warning_lines=(1,), cards=[])
+        for style in ('styled', 'minimal'):
+            for height in (140, 45):
+                with self.subTest(style=style, height=height):
+                    options = overlay._scene_options({'event_style': style, 'show_status': True,
+                        'show_mode': False, 'show_peers': False, 'text_color': '#123456'})
+                    first = overlay._scene_plan(view, options, (0, 0, 300, height))
+                    self.assertGreater(first['event_page_count'], 1)
+                    entries = []
+                    for page in range(first['event_page_count']):
+                        plan = overlay._scene_plan(view, options, (0, 0, 300, height), page)
+                        entries.extend((value, color) for value, _, color in plan['entries']
+                                       if value != view['status'] and value != f'{page + 1} / {first["event_page_count"]}')
+                    self.assertTrue(entries)
+                    self.assertTrue(all(color != '#ff6868' for value, color in entries if 'Objet' in value or 'indisponible' in value))
+                    self.assertEqual(' '.join(value for value, color in entries if color == '#ff6868'),
+                                     ' '.join(['Libérez de la place'] * 12))
+
     def test_switching_event_style_updates_the_visible_overlay(self):
         class Stop:
             count = 0
@@ -94,6 +115,29 @@ class OverlayWindowTests(unittest.TestCase):
             self.assertEqual(render.call_count, 2)
             self.assertIsNotNone(render.call_args_list[0].args[1]['event_banner'])
             self.assertIsNone(render.call_args_list[1].args[1]['event_banner'])
+
+    def test_inventory_warning_style_updates_even_when_event_text_is_unchanged(self):
+        class Stop:
+            count = 0
+            def is_set(self): return self.count >= 2
+            def wait(self, _): self.count += 1
+        view = self.scene()
+        view.update(event='Objet indisponible\nLibérez de la place', cards=[])
+        marked = dict(view, event_warning_lines=(1,))
+        settings = {'show_status': False, 'show_mode': False, 'show_peers': False}
+        provider = Mock(side_effect=[{'lines': ['event'], 'view': view, 'options': settings},
+                                    {'lines': ['event'], 'view': marked, 'options': settings}])
+        window = overlay.OverlayWindow(provider)
+        with ExitStack() as stack:
+            self._window_mocks(stack)
+            stack.enter_context(patch.object(overlay, '_exclude_from_capture', return_value=True))
+            stack.enter_context(patch.object(overlay, '_monitor_rect', return_value=(0, 0, 1920, 1080)))
+            render = stack.enter_context(patch.object(overlay, '_render_scene_layer'))
+            window._run(Stop())
+            self.assertEqual(render.call_count, 2)
+            first, second = (call.args[1] for call in render.call_args_list)
+            self.assertNotIn('#ff6868', [color for _, _, color in first['entries']])
+            self.assertIn('#ff6868', [color for _, _, color in second['entries']])
 
     def test_event_banner_wraps_full_message_and_preserves_breaks(self):
         view = self.scene()
@@ -251,6 +295,86 @@ class OverlayWindowTests(unittest.TestCase):
         self.assertEqual(plan(show_player_favourite=False)['stars'], [])
         self.assertEqual(len(plan(show_player_name=False)['stars']), 1)
 
+    def test_recent_encounters_show_only_real_results_oldest_to_newest(self):
+        view = self.scene()
+        view['cards'] = view['cards'][:1]
+        view['cards'][0].update(recent_results=['victory', 'defeat', 'neutral'])
+        options = overlay._scene_options({'text_opacity': 100, 'show_recent_results': True})
+        plan = overlay._scene_plan(view, options, (0, 0, 1920, 1080))
+        squares = plan['result_squares']
+        self.assertEqual([color for _, color in squares], ['#f0eee8', '#d58b85', '#8dc9a0'])
+        self.assertEqual(len({rect[1] for rect, _ in squares}), 1)
+        self.assertTrue(all(squares[i][0][2] < squares[i + 1][0][0] for i in range(len(squares) - 1)))
+        card = plan['cards'][0][0]
+        self.assertTrue(all(card[0] <= rect[0] <= rect[2] <= card[2] and
+                            card[1] <= rect[1] <= rect[3] <= card[3] for rect, _ in squares))
+        image = overlay._scene_base(plan, options, True)
+        self.assertEqual(len(plan['result_tracks']), 1)
+        for rect, color in squares:
+            self.assertEqual(image.getpixel(((rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2))[:3], overlay._rgb(color))
+        hidden = overlay._scene_plan(view, dict(options, show_recent_results=False), (0, 0, 1920, 1080))
+        self.assertEqual(hidden['result_squares'], [])
+        view['cards'][0]['recent_results'] = []
+        self.assertEqual(overlay._scene_plan(view, options, (0, 0, 1920, 1080))['result_squares'], [])
+
+    def test_real_history_projection_reaches_squares_in_chronological_order(self):
+        from application.overlay_recent_results import RecentResults, _project
+        steam_id = '76561198000000001'
+        observations = [
+            {'id': index, 'mode': 'Arena', 'steam': {
+                'id': steam_id, 'outcome': result, 'result_scope': 'tracker_encounter_v1',
+                'match_date': '2026-01-01 10:00:%02d' % index}}
+            for index, result in enumerate(('victory', 'defeat', 'draw') * 4, 1)
+        ]
+        cache = RecentResults(clock=lambda: 0)
+        cache.owner, cache.values, cache.next_refresh = 'character-a', _project(observations), 1
+        view = self.scene()
+        view['cards'] = view['cards'][:1]
+        view['cards'][0]['recent_results'] = cache.snapshot([steam_id], 'character-a', excluded={12})[steam_id]
+        plan = overlay._scene_plan(view, overlay._scene_options({'show_recent_results': True}), (0, 0, 1920, 1080))
+        self.assertEqual([color for _, color in plan['result_squares']],
+                         ['#d58b85', '#f0eee8', '#8dc9a0'] * 3 + ['#d58b85'])
+
+    def test_recent_encounters_are_limited_and_fit_between_country_and_tags(self):
+        view = self.scene()
+        view['cards'] = view['cards'][:1]
+        view['cards'][0].update(country_code='FR', country_name='France',
+                                tags=[{'name': 'Rival', 'color': '#dc6a6a'}],
+                                recent_results=['victory'] * 11)
+        options = overlay._scene_options({'font_size': 12, 'width_percent': 60})
+        plan = overlay._scene_plan(view, options, (0, 0, 300, 1080))
+        squares = plan['result_squares']
+        self.assertEqual(len(squares), 10)
+        france = next(rect for value, rect, _ in plan['entries'] if value == 'France')
+        self.assertTrue(all(rect[1] >= france[3] for rect, _ in squares))
+        self.assertTrue(all(rect[3] < plan['badges'][0][0][1] for rect, _ in squares))
+        self.assertLessEqual(squares[-1][0][2], plan['cards'][0][0][2] - 8)
+
+    def test_recent_results_follow_name_column_and_fit_stacked_avatar(self):
+        view = self.scene()
+        view['cards'] = view['cards'][:1]
+        view['cards'][0]['recent_results'] = ['victory', 'defeat', 'neutral']
+        options = overlay._scene_options({'show_avatars': True, 'show_recent_results': True})
+        wide = overlay._scene_plan(view, options, (0, 0, 1920, 1080))
+        name_rect = next(rect for value, rect, _ in wide['entries'] if value == 'Joueur')
+        self.assertEqual(wide['result_tracks'][0][0], name_rect[0])
+        self.assertGreater(wide['result_squares'][0][0][0], name_rect[0])
+        # A narrow card stacks its avatar and the history uses the full column.
+        narrow = overlay._scene_plan(view, options, (0, 0, 180, 1080))
+        narrow_name = next(rect for value, rect, _ in narrow['entries'] if value == 'Joueur')
+        self.assertEqual(narrow['result_tracks'][0][0], narrow_name[0])
+        self.assertLessEqual(narrow['result_tracks'][0][2], narrow['cards'][0][0][2] - 8)
+
+    def test_recent_results_respect_text_opacity(self):
+        view = self.scene()
+        view['cards'] = view['cards'][:1]
+        view['cards'][0]['recent_results'] = ['victory', 'defeat', 'neutral']
+        options = overlay._scene_options({'show_recent_results': True, 'text_opacity': 0})
+        plan = overlay._scene_plan(view, options, (0, 0, 1920, 1080))
+        with_markers = overlay._scene_base(plan, options, True)
+        without_markers = overlay._scene_base(dict(plan, result_squares=[], result_tracks=[]), options, True)
+        self.assertEqual(with_markers.tobytes(), without_markers.tobytes())
+
     def test_many_tags_stay_on_one_line_and_indicate_hidden_items(self):
         view = self.scene()
         view['cards'][0]['tags'] = [{'name':f'Tag {n}', 'color':'#69c37b'} for n in range(9)]
@@ -365,21 +489,29 @@ class OverlayWindowTests(unittest.TestCase):
         self.assertIsNone(overlay._scene_plan(view, dict(options, show_status=False), (0, 0, 1920, 1080))['status_y'])
         self.assertEqual(overlay._scene_plan(view, dict(options, show_avatars=False), (0, 0, 1920, 1080))['cards'][0][2], 0)
 
-    def test_player_role_is_translated_and_can_be_hidden_independently(self):
+    def test_host_has_label_and_other_roles_keep_card_color(self):
         view = self.scene()
         view['labels'].update(role_ally='Allié', role_hunter='Chasseur', role_invader='Envahisseur',
-                              role_cooperator='Allié adverse', role_duelist='Duelliste')
+                              role_cooperator='Allié adverse', role_duelist='Duelliste', role_host='Hôte')
         options = overlay._scene_options({'show_event': False})
         self.assertTrue(options['show_role'])
         for role, expected in [('ally', 'Allié'), ('hunter', 'Chasseur'), ('invader', 'Envahisseur'),
-                               ('cooperator', 'Allié adverse'), ('duelist', 'Duelliste')]:
+                               ('cooperator', 'Allié adverse'), ('duelist', 'Duelliste'), ('host', 'Hôte')]:
             with self.subTest(role=role):
                 view['cards'][0]['role'] = role
-                entries = overlay._scene_plan(view, options, (0, 0, 1920, 1080))['entries']
-                self.assertIn(expected, [entry[0] for entry in entries])
-                hidden = overlay._scene_plan(view, dict(options, show_role=False), (0, 0, 1920, 1080))['entries']
-                self.assertNotIn(expected, [entry[0] for entry in hidden])
+                view['cards'][0]['lobby_host'] = role == 'host'
+                for show_role in (True, False):
+                    plan = overlay._scene_plan(view, dict(options, show_role=show_role), (0, 0, 1920, 1080))
+                    labels = [entry[0] for entry in plan['entries']]
+                    if role == 'host' and show_role:
+                        self.assertIn(expected, labels)
+                        self.assertEqual(len(plan['badges']), 1)
+                    else:
+                        self.assertNotIn(expected, labels)
+                        self.assertEqual(len(plan['badges']), 0)
+                    self.assertEqual(plan['cards'][0][3], None if role == 'host' and not show_role else role)
         view['cards'][0]['role'] = 'unknown'
+        view['cards'][0]['lobby_host'] = False
         entries = overlay._scene_plan(view, options, (0, 0, 1920, 1080))['entries']
         self.assertFalse(any(entry[0] in view['labels'].values() for entry in entries))
         view['cards'][0]['role'] = 'hunter'
@@ -388,10 +520,106 @@ class OverlayWindowTests(unittest.TestCase):
         role_only.update(show_role=True, show_event=False)
         only_options = overlay._scene_options(role_only)
         plan = overlay._scene_plan(view, only_options, (0, 0, 1920, 1080))
-        self.assertIn('Chasseur', [entry[0] for entry in plan['entries']])
+        self.assertNotIn('Chasseur', [entry[0] for entry in plan['entries']])
         self.assertEqual(plan['visible_cards'], 1)
         self.assertEqual(overlay._scene_plan(view, dict(only_options, show_role=False),
                                             (0, 0, 1920, 1080))['visible_cards'], 0)
+
+    def test_host_badge_wraps_within_a_narrow_card(self):
+        view = self.scene()
+        view['labels']['role_host'] = 'Hôte du monde avec un nom plus long'
+        view['cards'][0].update(role='host', lobby_host=True)
+        options = overlay._scene_options({'width_percent': 50, 'font_size': 18, 'show_event': False})
+        plan = overlay._scene_plan(view, options, (0, 0, 400, 900))
+        self.assertTrue(plan['badges'])
+        left, top, right, bottom = plan['cards'][0][0]
+        for badge, _ in plan['badges']:
+            self.assertGreaterEqual(badge[0], left)
+            self.assertLessEqual(badge[2], right)
+            self.assertGreaterEqual(badge[1], top)
+            self.assertLessEqual(badge[3], bottom)
+
+    def test_arena_lobby_host_badge_keeps_duelist_role(self):
+        view = self.scene()
+        view['labels']['role_host'] = 'Hôte'
+        view['cards'][0].update(role='duelist', lobby_host=True)
+        options = overlay._scene_options({'show_event': False})
+        for monitor in ((0, 0, 1920, 1080), (0, 0, 400, 900)):
+            with self.subTest(monitor=monitor):
+                plan = overlay._scene_plan(view, options, monitor)
+                self.assertEqual([entry[0] for entry in plan['entries']].count('Hôte'), 1)
+                self.assertEqual(len(plan['badges']), 1)
+                self.assertEqual(plan['cards'][0][3], 'duelist')
+                left, top, right, bottom = plan['cards'][0][0]
+                badge = plan['badges'][0][0]
+                self.assertTrue(left <= badge[0] < badge[2] <= right)
+                self.assertTrue(top <= badge[1] < badge[3] <= bottom)
+                hidden = overlay._scene_plan(view, dict(options, show_role=False), monitor)
+                self.assertNotIn('Hôte', [entry[0] for entry in hidden['entries']])
+                self.assertEqual(len(hidden['badges']), 0)
+                self.assertEqual(hidden['cards'][0][3], 'duelist')
+        view['cards'][0]['role'] = 'host'
+        plan = overlay._scene_plan(view, options, (0, 0, 1920, 1080))
+        self.assertEqual([entry[0] for entry in plan['entries']].count('Hôte'), 1)
+        self.assertEqual(len(plan['badges']), 1)
+        view['cards'][0].update(role='duelist', lobby_host='true')
+        plan = overlay._scene_plan(view, options, (0, 0, 1920, 1080))
+        self.assertNotIn('Hôte', [entry[0] for entry in plan['entries']])
+
+    def test_ocr_host_role_alone_never_exposes_host_badge_or_tint(self):
+        view = self.scene()
+        view['labels']['role_host'] = 'Hôte'
+        options = overlay._scene_options({'show_event': False})
+        for value in (None, False, 'true', 1):
+            with self.subTest(lobby_host=value):
+                view['cards'][0].update(role='host', lobby_host=value)
+                plan = overlay._scene_plan(view, options, (0, 0, 1920, 1080))
+                self.assertNotIn('Hôte', [entry[0] for entry in plan['entries']])
+                self.assertEqual(len(plan['badges']), 0)
+                self.assertIsNone(plan['cards'][0][3])
+
+    def test_probable_game_name_stays_distinct_from_steam_name(self):
+        view = self.scene()
+        view['labels']['game_name'] = 'Personnage'
+        view['cards'][0].update(name='Steam Player', game_name='Nom en jeu', role='ally')
+        options = overlay._scene_options({'width_percent': 100, 'show_avatars': False, 'text_color': '#aabbcc'})
+        plan = overlay._scene_plan(view, options, (0, 0, 1920, 1080))
+        entries = [entry[0] for entry in plan['entries']]
+        self.assertIn('Steam Player', entries)
+        self.assertIn('Nom en jeu', entries)
+        self.assertEqual(next(entry[2] for entry in plan['entries'] if entry[0] == 'Nom en jeu'), '#ffffff')
+        self.assertFalse(any('Personnage' in entry or '≈' in entry for entry in entries))
+        hidden = [entry[0] for entry in overlay._scene_plan(view, dict(options, show_player_name=False),
+                                                            (0, 0, 1920, 1080))['entries']]
+        self.assertNotIn('Steam Player', hidden)
+        self.assertFalse(any('Nom en jeu' in entry for entry in hidden))
+        view['cards'][0]['game_name'] = 'Steam Player'
+        same = [entry for entry in overlay._scene_plan(view, options, (0, 0, 1920, 1080))['entries']
+                if entry[0] == 'Steam Player']
+        self.assertEqual(len(same), 2)
+        self.assertEqual(same[1][2], '#ffffff')
+        view['cards'][0]['game_name'] = 'steam player'
+        case_variant = [entry for entry in overlay._scene_plan(view, options, (0, 0, 1920, 1080))['entries']
+                        if entry[0] == 'steam player']
+        self.assertEqual(len(case_variant), 1)
+        self.assertEqual(case_variant[0][2], '#ffffff')
+        view['cards'][0]['game_name'] = ''
+        missing = [entry[0] for entry in overlay._scene_plan(view, options, (0, 0, 1920, 1080))['entries']]
+        self.assertEqual(missing.count('Steam Player'), 1)
+
+    def test_remembered_name_is_marked_as_a_hint_and_live_name_takes_precedence(self):
+        view = self.scene()
+        view['cards'][0].update(name='Steam Player', possible_game_name='Old character')
+        options = overlay._scene_options({'width_percent': 100, 'show_avatars': False})
+        labels = [entry[0] for entry in overlay._scene_plan(view, options, (0, 0, 1920, 1080))['entries']]
+        self.assertIn('≈ Old character', labels)
+        view['cards'][0]['game_name'] = 'Current character'
+        labels = [entry[0] for entry in overlay._scene_plan(view, options, (0, 0, 1920, 1080))['entries']]
+        self.assertIn('Current character', labels)
+        self.assertNotIn('≈ Old character', labels)
+        hidden = [entry[0] for entry in overlay._scene_plan(view, dict(options, show_player_name=False),
+                                                            (0, 0, 1920, 1080))['entries']]
+        self.assertNotIn('Current character', hidden)
 
     def test_ping_aligns_right_and_uses_available_space_next_to_name(self):
         view = self.scene()
@@ -699,8 +927,8 @@ class OverlayWindowTests(unittest.TestCase):
 
     def test_card_surfaces_follow_explicit_role_without_changing_opacity_or_border(self):
         view = self.scene()
-        view['cards'] = [dict(view['cards'][0], role=role) for role in
-                         (None, 'ally', 'duelist', 'invader', 'hunter', 'unknown')]
+        view['cards'] = [dict(view['cards'][0], role=role, lobby_host=role == 'host') for role in
+                         (None, 'ally', 'duelist', 'invader', 'hunter', 'host', 'cooperator', 'unknown')]
         options = overlay._scene_options({'show_avatars': False, 'background_color': '#352a27',
                                           'background_opacity': 50, 'border_color': '#abc123'})
         plan = overlay._scene_plan(view, options, (0, 0, 1920, 2000))
@@ -710,9 +938,13 @@ class OverlayWindowTests(unittest.TestCase):
         for rect, _, _, _, _ in plan['cards']:
             samples.append(image.getpixel((rect[2] - 12, rect[1] + 12)))
             self.assertEqual(image.getpixel((rect[0] + 10, rect[1]))[:3], (171, 193, 35))
-        neutral, ally, duelist, invader, hunter, unknown = samples
-        self.assertEqual(neutral, ally)
-        self.assertEqual(neutral, duelist)
+        neutral, ally, duelist, invader, hunter, host, cooperator, unknown = samples
+        self.assertGreater(ally[0], neutral[0])
+        self.assertGreater(ally[1], neutral[1])
+        self.assertGreater(ally[1], ally[2])
+        self.assertEqual(ally, host)
+        self.assertEqual(ally, duelist)
+        self.assertEqual(len({neutral, ally, invader, hunter, cooperator}), 5)
         self.assertEqual(neutral, unknown)
         self.assertLess(invader[1], neutral[1])
         self.assertGreater(hunter[2], neutral[2])
@@ -723,16 +955,18 @@ class OverlayWindowTests(unittest.TestCase):
 
     def test_role_tints_remain_visible_at_default_opacity(self):
         view = self.scene()
-        view['cards'] = [dict(view['cards'][0], role=role) for role in (None, 'invader', 'hunter')]
+        view['cards'] = [dict(view['cards'][0], role=role) for role in (None, 'ally', 'invader', 'hunter')]
         options = overlay._scene_options({'show_avatars': False})
         plan = overlay._scene_plan(view, options, (0, 0, 1920, 1600))
-        self.assertEqual(plan['visible_cards'], 3)
+        self.assertEqual(plan['visible_cards'], 4)
         image = overlay._scene_base(plan, options, True)
         # Compare the surfaces composited on a black background: with the
-        # default 50% opacity, both role colors must still be noticeable.
+        # default 50% opacity, each role color must still be noticeable.
         composed = Image.alpha_composite(Image.new('RGBA', image.size, (0, 0, 0, 255)), image)
         pixels = [composed.getpixel((rect[2] - 12, rect[1] + 12)) for rect, *_ in plan['cards']]
-        neutral, invader, hunter = pixels
+        neutral, ally, invader, hunter = pixels
+        self.assertGreaterEqual(ally[0] - neutral[0], 12)
+        self.assertGreaterEqual(ally[1] - neutral[1], 8)
         self.assertGreaterEqual(invader[0] - neutral[0], 12)
         self.assertGreaterEqual(hunter[2] - neutral[2], 12)
         self.assertGreater(invader[0], invader[2])

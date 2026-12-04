@@ -4,8 +4,9 @@ import threading
 import textwrap
 import win32gui
 
-from application import overlay_settings, overlay_player_tags, peer_rankings, steam_encounter_counts, tracker_overlay_data, tracker_overlay_event, tracker_overlay_scene, tracker_overlay_window
+from application import overlay_settings, overlay_player_tags, overlay_recent_results, peer_rankings, steam_encounter_counts, steam_name_hints, tracker_overlay_data, tracker_overlay_event, tracker_overlay_scene, tracker_overlay_window
 from application.overlay_peer_roles import annotate_arena_duelist
+from application.steam_lobby_owner import annotate_lobby_owner, retain_session_host, retain_finished_invasion_host, pending_invasion_owner
 
 _LOG = logging.getLogger(__name__)
 _lock = threading.Lock()
@@ -187,19 +188,75 @@ def _worker(functions):
                         language=functions.langue_select)
                     cards = functions.overlay_peer_roles.annotate(cards)
                     arena_peer = ''
-                    if (len(cards) == 1 and functions.run_monitor and functions.monitor_ready and
-                            not functions.monitor_error and functions.fight and functions.mode_detected and
+                    if (functions.run_monitor and functions.monitor_ready and
+                            not functions.monitor_error and functions.mode_detected and
                             functions.mode_select == 'Arena'):
                         history = getattr(functions, 'steam_history', None)
-                        if history is not None:
+                        if history is not None and functions.fight and len(cards) == 1:
                             try:
                                 arena_peer = history.active_arena_participant_id()
                             except Exception:
                                 _LOG.exception('Unable to identify the arena peer')
+                        elif not functions.fight and cards:
+                            saved_arena_peer = getattr(functions.overlay_peer_roles, 'display_arena_duelist_id', None)
+                            if callable(saved_arena_peer):
+                                arena_peer = saved_arena_peer()
                     cards = annotate_arena_duelist(cards, mode=functions.mode_select,
                         mode_detected=functions.mode_detected, running=functions.run_monitor,
                         ready=functions.monitor_ready, error=functions.monitor_error,
                         fight=functions.fight, participant_id=arena_peer)
+                    owner_peer = ''
+                    validated_owner_peer = ''
+                    try:
+                        history = getattr(functions, 'steam_history', None)
+                        if history is not None and functions.fight:
+                            owner_peer = history.active_session_host_id(functions.mode_select)
+                            validate = getattr(history, 'active_session_host_id_for_snapshot', None)
+                            if callable(validate) and peer_snapshot:
+                                validated_owner_peer = validate(functions.mode_select,
+                                    peer_snapshot.get('lobby_owner_revision'), peer_snapshot.get('lobby_owner_seen_at'))
+                    except Exception:
+                        _LOG.exception('Unable to identify the session owner')
+                    host_session_start = getattr(functions, 'lobby_host_session_started_at', None)
+                    pending_getter = getattr(functions, 'pending_invasion_host_started_at', None)
+                    pending_host_since = pending_getter() if callable(pending_getter) else None
+                    previous_revision = getattr(history, 'previous_session_owner_revision', None)
+                    pending_host = (callable(previous_revision) and pending_invasion_owner(
+                        peer_snapshot, pending_host_since, previous_revision()))
+                    cards = annotate_lobby_owner(cards,
+                        mode=functions.mode_select if functions.mode_detected else '',
+                        active=bool(peer_snapshot and peer_snapshot.get('status') == 'active'
+                                    and peer_snapshot.get('enabled', True) and functions.run_monitor
+                                    and functions.monitor_ready and not functions.monitor_error),
+                        fight=functions.fight or bool(pending_host), owner_observed=bool(peer_snapshot and
+                            peer_snapshot.get('lobby_owner_observed') is True),
+                        owner_seen_at=peer_snapshot.get('lobby_owner_seen_at') if peer_snapshot else None,
+                        session_started_at=(pending_host_since if pending_host else
+                                            host_session_start() if callable(host_session_start)
+                                            else getattr(functions, 'time_start', None)),
+                        validated_host_peer_id=validated_owner_peer)
+                    if functions.fight or not pending_host:
+                        cards = retain_session_host(cards, validated_owner_peer
+                                                    if functions.mode_select == 'Invasion' else owner_peer)
+                    if (peer_snapshot and peer_snapshot.get('status') == 'active'
+                            and peer_snapshot.get('enabled', True) and functions.run_monitor
+                            and functions.monitor_ready and not functions.monitor_error and not functions.fight
+                            and pending_host_since is None):
+                        get_finished_host = getattr(functions.overlay_peer_roles, 'display_finished_invasion_host_id', None)
+                        if callable(get_finished_host):
+                            cards = retain_finished_invasion_host(cards, get_finished_host(),
+                                mode=functions.mode_select if functions.mode_detected else '', active=True, fight=False)
+                    hold_cards = getattr(functions.peer_tracking, 'hold_first_peer_cards', None)
+                    if (callable(hold_cards) and peer_snapshot and hold_cards(peer_snapshot, cards,
+                            enabled=bool(functions.run_monitor and functions.monitor_ready and
+                                         not functions.monitor_error and
+                                         not (functions.mode_detected and functions.mode_select == 'Defense')))):
+                        cards = []
+                    if functions.run_monitor and functions.monitor_ready and not functions.monitor_error:
+                        try:
+                            steam_name_hints.annotate(cards, owner=getattr(functions, '_session_character', None))
+                        except Exception:
+                            _LOG.exception('Unable to read possible game names')
                     try:
                         overlay_player_tags.annotate(cards, options, functions.langue_select)
                     except Exception:
@@ -209,6 +266,17 @@ def _worker(functions):
                         enabled=bool(options.get('show_player_stats')))
                     for card in cards:
                         card['encounters'] = counts.get(card['id'])
+                    try:
+                        get_live = getattr(getattr(functions, 'steam_history', None),
+                                           'active_overlay_observation_ids', None)
+                        excluded = get_live() if functions.fight and callable(get_live) else ()
+                        recent = overlay_recent_results.snapshot(
+                            [card['id'] for card in cards], getattr(functions, '_session_character', None),
+                            excluded=excluded, enabled=options.get('show_recent_results', True) is True)
+                        for card in cards:
+                            card['recent_results'] = recent.get(card['id'], [])
+                    except Exception:
+                        _LOG.exception('Unable to read recent overlay encounter results')
                     try:
                         matches = peer_rankings.tracker_members(
                             [card['id'] for card in cards],
@@ -222,7 +290,8 @@ def _worker(functions):
                             'mode_id': functions.mode_select if functions.mode_detected else '',
                             'peer_status': snapshot['peer_status_text'], 'labels': snapshot['labels'],
                             'cards': cards, 'player_count': _player_count(snapshot), 'event': event,
-                            'event_kind': event_snapshot['kind'], 'event_opponent': event_snapshot.get('opponent', '')}
+                            'event_kind': event_snapshot['kind'], 'event_opponent': event_snapshot.get('opponent', ''),
+                            'event_warning_lines': event_snapshot.get('warning_lines', ())}
                     _set_state(_format(snapshot, event, options), 'running', options, view)
         except Exception:
             _set_state((), 'window_error')

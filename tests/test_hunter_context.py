@@ -73,6 +73,15 @@ class HunterContextTests(unittest.TestCase):
                         found = self.sightings.parse_sightings(translated, mode, True)
                         self.assertTrue(found)
                         self.assertTrue(all(item['mode'] == mode and item['relation'] == relation for item in found))
+                        if identifier in ('2600304', '2602304', '2602354'):
+                            self.assertTrue(all(item['event'] == 'joined' for item in found))
+
+    def test_french_hunter_invocation_is_an_arrival_in_invasion(self):
+        self.assertEqual(self.sightings.parse_sightings(
+            'Invocation du Chasseur TestHunter.', 'Invasion', True), [{
+                'name': 'TestHunter', 'role': 'hunter', 'relation': 'opponent',
+                'mode': 'Invasion', 'event': 'joined',
+            }])
 
 
 if __name__ == '__main__':

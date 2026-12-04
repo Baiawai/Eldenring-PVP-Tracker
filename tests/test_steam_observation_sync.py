@@ -4,6 +4,7 @@ import json
 import sqlite3
 import sys
 import tempfile
+import threading
 import types
 import unittest
 import uuid
@@ -48,6 +49,15 @@ class SteamObservationSyncTests(unittest.TestCase):
             db.execute('UPDATE leaderboard_character_consent SET allowed=0')
         self.assertFalse(self.module.capture_character())
 
+    def test_retry_capture_distinguishes_revoked_consent_from_busy_database(self):
+        self.assertEqual(self.module.capture_character_for_retry(), self.character)
+        with closing(sqlite3.connect(self.user)) as db, db:
+            db.execute('UPDATE leaderboard_character_consent SET allowed=0')
+        self.assertFalse(self.module.capture_character_for_retry())
+        with patch.object(self.module.sqlite3, 'connect', side_effect=sqlite3.OperationalError('database is locked')):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.module.capture_character_for_retry()
+
     def test_conflict_count_reads_only_current_origin_and_never_creates_storage(self):
         installation = str(uuid.uuid4())
         context = ('http://127.0.0.1:8000', installation)
@@ -85,6 +95,72 @@ class SteamObservationSyncTests(unittest.TestCase):
                        '(character_id TEXT PRIMARY KEY,allowed INTEGER)')
             db.execute('INSERT INTO ' + ns.quoted('leaderboard_character_consent') + ' VALUES(?,1)', (self.character,))
         return ns, installation
+
+    def test_name_revocation_is_sent_even_when_participation_is_disabled(self):
+        from application import steam_name_consent_sync as consent
+        ns, installation = self._prepare_local_provenance()
+        old_global, old_character = str(uuid.uuid4()), str(uuid.uuid4())
+        with closing(sqlite3.connect(self.user)) as db, db:
+            db.execute('CREATE TABLE steam_game_name_authorizations (namespace TEXT,owner TEXT,token TEXT,PRIMARY KEY(namespace,owner))')
+            db.executemany('INSERT INTO steam_game_name_authorizations VALUES (?,?,?)',
+                           [(ns.prefix, '*', old_global), (ns.prefix, self.character, old_character)])
+            consent.enqueue_rotation(db, ns, self.character)
+            db.execute('UPDATE ' + ns.quoted('online_leaderboard') + ' SET enabled=0,event_permission=0')
+        sent = []
+        online = types.SimpleNamespace(
+            _CHARACTER_SELECTION_LOCK=threading.Lock(), _LOCK=threading.RLock(),
+            _base_url=lambda: ns.origin,
+            _settings=lambda **kw: (False, installation, b'test', False, ns.origin),
+            _stored_token=lambda root, **kw: 'synthetic',
+            _call=lambda method, operation, payload, *args, **kw:
+                (sent.append((method, operation, payload)) or
+                 {'game_names_supported': True, 'game_name_consent': payload['game_name_consent']}))
+        import application
+        with patch.object(application, 'online_leaderboard', online, create=True), patch.object(self.module, 'FROZEN', False):
+            self.assertEqual(self.module._game_name_consent_cycle(ns, None), {})
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][2]['game_name_consent'], {'action': 'revoke_character',
+            'global_epoch': old_global, 'character_id': self.character, 'character_epoch': old_character})
+        with closing(sqlite3.connect(self.user)) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM steam_name_consent_revocations').fetchone()[0], 0)
+
+    def test_name_revocation_respects_retry_after_while_disabled(self):
+        class StopWorker(BaseException):
+            pass
+        ns = LeaderboardNamespace.development('http://127.0.0.1:8000')
+        error = HTTPError(ns.origin, 429, 'rate limited', {'Retry-After': '75'}, io.BytesIO())
+        self.addCleanup(error.close)
+        wait = Mock(side_effect=StopWorker())
+        wake = types.SimpleNamespace(wait=wait, clear=Mock())
+        with patch.object(self.module, '_context', return_value=None), \
+             patch.object(self.module, '_game_name_consent_cycle', side_effect=error) as cycle, \
+             patch.object(self.module, '_wake', wake), \
+             patch.object(self.module.time, 'monotonic', return_value=100), \
+             self.assertLogs(self.module.__name__, level='ERROR'):
+            with self.assertRaises(StopWorker):
+                self.module._run(namespace=ns)
+        cycle.assert_called_once_with(ns, None)
+        wait.assert_called_once_with(60)
+
+    def test_existing_retry_after_is_checked_before_name_revocation(self):
+        class StopWorker(BaseException):
+            pass
+        ns = LeaderboardNamespace.development('http://127.0.0.1:8000')
+        limiter = self.module._RateLimit()
+        error = HTTPError(ns.origin, 429, 'rate limited', {'Retry-After': '50'}, io.BytesIO())
+        self.addCleanup(error.close)
+        limiter.defer((ns.origin,), error, 100)
+        wait = Mock(side_effect=StopWorker())
+        wake = types.SimpleNamespace(wait=wait, clear=Mock())
+        with patch.object(self.module, '_context', return_value=None), \
+             patch.object(self.module, '_RateLimit', return_value=limiter), \
+             patch.object(self.module, '_game_name_consent_cycle') as cycle, \
+             patch.object(self.module, '_wake', wake), \
+             patch.object(self.module.time, 'monotonic', return_value=110):
+            with self.assertRaises(StopWorker):
+                self.module._run(namespace=ns)
+        cycle.assert_not_called()
+        wait.assert_called_once_with(40)
 
     def test_local_provenance_freezes_exact_origin_installation_and_character(self):
         ns, installation = self._prepare_local_provenance()

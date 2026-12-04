@@ -23,13 +23,14 @@ def check(browser, url, width, height):
     context = browser.new_context(viewport={'width':width, 'height':height})
     context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url + '/') else route.abort())
     calls = {'peer':0, 'avatar':0, 'profile':[], 'revision':1, 'fail_avatar':False,
-             'unknown_quality':None, 'unknown_name':'Sans avatar', 'world_host':None, 'first_ping':42}
+             'unknown_quality':None, 'unknown_name':'Sans avatar', 'world_host':None, 'first_ping':42,
+             'first_role':None, 'first_lobby_host':False}
     peer_id = '76561198000000001'
     unknown_id = '76561198000000002'
     def peers(route):
         calls['peer'] += 1
         route.fulfill(json={'status':'active', 'enabled':True, 'ping_mode':'active', 'world_host':calls['world_host'], 'peers':[
-            {'id':peer_id, 'name':'Faux joueur', 'ping':calls['first_ping'], 'average_ping':47,
+            {'id':peer_id, 'name':'Faux joueur', 'role':calls['first_role'], 'lobby_host':calls['first_lobby_host'], 'ping':calls['first_ping'], 'average_ping':47,
              'jitter':4, 'quality':.93, 'connected_seconds':123, 'avatar_available':True,
              'avatar_revision':calls['revision'], 'country_code':'FR', 'encounters':8},
             {'id':unknown_id, 'name':calls['unknown_name'], 'ping':None, 'average_ping':None,
@@ -48,7 +49,7 @@ def check(browser, url, width, height):
         Date.now = () => original() + window.__testOffset;
         const schedule = window.setInterval.bind(window);
         window.setInterval = (callback, delay, ...args) => {
-            if (delay === 3000 && String(callback).includes("'/steam-peers'")) window.__testPeerRefresh = callback;
+            if (delay === 1000 && String(callback).includes("'/steam-peers'")) window.__testPeerRefresh = callback;
             return schedule(callback, delay, ...args);
         };
     })();""")
@@ -185,10 +186,33 @@ def check(browser, url, width, height):
         page.evaluate("document.body.classList.remove('hide-steam-ping')")
         check_name_ping_alignment(card)
         calls['world_host'] = {'peer_id':peer_id, 'name':'Faux joueur'}
-        page.wait_for_function("() => !document.querySelector('.steam-peer-host').hidden", timeout=5000)
+        calls['first_role'] = 'host'
+        page.evaluate('() => window.__testPeerRefresh()')
+        page.wait_for_function("() => !document.querySelector('.steam-peer-item')?.dataset.peerRole", timeout=5000)
+        assert card.locator('.steam-peer-host').is_hidden()
+        calls['first_lobby_host'] = True
+        page.evaluate('() => window.__testPeerRefresh()')
+        page.wait_for_function("() => document.querySelector('.steam-peer-item')?.dataset.peerRole === 'host'", timeout=5000)
+        assert card.locator('.steam-peer-host').inner_text() == 'Hôte'
+        assert card.locator('.steam-peer-host').is_visible()
+        badge = card.locator('.steam-peer-host')
+        assert badge.evaluate("node => parseFloat(getComputedStyle(node).borderTopWidth) > 0")
+        assert badge.evaluate("node => node.getBoundingClientRect().right <= node.parentElement.getBoundingClientRect().right + 1")
+        page.evaluate("document.dispatchEvent(new CustomEvent('tracker-overlay-options-change', {detail: {...window.trackerOverlayOptions, show_role:false}}))")
+        assert card.locator('.steam-peer-host').is_hidden()
+        page.evaluate("document.dispatchEvent(new CustomEvent('tracker-overlay-options-change', {detail: {...window.trackerOverlayOptions, show_role:true}}))")
         assert card.locator('.steam-peer-host').is_visible()
         check_name_ping_alignment(card)
         calls['world_host'] = None
+        calls['first_role'] = 'host'
+        calls['first_lobby_host'] = False
+        page.evaluate('() => window.__testPeerRefresh()')
+        page.wait_for_function("() => !document.querySelector('.steam-peer-item')?.dataset.peerRole", timeout=5000)
+        assert card.locator('.steam-peer-host').is_hidden()
+        calls['first_role'] = 'invader'
+        page.evaluate('() => window.__testPeerRefresh()')
+        assert card.locator('.steam-peer-host').is_hidden()
+        calls['first_role'] = None
         if width > 760:
             # The fixed profile-panel chevron must not cover the player's name.
             clear = card.locator('.steam-peer-name').evaluate('''node => {

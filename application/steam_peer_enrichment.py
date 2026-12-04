@@ -75,6 +75,9 @@ class PeerCache:
                 del self._avatars[sid]
                 entry = None
             clean = {key: value for key, value in peer.items() if key != 'avatar_png'}
+            # Only the native helper's explicit boolean is evidence. Never
+            # retain a previous owner's flag when a later snapshot omits it.
+            clean['lobby_owner'] = peer.get('lobby_owner') is True
             clean['ping'] = _measurement(clean.get('ping'), 60000)
             clean['average_ping'] = _measurement(clean.get('average_ping'), 60000)
             clean['jitter'] = _measurement(clean.get('jitter'), 60000)

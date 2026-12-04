@@ -2244,7 +2244,6 @@ font-family: optimus princeps;
 .live img { height: auto; width: auto; max-width: 100%; max-height: 29vh; object-fit: contain; }
 .steam-peer-card { margin-top: 12px; padding: 12px 9%; color: #e8dfcd; text-align: left; }
 .steam-peer-card h2 { margin: 0 0 7px; font: 19px 'optimus princeps', serif; color: #d4bd8f; }
-.steam-world-host { margin: 0 0 9px; color: #d4bd8f; font: 18px/1.35 "Agmena Tracker", serif; overflow-wrap: anywhere; }
 #steam_peer_status { margin: 0; font: 18px/1.4 Arial, sans-serif; color: #c5b99f; text-align: center; }
 #steam_peer_status.steam-empty { text-align: center; font-size: 18px; }
 #steam_peer_list { margin: 0; padding: 0; list-style: none; }
@@ -2280,7 +2279,7 @@ font-family: optimus princeps;
 .live > b { margin-top: 20px; }
 #steam_peer_list li { display: block; }
 .steam-peer-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.steam-peer-host { color: #d4bd8f; font: 18px/1.3 "Agmena Tracker", serif; }
+.steam-peer-host { align-self: flex-start; box-sizing: border-box; max-width: 100%; padding: 1px 5px; border: 1px solid rgba(212,175,55,.55); border-radius: 4px; background: rgba(212,175,55,.08); color: #e5ca8a; font: 18px/1.3 "Agmena Tracker", serif; overflow-wrap: anywhere; }
 #steam_peer_list .steam-peer-name { appearance:none; display:block; flex:1; min-width:0; border:0; border-radius:0; padding:0; margin:0; background:none; box-shadow:none; color:#d4bd8f; font:18px/1.3 Arial,sans-serif; text-align:left; white-space:normal; overflow-wrap:anywhere; cursor:pointer; }
 #steam_peer_list .steam-peer-name:hover { color: #fff1c8; text-decoration: underline; }
 #steam_peer_list .steam-peer-name:focus-visible { outline:2px solid #d4bd8f; outline-offset:3px; }
@@ -2302,6 +2301,12 @@ font-family: optimus princeps;
 }
 #steam_peer_list { display:grid; gap:8px; }
 #steam_peer_list li.steam-peer-item { display:grid; grid-template-columns:44px minmax(0,1fr); align-items:start; gap:8px; margin:0; padding:8px; border:0; border-top:1px solid rgba(255,255,255,.05); border-bottom:1px solid rgba(255,255,255,.05); border-radius:0; box-shadow:0 5px 10px rgba(0,0,0,.1); background:linear-gradient(90deg,rgba(0,0,0,.05) 0%,rgba(255,255,255,.05) 10%,rgba(255,255,255,.05) 90%,rgba(0,0,0,.05) 100%); opacity:.8; }
+#steam_peer_list li.steam-peer-item[data-peer-role="invader"] { background:linear-gradient(90deg,rgba(170,45,40,.12),rgba(170,45,40,.24),rgba(170,45,40,.12)); }
+#steam_peer_list li.steam-peer-item[data-peer-role="hunter"] { background:linear-gradient(90deg,rgba(40,75,170,.12),rgba(40,75,170,.24),rgba(40,75,170,.12)); }
+#steam_peer_list li.steam-peer-item[data-peer-role="ally"],
+#steam_peer_list li.steam-peer-item[data-peer-role="host"],
+#steam_peer_list li.steam-peer-item[data-peer-role="duelist"] { background:linear-gradient(90deg,rgba(178,135,52,.12),rgba(178,135,52,.24),rgba(178,135,52,.12)); }
+#steam_peer_list li.steam-peer-item[data-peer-role="cooperator"] { background:linear-gradient(90deg,rgba(165,55,105,.12),rgba(165,55,105,.24),rgba(165,55,105,.12)); }
 #steam_peer_list .steam-peer-item [hidden] { display:none !important; }
 #steam_peer_list li.steam-peer-item:has(.steam-peer-identity[hidden]) { grid-template-columns:minmax(0,1fr); }
 .steam-peer-identity { display:flex; flex-direction:column; align-items:center; gap:4px; min-width:0; }
@@ -2324,7 +2329,8 @@ font-family: optimus princeps;
 .steam-peer-quality.is-fair::before { background:#e6be72; }
 .steam-peer-quality.is-poor::before { background:#e07878; }
 .steam-peer-details { display:flex; flex-direction:column; gap:2px; color:#c0b8a5; font:18px/1.3 "Agmena Tracker",serif; overflow-wrap:anywhere; }
-.steam-peer-role, .steam-peer-id, .steam-peer-encounters { color:#c0b8a5; font:18px/1.3 "Agmena Tracker",serif; overflow-wrap:anywhere; }
+.steam-peer-game-name, .steam-peer-id, .steam-peer-encounters { color:#c0b8a5; font:18px/1.3 "Agmena Tracker",serif; overflow-wrap:anywhere; }
+.steam-peer-game-name { color:#fff; }
 .steam-peer-tracker-user { color:#d9c28e; font:18px/1.3 "Agmena Tracker",serif; overflow-wrap:anywhere; }
 .steam-peer-details:empty, .steam-peer-country:empty { display:none; }
 .steam-peer-country { grid-column:1 / -1; min-width:0; margin:0; }
@@ -2385,7 +2391,8 @@ font-family: optimus princeps;
 
 #notification_ocr_result { white-space:pre-wrap; overflow-wrap:anywhere; text-align:left; }
 body.hide-sidebar-legend .sidebar-legend { display:none; }
-body.hide-steam-name .steam-peer-name { visibility:hidden; }
+body.hide-steam-name .steam-peer-name,
+body.hide-steam-name .steam-peer-game-name { visibility:hidden; }
 body.hide-steam-country .ip-country { display:none !important; }
 body.hide-steam-country .steam-peer-country { display:none; }
 body.hide-steam-ping .steam-peer-ping { display:none !important; }

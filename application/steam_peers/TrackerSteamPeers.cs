@@ -18,6 +18,7 @@ class TrackerSteamPeers {
     static JavaScriptSerializer json = new JavaScriptSerializer();
     static HashSet<ulong> registered = new HashSet<ulong>();
     static Dictionary<ulong,DateTime> candidates = new Dictionary<ulong,DateTime>();
+    static readonly SteamLobbyOwners lobbyOwners = new SteamLobbyOwners();
     static readonly Queue<ulong> profileRequests = new Queue<ulong>();
     static readonly SteamAvatarRequests historicalAvatars = new SteamAvatarRequests();
     static readonly Queue<ulong> rejectedAvatars = new Queue<ulong>();
@@ -137,9 +138,12 @@ class TrackerSteamPeers {
                     }
                 }
                 SteamFriends.SendClanChatMessage(new CSteamID(0), "");
-                if (!logTail.Poll(args[0],
-                        line => SteamLogEvents.ProcessLine(line, candidates, DateTime.UtcNow),
-                        () => candidates.Clear())) {
+                if (!logTail.Poll(args[0], line => {
+                        DateTime observed = DateTime.UtcNow;
+                        SteamLogEvents.ProcessLine(line, candidates, observed);
+                        if (!logTail.IsReplaying) lobbyOwners.ProcessLine(line, observed);
+                    }, () => { candidates.Clear(); lobbyOwners.Clear(); })) {
+                    lobbyOwners.Clear();
                     foreach (ulong netId in registered) ETWPingMonitor.Unregister(netId);
                     registered.Clear();
                     Emit(new { status="waiting_log" }); Thread.Sleep(2000); continue;
@@ -149,6 +153,24 @@ class TrackerSteamPeers {
                 foreach (ulong seed in seedCandidates) candidates[seed] = DateTime.UtcNow;
                 seedCandidates.Clear();
                 var peers = new List<object>();
+                DateTime ownerSnapshotAt = DateTime.UtcNow;
+                ulong lobbyOwner = lobbyOwners.Owner(ownerSnapshotAt);
+                double? lobbyOwnerSeenAt = lobbyOwners.SeenAt(ownerSnapshotAt);
+                if (lobbyOwner == 0) {
+                    lobbyOwner = lobbyOwners.RetainedOwner(ownerSnapshotAt);
+                    lobbyOwnerSeenAt = lobbyOwners.RetainedSeenAt(ownerSnapshotAt);
+                }
+                // Only publish the comparison, never the local SteamID itself.
+                bool? lobbyOwnerIsLocal = null;
+                if (lobbyOwner != 0) {
+                    try {
+                        if (SteamUser.BLoggedOn()) {
+                            CSteamID local = SteamUser.GetSteamID();
+                            if (local.BIndividualAccount() && local.m_SteamID != 0)
+                                lobbyOwnerIsLocal = local.m_SteamID == lobbyOwner;
+                        }
+                    } catch (Exception) { }
+                }
                 // Stop retaining ping samples once an endpoint is no longer
                 // connected: a later session may reuse the same IP and port.
                 var activeNetIds = new HashSet<ulong>();
@@ -202,7 +224,7 @@ class TrackerSteamPeers {
                         string avatarPng = AvatarUpdate(sid, id, DateTime.UtcNow);
                         peers.Add(new { id=id.ToString(), name=String.IsNullOrWhiteSpace(name) ? id.ToString() : name, ping=ping,
                             average_ping=averagePing, jitter=jitter, quality=quality, avatar_png=avatarPng, steam_friend=steamFriend,
-                            ip=address, relay=old && legacy.m_bUsingRelay != 0 });
+                            ip=address, relay=old && legacy.m_bUsingRelay != 0, lobby_owner=(lobbyOwner != 0 && lobbyOwner == id) });
                     } else if ((DateTime.UtcNow - candidates[id]).TotalSeconds > 5) candidates.Remove(id);
                 }
                 foreach (ulong netId in registered.Except(activeNetIds).ToList()) {
@@ -210,7 +232,15 @@ class TrackerSteamPeers {
                     registered.Remove(netId);
                 }
                 bool logging = File.GetLastWriteTime(args[0]) >= started.AddSeconds(-2);
-                Emit(new { status=(logging || peers.Count > 0) ? "active" : "waiting_log", ping_mode=pingMode, peers=peers });
+                Emit(new { status=(logging || peers.Count > 0) ? "active" : "waiting_log", ping_mode=pingMode,
+                            lobby_owner_observed=(lobbyOwner != 0), lobby_owner_seen_at=lobbyOwnerSeenAt,
+                            lobby_owner_is_local=lobbyOwnerIsLocal,
+                            lobby_owner_revision=(lobbyOwner != 0 ? (long?)lobbyOwners.Revision : null),
+                            lobby_owner_departed_revision=lobbyOwners.DepartedRevision(ownerSnapshotAt),
+                            lobby_owner_departed_at=lobbyOwners.DepartedAt(ownerSnapshotAt),
+                            lobby_owner_expired_revision=lobbyOwners.ExpiredRevision(ownerSnapshotAt),
+                            lobby_owner_expired_at=lobbyOwners.ExpiredAt(ownerSnapshotAt),
+                            peers=peers });
                 Thread.Sleep(1000);
             }
             SteamAPI.Shutdown(); Emit(new { status="game_closed" });

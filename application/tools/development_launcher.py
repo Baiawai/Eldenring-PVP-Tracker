@@ -112,7 +112,8 @@ def site_start_error(error):
             stderr = stderr.decode('utf-8', errors='replace')
         details = output + '\n' + stderr
         known_errors = (
-            ('Le PHP local du site est introuvable', 'Le PHP local du site est introuvable.'),
+            ('Le PHP local du site est introuvable', 'Aucun PHP compatible avec le site local n’a été trouvé. Vérifiez son installation et ses extensions.'),
+            ('Composer du site local sont introuvables', 'Les dépendances Composer du site local sont introuvables.'),
             ('Le port 8000 est d', 'Le port 8000 était déjà occupé lors du démarrage du site.'),
             ('Un autre serveur occupe le port 8000', 'Un autre serveur a occupé le port 8000 pendant le démarrage.'),
             ("Le serveur local n'a pas démarré sur le port 8000.", "Le serveur local n'a pas démarré sur le port 8000."),

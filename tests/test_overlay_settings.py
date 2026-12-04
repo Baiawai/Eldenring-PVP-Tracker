@@ -65,10 +65,24 @@ class OverlaySettingsTests(unittest.TestCase):
                 'show_avatars': True, 'show_player_name': True, 'show_role': True, 'show_tracker_user': True, 'show_steam_id': False, 'show_country': True, 'show_ping': True,
                 'show_ping_average': True, 'show_jitter': False, 'show_quality': False, 'show_duration': True,
                 'show_player_count': False, 'show_rank': True, 'show_player_stats': True, 'show_player_tags': True, 'show_player_favourite': True,
+                'show_recent_results': True,
                 'text_color': '#c7c7c7', 'text_opacity': 50, 'visibility_mode': 'capture', 'event_style': 'styled',
             }
             self.assertTrue(module.enabled())
             self.assertEqual(module.options(), expected)
+
+    def test_recent_results_preference_persists_and_rejects_non_booleans(self):
+        with tempfile.TemporaryDirectory() as temp:
+            database = Path(temp) / 'settings.db'
+            module = load_module(database)
+            self.assertTrue(module.options()['show_recent_results'])
+            for value in (False, True, False):
+                module.set_options({'show_recent_results': value})
+                self.assertIs(load_module(database).options()['show_recent_results'], value)
+            for value in (0, 1, 'true', None):
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    module.set_options({'show_recent_results': value})
+                self.assertFalse(module.options()['show_recent_results'])
 
     def test_event_style_defaults_persists_and_rejects_invalid_without_changing_other_options(self):
         with tempfile.TemporaryDirectory() as temp:

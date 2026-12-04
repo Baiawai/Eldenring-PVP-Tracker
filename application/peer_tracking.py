@@ -4,6 +4,7 @@ import base64
 import binascii
 import json
 import logging
+import math
 import os
 import queue
 import sqlite3
@@ -32,11 +33,20 @@ from application.steam_log_diagnostics import LogProbe
 
 HELPER = Path(__file__).with_name('steam_peers') / 'TrackerSteamPeersV9.exe'
 _lock = threading.Lock()
+# Serialize the published snapshots and their observer callbacks. A watchdog
+# expiry must never be delivered after a newer, healthy helper snapshot.
+_publish_lock = threading.RLock()
 _started = False
 _process = None
 _command_writer = None
 _command_lock = threading.Lock()
 _snapshot = {'status': 'starting', 'ping_mode': 'steam_only' if STORE_BUILD else 'admin_required', 'peers': []}
+_last_snapshot_at = None
+_SNAPSHOT_TIMEOUT_SECONDS = 30.0
+_WATCHDOG_INTERVAL_SECONDS = 1.0
+_FIRST_PEER_PRESENTATION_DELAY = 1.5
+_first_peer_wait_until = None
+_first_peer_observed_at = None
 _ask_elevation = False
 _auto_ping_pending = False
 _last_elevation_failure = None
@@ -288,6 +298,19 @@ def _diagnostic():
     auto = sys.modules.get('application.steam_log_auto')
     return {'log': log, 'auto': auto.status() if auto is not None else 'unknown'}
 
+def _valid_active_peer_list(peers):
+    """Reject malformed raw snapshots before sanitizing can turn them empty."""
+    if not isinstance(peers, list):
+        return False
+    for peer in peers:
+        if not isinstance(peer, dict):
+            return False
+        steam_id = str(peer.get('id', ''))
+        if len(steam_id) != 17 or not steam_id.isascii() or not steam_id.isdigit():
+            return False
+    return True
+
+
 def enabled():
     with closing(sqlite3.connect(database_setting, timeout=10)) as db:
         db.execute('CREATE TABLE IF NOT EXISTS steam_peers_setting (id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL)')
@@ -318,18 +341,144 @@ def set_observer(callback):
     _observer = callback
 
 
-def _publish(status, peers=None, ping_mode='admin_required'):
-    global _snapshot
+def _owner_seen_time(value):
+    """Accept only a plausible UTC timestamp from the native helper."""
+    if (isinstance(value, bool) or not isinstance(value, (int, float)) or
+            not 0 < value <= time.time() + 5 or not math.isfinite(value)):
+        return None
+    return value
+
+
+def _publish(status, peers=None, ping_mode='admin_required', lobby_owner_observed=None,
+             lobby_owner_seen_at=None, lobby_owner_is_local=None, lobby_owner_revision=None,
+             lobby_owner_departed_revision=None, lobby_owner_departed_at=None,
+             lobby_owner_expired_revision=None, lobby_owner_expired_at=None):
+    """Publish a helper snapshot and its observer notification in order."""
+    with _publish_lock:
+        # A buffered snapshot can arrive before the watchdog gets the lock.
+        # Report the blind interval first so history never treats it as an
+        # uninterrupted stream merely because the helper resumed.
+        with _lock:
+            stale = _snapshot_stale_locked(time.monotonic())
+            previous_ping = _snapshot.get('ping_mode', 'admin_required')
+        if stale and status != 'helper_error':
+            _publish_locked('helper_error', None, previous_ping, None, None, None,
+                            None, None, None, None, None)
+        return _publish_locked(status, peers, ping_mode, lobby_owner_observed,
+                               lobby_owner_seen_at, lobby_owner_is_local, lobby_owner_revision,
+                               lobby_owner_departed_revision, lobby_owner_departed_at,
+                               lobby_owner_expired_revision, lobby_owner_expired_at)
+
+
+def _publish_locked(status, peers, ping_mode, lobby_owner_observed,
+                    lobby_owner_seen_at, lobby_owner_is_local, lobby_owner_revision,
+                    lobby_owner_departed_revision, lobby_owner_departed_at,
+                    lobby_owner_expired_revision, lobby_owner_expired_at):
+    global _snapshot, _last_snapshot_at, _first_peer_wait_until, _first_peer_observed_at
     if STORE_BUILD:
         ping_mode = 'steam_only'
+    owner_observed = status == 'active' and lobby_owner_observed is True
+    owner_seen_at = _owner_seen_time(lobby_owner_seen_at) if owner_observed else None
+    owner_is_local = (lobby_owner_is_local if owner_seen_at is not None and
+                      type(lobby_owner_is_local) is bool else None)
+    owner_revision = (lobby_owner_revision if owner_seen_at is not None and
+                      type(lobby_owner_revision) is int and 0 < lobby_owner_revision <= 9007199254740991
+                      else None)
+    departed_at = _owner_seen_time(lobby_owner_departed_at) if status == 'active' and not owner_observed else None
+    departed_revision = (lobby_owner_departed_revision if departed_at is not None and
+                         type(lobby_owner_departed_revision) is int and
+                         0 < lobby_owner_departed_revision <= 9007199254740991 else None)
+    expired_at = _owner_seen_time(lobby_owner_expired_at) if status == 'active' and not owner_observed else None
+    expired_revision = (lobby_owner_expired_revision if expired_at is not None and
+                        type(lobby_owner_expired_revision) is int and
+                        0 < lobby_owner_expired_revision <= 9007199254740991 and departed_revision is None else None)
+    if departed_revision is not None and expired_at is not None:
+        # Two incompatible reasons in one snapshot cannot establish a state.
+        departed_revision = None
     with _lock:
         safe = _peer_cache.update(peers or [])
-        _snapshot = {'status': status, 'ping_mode': ping_mode, 'peers': safe}
+        _last_snapshot_at = time.monotonic()
+        previously_present = _snapshot.get('status') == 'active' and bool(_snapshot.get('peers'))
+        currently_present = status == 'active' and bool(safe)
+        if currently_present and not previously_present:
+            _first_peer_wait_until = _last_snapshot_at + _FIRST_PEER_PRESENTATION_DELAY
+            _first_peer_observed_at = time.time() if _snapshot.get('status') == 'active' else None
+        elif not currently_present:
+            _first_peer_wait_until = None
+            _first_peer_observed_at = None
+        _snapshot = {'status': status, 'ping_mode': ping_mode, 'peers': safe,
+                     '_first_peer_wait_until': _first_peer_wait_until,
+                     '_first_peer_observed_at': _first_peer_observed_at,
+                     'lobby_owner_observed': owner_observed,
+                     'lobby_owner_seen_at': owner_seen_at,
+                     'lobby_owner_is_local': owner_is_local,
+                     'lobby_owner_revision': owner_revision,
+                     'lobby_owner_departed_revision': departed_revision,
+                     'lobby_owner_departed_at': departed_at if departed_revision is not None else None,
+                     'lobby_owner_expired_revision': expired_revision,
+                     'lobby_owner_expired_at': expired_at if expired_revision is not None else None}
     if _observer:
         try:
-            _observer(status, safe)
+            _observer(status, safe, {'observed': owner_observed, 'seen_at': owner_seen_at,
+                                     'is_local': owner_is_local, 'revision': owner_revision,
+                                     'departed_revision': departed_revision,
+                                     'departed_at': departed_at if departed_revision is not None else None,
+                                     'expired_revision': expired_revision,
+                                     'expired_at': expired_at if expired_revision is not None else None})
         except Exception:
             logging.getLogger(__name__).exception('Unable to record Steam observations')
+
+
+def _snapshot_stale_locked(now):
+    """Check helper liveness, independently of the Steam owner's observation time."""
+    return (_snapshot.get('status') == 'active' and _last_snapshot_at is not None
+            and (now < _last_snapshot_at or now - _last_snapshot_at > _SNAPSHOT_TIMEOUT_SECONDS))
+
+
+def _expire_stale_snapshot(now=None):
+    """Notify history once when an active helper stops sending snapshots."""
+    with _publish_lock:
+        with _lock:
+            now = time.monotonic() if now is None else now
+            if not _snapshot_stale_locked(now):
+                return False
+            ping_mode = _snapshot.get('ping_mode', 'admin_required')
+        _publish_locked('helper_error', None, ping_mode, None, None, None, None,
+                        None, None, None, None)
+        return True
+
+
+def _snapshot_watchdog():
+    while True:
+        time.sleep(_WATCHDOG_INTERVAL_SECONDS)
+        _expire_stale_snapshot()
+
+
+def _safe_snapshot_locked():
+    """Never return a frozen active snapshot while a callback is finishing."""
+    result = dict(_snapshot)
+    if _snapshot_stale_locked(time.monotonic()):
+        result.update(status='helper_error', peers=[], lobby_owner_observed=False,
+                      lobby_owner_seen_at=None, lobby_owner_is_local=None,
+                      lobby_owner_revision=None, lobby_owner_departed_revision=None,
+                      lobby_owner_departed_at=None, lobby_owner_expired_revision=None,
+                      lobby_owner_expired_at=None)
+    return result
+
+
+def hold_first_peer_cards(snapshot, cards, *, enabled, now=None):
+    """Briefly wait for owner evidence without delaying the Steam observer."""
+    if not enabled or not cards or snapshot.get('status') != 'active':
+        return False
+    deadline = snapshot.get('_first_peer_wait_until')
+    if isinstance(deadline, bool) or not isinstance(deadline, (int, float)):
+        return False
+    now = time.monotonic() if now is None else now
+    if not math.isfinite(deadline) or not math.isfinite(now) or now >= deadline:
+        return False
+    if snapshot.get('lobby_owner_observed') is True and snapshot.get('lobby_owner_is_local') is True:
+        return False
+    return not any(isinstance(card, dict) and card.get('lobby_host') is True for card in cards)
 
 def activate_ping():
     global _ask_elevation, _auto_ping_pending, _seed_ids, _last_elevation_failure
@@ -509,19 +658,34 @@ def _worker():
                         _handle_historical_avatar(data)
                         continue
                     peers = data.get('peers', [])
+                    if data.get('status') == 'active' and not _valid_active_peer_list(data.get('peers')):
+                        # A malformed response is not evidence that the game
+                        # has no peers. In particular it must not unlock an
+                        # in-progress defense as though an empty poll arrived.
+                        _publish('helper_error')
+                        continue
                     if not isinstance(peers, list):
                         peers = []
                     safe = [{'id':str(p.get('id', '')), 'name':str(p.get('name', '')), 'ping':p.get('ping'),
                              'average_ping':p.get('average_ping'), 'jitter':p.get('jitter'), 'quality':p.get('quality'),
                              'avatar_png':p.get('avatar_png'), 'country_code':country_code(p.get('ip')),
-                             'steam_friend':p.get('steam_friend') if type(p.get('steam_friend')) is bool else None}
+                             'steam_friend':p.get('steam_friend') if type(p.get('steam_friend')) is bool else None,
+                             'lobby_owner':p.get('lobby_owner') is True}
                             for p in peers if isinstance(p, dict)][:16]
                     ping_mode = str(data.get('ping_mode', 'admin_required'))
                     if elevated and ping_mode == 'active':
                         _last_elevation_failure = None
                     elif not elevated and _last_elevation_failure and ping_mode == 'admin_required':
                         ping_mode = _last_elevation_failure
-                    _publish(str(data.get('status', 'helper_error')), safe, ping_mode)
+                    _publish(str(data.get('status', 'helper_error')), safe, ping_mode,
+                             lobby_owner_observed=data.get('lobby_owner_observed') is True,
+                             lobby_owner_seen_at=data.get('lobby_owner_seen_at'),
+                             lobby_owner_is_local=data.get('lobby_owner_is_local'),
+                             lobby_owner_revision=data.get('lobby_owner_revision'),
+                             lobby_owner_departed_revision=data.get('lobby_owner_departed_revision'),
+                             lobby_owner_departed_at=data.get('lobby_owner_departed_at'),
+                             lobby_owner_expired_revision=data.get('lobby_owner_expired_revision'),
+                             lobby_owner_expired_at=data.get('lobby_owner_expired_at'))
                 except (ValueError, TypeError):
                     _publish('helper_error')
             if _process:
@@ -552,7 +716,8 @@ def snapshot():
         if not _started:
             _started = True
             threading.Thread(target=_worker, name='steam-peers', daemon=True).start()
-        result = dict(_snapshot)
+            threading.Thread(target=_snapshot_watchdog, name='steam-peers-watchdog', daemon=True).start()
+        result = _safe_snapshot_locked()
     result['enabled'] = enabled()
     result['diagnostic'] = _diagnostic()
     return result
@@ -565,13 +730,22 @@ def passive_snapshot():
         row = db.execute('SELECT enabled FROM steam_peers_setting WHERE id=1').fetchone() if exists else None
     is_enabled = bool(row[0]) if row else True
     with _lock:
-        result = dict(_snapshot)
-        result['peers'] = [dict(peer) for peer in _snapshot.get('peers', [])] if is_enabled else []
+        result = _safe_snapshot_locked()
+        result['peers'] = [dict(peer) for peer in result.get('peers', [])] if is_enabled else []
     result['enabled'] = is_enabled
     if not is_enabled:
         result['status'] = 'disabled'
     result['diagnostic'] = _diagnostic()
     return result
+
+
+def with_current_snapshot(callback):
+    """Use one snapshot after its observer finished and before the next one."""
+    with _publish_lock:
+        with _lock:
+            result = _safe_snapshot_locked()
+            result['peers'] = [dict(peer) for peer in result.get('peers', [])]
+        return callback(result)
 
 
 def avatar_png(steam_id):

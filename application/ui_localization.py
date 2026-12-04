@@ -135,6 +135,11 @@ def localize_counter(text, language):
     locale = UI_TO_GAME.get(language, 'engus')
     game = messages()[locale]
     ui_only = language not in UI_TO_GAME
+    if text == 'VOUS AVEZ PÉRI':
+        # This is the game's neutral death notice, not a PvP result. Interface
+        # languages absent from the game use their own translated label.
+        value = modern['tracking_player_died'] if ui_only else game['game:331305']
+        return html.escape(display_game_text(value), quote=False)
     hunter_prefix = 'Son objectif accompli, le Chasseur '
     hunter_suffix = " s'en est retourné dans son monde."
     if text.startswith(hunter_prefix) and text.endswith(hunter_suffix):
@@ -152,6 +157,7 @@ def localize_counter(text, language):
         'Invocation de l’allié…': ('game', '2300000'),
         "Impossible d'invoquer l'allié.": ('game', '2490000'),
         "Invasion d'un autre monde…": ('game', '2301200'),
+        "Échec de l'invasion.<br>Impossible de rejoindre la session.": ('game', '2411200'),
         'Retour dans votre monde · Combat sans résultat': ('modern', 'return_without_result'),
         'Une erreur de connexion est survenue.<br>Retour dans votre monde…': ('game', '2701200'),
     }
@@ -159,7 +165,8 @@ def localize_counter(text, language):
         kind, key = exact[text]
         ui_key = {
             '2300000': 'tracking_summoning_ally', '2490000': 'tracking_ally_summon_failed',
-            '2301200': 'tracking_invading', '2701200': 'tracking_connection_return',
+            '2301200': 'tracking_invading', '2411200': 'tracking_invasion_failed',
+            '2701200': 'tracking_connection_return',
         }.get(key)
         value = modern[ui_key] if ui_only and kind == 'game' else display_game_text(game[key]) if kind == 'game' else modern[key]
         return html.escape(value, quote=False).replace('\n', '<br>')
@@ -193,13 +200,20 @@ def localize_counter(text, language):
                 return template.replace('{name}', value).replace('\n', '<br>')
             template = html.escape(display_game_text(game[ident]), quote=False)
             return template.replace(html.escape('<?' + field + '?>', quote=False), value).replace('\n', '<br>')
+    if text == "Impossible d'acquérir certains objets sans dépasser la limite d'inventaire et de stockage.":
+        value = modern['tracking_some_items_unavailable'] if ui_only else game['dialogue:334520']
+        return html.escape(display_game_text(value), quote=False).replace('\n', '<br>')
     if text.startswith('Impossible d’acquérir ') and '<br>' in text:
         first = text.split('<br>', 1)[0]
         item = first[len('Impossible d’acquérir '):].rstrip('.')
+        partial = item.endswith(' en totalité')
+        if partial:
+            item = item[:-len(' en totalité')]
         if ui_only:
-            translated = html.escape(modern['tracking_item_unavailable'], quote=False).replace('{item}', item).replace('\n', '<br>')
+            key = 'tracking_item_partially_unavailable' if partial else 'tracking_item_unavailable'
+            translated = html.escape(modern[key], quote=False).replace('{item}', item).replace('\n', '<br>')
         else:
-            template = html.escape(display_game_text(game['dialogue:334510']), quote=False)
+            template = html.escape(display_game_text(game['dialogue:334511' if partial else 'dialogue:334510']), quote=False)
             translated = template.replace(html.escape('<?itemName?>', quote=False), item).replace('\n', '<br>')
         return translated + '<br><span class="inventory-warning">' + html.escape(modern['inventory_warning'], quote=False) + '</span>'
     role_prefixes = {

@@ -29,6 +29,74 @@ def load_localization():
 
 
 class CounterLocalizationTests(unittest.TestCase):
+    def test_inventory_variants_keep_partial_and_unnamed_notices_distinct(self):
+        language, localization = load_localization()
+        warning = '<br><span class="inventory-warning">Conseil.</span>'
+        name = 'Arc &lt;B&gt;'
+        full = 'Impossible d’acquérir ' + name + '.' + warning
+        partial = 'Impossible d’acquérir ' + name + ' en totalité.' + warning
+        general = "Impossible d'acquérir certains objets sans dépasser la limite d'inventaire et de stockage."
+        for interface in ['fra', *localization.packs()]:
+            with self.subTest(interface=interface):
+                for source in (full, partial, general):
+                    result = localization.localize_counter(source, interface)
+                    self.assertEqual(localization.localize_overlay_event(source, [], [], interface), result)
+                    self.assertNotIn('<B>', result)
+                if interface == 'fra':
+                    self.assertEqual(localization.localize_counter(full, interface), full)
+                    self.assertEqual(localization.localize_counter(partial, interface), partial)
+                    self.assertEqual(localization.localize_counter(general, interface), general)
+                    continue
+                if interface in language.UI_TO_GAME:
+                    catalog = messages()[language.UI_TO_GAME[interface]]
+                    expected = [catalog['dialogue:334510'], catalog['dialogue:334511'], catalog['dialogue:334520']]
+                    expected = [html.escape(localization.display_game_text(value), quote=False)
+                                .replace('&lt;?itemName?&gt;', name).replace('\n', '<br>') for value in expected]
+                else:
+                    modern = localization.packs()[interface]['modern']
+                    expected = [modern[key] for key in ('tracking_item_unavailable',
+                                'tracking_item_partially_unavailable', 'tracking_some_items_unavailable')]
+                    expected = [html.escape(value, quote=False).replace('{item}', name).replace('\n', '<br>')
+                                for value in expected]
+                for source, value in zip((full, partial, general), expected):
+                    result = localization.localize_counter(source, interface)
+                    self.assertTrue(result.startswith(value), result)
+                    self.assertEqual('inventory-warning' in result, source != general)
+                    if source != general:
+                        self.assertIn(name, result)
+
+    def test_neutral_player_death_uses_every_interface_language(self):
+        language, localization = load_localization()
+        original = messages()['frafr']['game:331305']
+        for interface in ['fra', *localization.packs()]:
+            with self.subTest(interface=interface):
+                if interface == 'fra':
+                    value = original
+                elif interface in language.UI_TO_GAME:
+                    value = messages()[language.UI_TO_GAME[interface]]['game:331305']
+                else:
+                    value = localization.packs()[interface]['modern']['tracking_player_died']
+                    self.assertTrue(value.strip())
+                expected = html.escape(localization.display_game_text(value), quote=False)
+                self.assertEqual(localization.localize_counter(original, interface), expected)
+                self.assertEqual(localization.localize_overlay_event(original, [], [], interface), expected)
+
+    def test_invasion_failure_follows_all_interface_languages_and_overlay(self):
+        language, localization = load_localization()
+        original = "Échec de l'invasion.<br>Impossible de rejoindre la session."
+        for interface in ['fra', *localization.packs()]:
+            with self.subTest(interface=interface):
+                if interface == 'fra':
+                    expected = original
+                elif interface in language.UI_TO_GAME:
+                    expected = html.escape(localization.display_game_text(
+                        messages()[language.UI_TO_GAME[interface]]['2411200']), quote=False).replace('\n', '<br>')
+                else:
+                    expected = html.escape(localization.packs()[interface]['modern']['tracking_invasion_failed'],
+                                           quote=False).replace('\n', '<br>')
+                self.assertEqual(localization.localize_counter(original, interface), expected)
+                self.assertEqual(localization.localize_overlay_event(original, [], [], interface), expected)
+
     def test_overlay_event_follows_language_changes_and_keeps_player_names_safe(self):
         _, localization = load_localization()
         french_backend = ['Début du combat', 'Vous remportez la victoire ! ']
@@ -145,6 +213,30 @@ class CounterLocalizationTests(unittest.TestCase):
                 self.assertEqual(result, expected)
                 self.assertIn(name, result)
                 self.assertNotIn('<test>', result)
+
+    def test_defense_arrival_overlay_follows_all_language_changes(self):
+        from application import tracker_overlay_event
+
+        _, localization = load_localization()
+        name = 'Joueur <Test> & Co'
+        original = html.escape(name) + ' a envahi votre monde'
+        fallback = '{name} a envahi votre monde'
+
+        def render(language):
+            target = localization.packs().get(language, {}).get('backend', [])
+            return localization.localize_overlay_event(original, [], target, language)
+
+        try:
+            tracker_overlay_event.publish_html(render('eng'), language='eng', renderer=render)
+            for language in ['fra', *localization.packs()]:
+                with self.subTest(language=language):
+                    template = localization.packs().get(language, {}).get('modern', {}).get(
+                        'tracking_defending_against', fallback)
+                    expected = template.replace('{name}', name)
+                    expected = '\n'.join(' '.join(line.split()) for line in expected.splitlines() if line.strip())
+                    self.assertEqual(tracker_overlay_event.latest(language), expected)
+        finally:
+            tracker_overlay_event.clear()
 
     def test_previous_defense_message_still_localizes(self):
         _, localization = load_localization()

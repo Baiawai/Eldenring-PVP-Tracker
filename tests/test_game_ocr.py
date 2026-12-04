@@ -11,14 +11,187 @@ from PIL import Image, ImageDraw, ImageFont
 from pytesseract import pytesseract
 
 from application import game_ocr
-from application.locale_catalog import messages
+from application.locale_catalog import classify, messages, tracker_notifications
 from application.runtime_paths import tesseract_path, RESOURCE_DIR
+from tests.test_coinvader_sightings import load_sightings
 from tests.test_ocr_runner import LOCALES, FONTS
 
 CONFIG = '--psm 6 --oem 1'
 
 
 class GameOcrTests(unittest.TestCase):
+    def test_one_frame_can_confirm_named_ally_in_all_game_languages(self):
+        sightings = load_sightings()
+        gray = np.arange(60 * 80, dtype=np.uint8).reshape((60, 80))
+        for language, catalog in messages().items():
+            with self.subTest(language=language):
+                notice = catalog['2600000'].replace('<?joinName?>', 'CodexAmi')
+                events = classify(notice, language)
+                verifier = game_ocr.ParticipantNotificationVerifier(clock=lambda: 1.0)
+                read = Mock(return_value=notice)
+                verified = verifier.confirm(events, language, gray, read, primary_text=notice)
+                primary_canonical, alternate = verified
+                self.assertEqual(primary_canonical, 'Doigt crochu allié CodexAmi invoqué.')
+                self.assertEqual(alternate, primary_canonical)
+                read.assert_called_once()
+                self.assertFalse(np.array_equal(read.call_args.args[0], gray))
+                # The actual tracker normally receives no alternate OCR. One
+                # frame alone cannot pass its name-confirmation requirement.
+                primary = '\n'.join(tracker_notifications(notice, language))
+                tracking = sightings.SightingTracker()
+                self.assertEqual(tracking.observe(primary, None, 'Arena', False, now=1, in_combat=False), [])
+                tracking = sightings.SightingTracker()
+                confirmed = tracking.observe(primary + '\n' + primary_canonical, alternate, 'Arena', False, now=1, in_combat=False)
+                self.assertEqual(confirmed, [{'name': 'CodexAmi', 'role': 'ally', 'relation': 'ally',
+                                               'mode': 'Defense', 'event': 'joined'}])
+
+    def test_additional_read_never_accepts_a_different_or_missing_name(self):
+        first = 'Doigt crochu allié Alice invoqué.'
+        for second in ('Doigt crochu allié Alicia invoqué.', 'Invocation de l’allié…', '', None):
+            with self.subTest(second=second):
+                verifier = game_ocr.ParticipantNotificationVerifier(clock=lambda: 1.0)
+                self.assertIsNone(verifier.confirm(classify(first, 'frafr'), 'frafr',
+                                                   np.zeros((60, 80), dtype=np.uint8), Mock(return_value=second),
+                                                   primary_text=first))
+
+    def test_additional_read_ignores_other_events_and_never_uses_copied_text(self):
+        notice = 'Doigt crochu allié Alice invoqué.'
+        mixed = notice + '\nLe Doigt sanglant Enemy a envahi votre monde !'
+        verifier = game_ocr.ParticipantNotificationVerifier(clock=lambda: 1.0)
+        alternate = verifier.confirm(classify(notice, 'frafr'), 'frafr',
+                                     np.zeros((60, 80), dtype=np.uint8), Mock(return_value=mixed), primary_text=notice)
+        # A second simultaneous participant event is ambiguous, not evidence
+        # that either notification was independently confirmed.
+        self.assertIsNone(alternate)
+        verifier = game_ocr.ParticipantNotificationVerifier(clock=lambda: 1.0)
+        read = Mock(side_effect=RuntimeError('synthetic OCR failure'))
+        with self.assertLogs('application.game_ocr', level='WARNING'):
+            self.assertIsNone(verifier.confirm(classify(notice, 'frafr'), 'frafr',
+                                               np.zeros((60, 80), dtype=np.uint8), read, primary_text=notice))
+        read.assert_called_once()
+
+    def test_additional_read_is_bounded_and_skips_regular_frames(self):
+        now = [0.0]
+        verifier = game_ocr.ParticipantNotificationVerifier(clock=lambda: now[0])
+        image = np.zeros((60, 80), dtype=np.uint8)
+        read = Mock(return_value='Doigt crochu allié Alice invoqué.')
+        for _ in range(1000):
+            self.assertIsNone(verifier.confirm([], 'frafr', image, read, primary_text=''))
+        read.assert_not_called()
+        alice = classify('Doigt crochu allié Alice invoqué.', 'frafr')
+        bob = classify('Doigt crochu allié Bob invoqué.', 'frafr')
+        verifier.confirm(alice, 'frafr', image, read, primary_text='Doigt crochu allié Alice invoqué.')
+        self.assertEqual(read.call_count, 1)
+        now[0] = .5
+        verifier.confirm(bob, 'frafr', image, read, primary_text='Doigt crochu allié Bob invoqué.')
+        verifier.confirm(alice, 'frafr', image, read, primary_text='Doigt crochu allié Alice invoqué.')
+        self.assertEqual(read.call_count, 1)
+        now[0] = 2
+        verifier.confirm(alice, 'frafr', image, read, primary_text='Doigt crochu allié Alice invoqué.')
+        self.assertEqual(read.call_count, 1)
+        now[0] = 8
+        verifier.confirm(alice, 'frafr', image, read, primary_text='Doigt crochu allié Alice invoqué.')
+        self.assertEqual(read.call_count, 2)
+
+    def test_failed_additional_read_can_retry_after_global_throttle(self):
+        now = [0.0]
+        verifier = game_ocr.ParticipantNotificationVerifier(clock=lambda: now[0])
+        image = np.zeros((60, 80), dtype=np.uint8)
+        notice = 'Le Doigt sanglant Enemy a envahi votre monde !'
+        events = classify(notice, 'frafr')
+        read = Mock(side_effect=['', notice])
+        self.assertIsNone(verifier.confirm(events, 'frafr', image, read, primary_text=notice))
+        now[0] = .5
+        self.assertIsNone(verifier.confirm(events, 'frafr', image, read, primary_text=notice))
+        self.assertEqual(read.call_count, 1)
+        now[0] = 1.0
+        self.assertEqual(verifier.confirm(events, 'frafr', image, read, primary_text=notice), (notice, notice))
+        now[0] = 2.0
+        self.assertIsNone(verifier.confirm(events, 'frafr', image, read, primary_text=notice))
+        self.assertEqual(read.call_count, 2)
+
+    def test_hunter_notifications_are_confirmed_independently_in_all_game_languages(self):
+        image = np.zeros((60, 80), dtype=np.uint8)
+        sightings = load_sightings()
+        for language, catalog in messages().items():
+            for ident in ('2600304', '2602304', '2602354'):
+                if ident not in catalog:
+                    continue
+                with self.subTest(language=language, identifier=ident):
+                    notice = catalog[ident].replace('<?joinName?>', 'CodexHunter')
+                    events = classify(notice, language)
+                    verifier = game_ocr.ParticipantNotificationVerifier(clock=lambda: 1.0)
+                    primary, secondary = verifier.confirm(events, language, image, Mock(return_value=notice),
+                                                         primary_text=notice)
+                    observed = sightings.SightingTracker().observe(primary, secondary, 'Defense', True, now=1)
+                    self.assertEqual(len(observed), 1)
+                    self.assertEqual((observed[0]['name'], observed[0]['role'], observed[0]['relation']),
+                                     ('CodexHunter', 'hunter', 'ally'))
+                    self.assertEqual(observed[0]['event'], 'joined')
+                    verifier = game_ocr.ParticipantNotificationVerifier(clock=lambda: 1.0)
+                    altered = notice.replace('CodexHunter', 'DifferentHunter')
+                    self.assertIsNone(verifier.confirm(events, language, image, Mock(return_value=altered),
+                                                       primary_text=notice))
+
+    def test_primary_catalog_recognition_survives_french_missing_whitespace(self):
+        sightings = load_sightings().SightingTracker()
+        primary = 'Doigtcrochuallié Alice invoqué.'
+        events = classify(primary, 'frafr')
+        self.assertTrue(events)
+        self.assertEqual(sightings.observe(primary, None, 'Arena', False, now=1, in_combat=False), [])
+        verifier = game_ocr.ParticipantNotificationVerifier(clock=lambda: 1.0)
+        first, second = verifier.confirm(events, 'frafr', np.zeros((60, 80), dtype=np.uint8),
+                                         Mock(return_value='Doigt crochu allié Alice invoqué.'), primary_text=primary)
+        observed = sightings.observe(primary + '\n' + first, second, 'Arena', False, now=2, in_combat=False)
+        self.assertEqual(len(observed), 1)
+        self.assertEqual((observed[0]['name'], observed[0]['role']), ('Alice', 'ally'))
+
+    def test_departures_are_independently_confirmed_in_all_game_languages(self):
+        for language, catalog in messages().items():
+            for ident in ('2630000', '2632000', '2640000', '2642000'):
+                with self.subTest(language=language, identifier=ident):
+                    notice = catalog[ident].replace('<?leaveName?>', 'CodexAmi')
+                    events = classify(notice, language)
+                    verifier = game_ocr.ParticipantNotificationVerifier(clock=lambda: 1.0)
+                    primary, secondary = verifier.confirm(events, language, np.zeros((60, 80), dtype=np.uint8),
+                                                         Mock(return_value=notice), primary_text=notice)
+                    observed = load_sightings().SightingTracker().observe(primary, secondary, 'Defense', True, now=1)
+                    self.assertEqual(len(observed), 1)
+                    self.assertEqual(observed[0]['name'], 'CodexAmi')
+                    self.assertEqual(observed[0]['role'], 'ally')
+                    self.assertEqual(observed[0]['event'], 'left' if ident.startswith('263') else 'dismissed')
+
+    def test_defense_invaders_are_independently_confirmed_in_all_game_languages(self):
+        for language, catalog in messages().items():
+            for ident in ('2600200', '2600210', '2602200', '2602210', '2602250', '2602260'):
+                with self.subTest(language=language, identifier=ident):
+                    notice = catalog[ident].replace('<?joinName?>', 'CodexInvader')
+                    events = classify(notice, language)
+                    verifier = game_ocr.ParticipantNotificationVerifier(clock=lambda: 1.0)
+                    primary, secondary = verifier.confirm(events, language, np.zeros((60, 80), dtype=np.uint8),
+                                                         Mock(return_value=notice), primary_text=notice)
+                    observed = load_sightings().SightingTracker().observe(primary, secondary, 'Defense', True, now=1)
+                    self.assertEqual(len(observed), 1)
+                    self.assertEqual((observed[0]['name'], observed[0]['role'], observed[0]['event']),
+                                     ('CodexInvader', 'invader', 'invaded'))
+
+    def test_optional_ocr_timeout_discards_worker_and_never_uses_its_late_reply(self):
+        worker = Mock()
+        worker.recognize.side_effect = [{'text': ['first']}, TimeoutError('synthetic timeout'),
+                                        {'text': ['late']}]
+        session = game_ocr.GameOcrSession(worker_factory=Mock(return_value=worker))
+        gray = np.zeros((20, 40), dtype=np.uint8)
+        with patch.object(game_ocr.ocr_runner, 'image_to_data', return_value={'text': ['next']}) as cli:
+            self.assertEqual(session.image_to_data(gray, lang='fra', config=CONFIG), {'text': ['first']})
+            self.assertIsNone(session.confirmation_image_to_data(gray, lang='fra', config=CONFIG))
+            self.assertTrue(session.failed)
+            worker.close.assert_called_once()
+            self.assertIsNone(session.worker)
+            self.assertEqual(worker.recognize.call_args.kwargs['timeout'], .75)
+            self.assertEqual(session.image_to_data(gray, lang='fra', config=CONFIG), {'text': ['next']})
+            self.assertEqual(worker.recognize.call_count, 2)
+            cli.assert_called_once()
+
     def test_worker_failure_retries_same_frame_with_cli_once_and_latches_fallback(self):
         worker, factory = Mock(), Mock()
         factory.return_value = worker

@@ -13,7 +13,7 @@ from application.leaderboard_namespaces import LeaderboardNamespace
 class _DeferredThread:
     tasks = []
 
-    def __init__(self, target, args, **kwargs):
+    def __init__(self, target, args=(), **kwargs):
         self.target, self.args = target, args
 
     def start(self):
@@ -46,6 +46,10 @@ class PeerRankingsTests(unittest.TestCase):
         self.patch = patch.object(peer_rankings.threading, 'Thread', _DeferredThread)
         self.patch.start()
         self.addCleanup(self.patch.stop)
+        self.public_resolver = peer_rankings._public_tracker_members
+        self.public_patch = patch.object(peer_rankings, '_public_tracker_members', return_value={})
+        self.public = self.public_patch.start()
+        self.addCleanup(self.public_patch.stop)
 
     def test_lookup_is_async_exact_bounded_and_expires(self):
         self.assertEqual(self.cache.snapshot('Arena', [self.ident, self.other], permitted=True), {})
@@ -128,6 +132,82 @@ class PeerRankingsTests(unittest.TestCase):
             self.assertEqual(peer_rankings.tracker_members([self.ident, self.other], enabled=True),
                              {self.ident: True})
             self.assertEqual(self.requests, [('All', (self.ident, self.other))])
+
+    def test_tracker_badge_combines_only_requested_positive_confirmations(self):
+        with patch.object(peer_rankings, '_MEMBER_CACHE') as cache, \
+             patch.object(peer_rankings, 'locally_permitted', return_value=True):
+            cache.snapshot.return_value = {self.ident: True}
+            self.public.return_value = {self.other: True, 'invalid': True, '76561198000000002': True}
+            self.assertEqual(peer_rankings.tracker_members([self.ident, self.other], enabled=True),
+                             {self.ident: True, self.other: True})
+            cache.snapshot.return_value = {}
+            self.assertEqual(peer_rankings.tracker_members([self.ident, self.other], enabled=True),
+                             {self.other: True})
+            self.public.return_value = {self.other: False}
+            self.assertEqual(peer_rankings.tracker_members([self.ident, self.other], enabled=True), {})
+            cache.snapshot.return_value = {self.ident: True}
+            self.public.return_value = None
+            self.assertEqual(peer_rankings.tracker_members([self.ident, self.other], enabled=True),
+                             {self.ident: True})
+
+    def test_disabled_or_unconsented_does_not_consult_shared_cache(self):
+        with patch.object(peer_rankings, '_MEMBER_CACHE') as cache, \
+             patch.object(peer_rankings, 'locally_permitted', return_value=False):
+            cache.snapshot.return_value = {}
+            self.assertEqual(peer_rankings.tracker_members([self.ident], enabled=False), {})
+            self.assertEqual(peer_rankings.tracker_members([self.ident], enabled=True), {})
+            self.public.assert_not_called()
+
+    def test_public_cache_is_scoped_and_never_uses_stale_context(self):
+        from application.player_tracker_members import TrackerMemberLookup
+        scope = ['character-a']
+        requests = []
+        def request(ids, origin):
+            requests.append((ids, origin))
+            return {'mode': 'All', 'entries': [{'steam_id': self.ident}]}
+        lookup = TrackerMemberLookup(request=request, permission=lambda: self.allowed,
+                                     origin=lambda: self.origin, clock=lambda: self.now,
+                                     selected_character=lambda: scope[0])
+        members = types.SimpleNamespace(snapshot=lookup.snapshot)
+        character = types.SimpleNamespace(current_character=lambda: scope[0])
+        with patch.object(peer_rankings, '_public_tracker_members', self.public_resolver), \
+             patch.object(peer_rankings, '_MEMBER_CACHE') as private, \
+             patch.object(peer_rankings, 'locally_permitted', side_effect=lambda: self.allowed), \
+             patch.dict(sys.modules, {'application.character_data_scope': character,
+                                      'application.player_tracker_members': members}), \
+             patch('application.character_data_scope', character, create=True), \
+             patch('application.player_tracker_members', members, create=True):
+            private.snapshot.return_value = {}
+            self.assertEqual(peer_rankings.tracker_members([self.ident], enabled=True), {})
+            _DeferredThread.run()
+            self.assertEqual(peer_rankings.tracker_members([self.ident], enabled=True), {self.ident: True})
+            self.allowed = False
+            self.assertEqual(peer_rankings.tracker_members([self.ident], enabled=True), {})
+            scope[0] = 'character-b'
+            self.allowed = True
+            self.assertEqual(peer_rankings.tracker_members([self.ident], enabled=True), {})
+            _DeferredThread.run()
+            self.assertEqual(peer_rankings.tracker_members([self.ident], enabled=True), {self.ident: True})
+            self.origin = 'https://other.example.invalid'
+            self.assertEqual(peer_rankings.tracker_members([self.ident], enabled=True), {})
+            _DeferredThread.run()
+            self.assertEqual(peer_rankings.tracker_members([self.ident], enabled=True), {self.ident: True})
+            self.assertEqual(len(requests), 3)
+            scope[0] = None
+            self.assertEqual(peer_rankings.tracker_members([self.ident], enabled=True), {})
+
+    def test_public_cache_failure_keeps_private_confirmation(self):
+        character = types.SimpleNamespace(current_character=lambda: 'character-a')
+        members = types.SimpleNamespace(snapshot=Mock(side_effect=RuntimeError('cache unavailable')))
+        with patch.object(peer_rankings, '_public_tracker_members', self.public_resolver), \
+             patch.object(peer_rankings, '_MEMBER_CACHE') as private, \
+             patch.object(peer_rankings, 'locally_permitted', return_value=True), \
+             patch.dict(sys.modules, {'application.character_data_scope': character,
+                                      'application.player_tracker_members': members}), \
+             patch('application.character_data_scope', character, create=True), \
+             patch('application.player_tracker_members', members, create=True):
+            private.snapshot.return_value = {self.ident: True}
+            self.assertEqual(peer_rankings.tracker_members([self.ident], enabled=True), {self.ident: True})
 
     def test_local_consent_revocation_discards_cache_and_inflight_results(self):
         self.cache.snapshot('Arena', [self.ident], permitted=True)

@@ -43,7 +43,7 @@ class HunterObjectiveSightingsTests(unittest.TestCase):
                                  [{'name': 'TestHunter', 'role': 'hunter', 'relation': 'ally',
                                    'mode': 'Defense', 'event': 'completed'}])
 
-    def test_completion_removes_only_matching_player_role(self):
+    def test_completed_objective_retains_colour_but_retires_only_hunter_evidence(self):
         roles = RoleTracker()
         a = {'id': '76561198000000001', 'name': 'TestHunter'}
         b = {'id': '76561198000000002', 'name': 'OtherHunter'}
@@ -51,7 +51,12 @@ class HunterObjectiveSightingsTests(unittest.TestCase):
         for peer in (a, b):
             roles.observe({'name': peer['name'], 'role': 'hunter', 'event': 'joined'})
         roles.observe({'name': 'TestHunter', 'role': 'hunter', 'event': 'completed'})
-        self.assertEqual([item['role'] for item in roles.annotate([a, b])], [None, 'hunter'])
+        self.assertEqual([item['role'] for item in roles.annotate([a, b])], ['hunter', 'hunter'])
+        snapshot = roles.with_pvp_terminal_snapshot('Defense', lambda evidence: evidence)
+        self.assertEqual(snapshot['roles'][a['id']]['role'], 'unknown')
+        self.assertEqual(snapshot['roles'][b['id']]['role'], 'hunter')
+        self.assertNotIn(a['id'], roles._bindings)
+        self.assertIn(b['id'], roles._bindings)
 
     def test_event_is_localized_for_each_interface_language(self):
         _, localization = load_localization()
