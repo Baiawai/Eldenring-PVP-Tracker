@@ -226,10 +226,12 @@ def _authorized_host_peer(db, event_id, host_id, current_id, current_metadata, c
 
 def page(db, after=0, limit=100, *, decrypt, include_outcomes=False, allow_metadata=None, allow_observation=None,
          require_consistent_provenance=False, pending_revocation=None, pending_pvp_revocation=None,
-         allow_game_names=None):
+         allow_game_names=None, observation_scope=None):
     """Read a page of active and archived observations without duplicating restores."""
     if not isinstance(after, int) or after < 0 or not isinstance(limit, int) or not 1 <= limit <= 100:
         raise ValueError('invalid_page')
+    if observation_scope is not None and allow_observation is None:
+        raise ValueError('observation_scope_requires_authorization')
     archived = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_archive_events'").fetchone()
     owner_column = ',character_id' if allow_observation is not None else ''
     query = "SELECT id,recorded_at,mode,metadata" + owner_column + " FROM detection_history WHERE kind='steam_encounter' AND id>?"
@@ -322,6 +324,25 @@ def page(db, after=0, limit=100, *, decrypt, include_outcomes=False, allow_metad
                            'mode': mode if mode in ('Arena', 'Invasion', 'Defense') else 'Unknown',
                            'outcome': outcome, 'observed_at': recorded_at, 'match_at': match_at,
                            'match_at_utc': match_at_utc}
+            if observation_scope is not None:
+                # The callback must independently confirm the epochs recorded
+                # when this observation was captured, not merely current
+                # consent. Uncertain or stale events are never sent.
+                epochs = observation_scope(metadata, owner, ident)
+                if not isinstance(epochs, tuple) or len(epochs) != 2:
+                    continue
+                try:
+                    parsed_owner = uuid.UUID(owner)
+                    parsed_epochs = [uuid.UUID(epoch) for epoch in epochs]
+                except (ValueError, TypeError, AttributeError):
+                    continue
+                if (parsed_owner.version != 4 or str(parsed_owner) != owner or
+                        any(parsed.version != 4 or str(parsed) != original
+                            for parsed, original in zip(parsed_epochs, epochs))):
+                    continue
+                observation.update(observation_character_id=owner,
+                                   observation_global_epoch=epochs[0],
+                                   observation_character_epoch=epochs[1])
             live_role = (metadata.get('_peer_role_scope') == _LIVE_DEFENSE_SCOPE)
             if (not blocked_role and include_outcomes and mode == 'Defense' and (outcome or tracker_outcome or live_role)
                     and metadata.get('peer_role') == 'invader'
@@ -433,7 +454,7 @@ def page(db, after=0, limit=100, *, decrypt, include_outcomes=False, allow_metad
 
 def sync_page(history, state, origin_key, after, *, decrypt, send, allowed, include_outcomes=False, allow_metadata=None,
               allow_observation=None, require_consistent_provenance=False, now=None, cleanup_purged=None,
-              pending_revocation=None, pending_pvp_revocation=None, allow_game_names=None):
+              pending_revocation=None, pending_pvp_revocation=None, allow_game_names=None, observation_scope=None):
     """Send changed observations and only acknowledge an explicitly accepted batch."""
     if not allowed():
         return after, False
@@ -442,7 +463,7 @@ def sync_page(history, state, origin_key, after, *, decrypt, send, allowed, incl
                                       require_consistent_provenance=require_consistent_provenance,
                                       pending_revocation=pending_revocation,
                                       pending_pvp_revocation=pending_pvp_revocation,
-                                      allow_game_names=allow_game_names)
+                                      allow_game_names=allow_game_names, observation_scope=observation_scope)
     state.execute('CREATE TABLE IF NOT EXISTS observation_ack (origin TEXT NOT NULL, event_id INTEGER NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(origin,event_id))')
     state.execute('CREATE TABLE IF NOT EXISTS observation_conflict (origin TEXT NOT NULL, event_id INTEGER NOT NULL, digest TEXT NOT NULL, retry_at REAL NOT NULL, PRIMARY KEY(origin,event_id))')
     state.execute('CREATE TABLE IF NOT EXISTS observation_host_ack (origin TEXT NOT NULL, event_id INTEGER NOT NULL, PRIMARY KEY(origin,event_id))')
@@ -528,6 +549,8 @@ def sync_page(history, state, origin_key, after, *, decrypt, send, allowed, incl
         accepted = response.get('accepted') if isinstance(response, dict) else None
         if not isinstance(accepted, list) or any(type(ident) is not int for ident in accepted) or set(accepted) != expected or len(accepted) != len(expected):
             raise ValueError('invalid_acknowledgement')
+        if observation_scope is not None and response.get('observation_consent_supported') is not True:
+            raise ValueError('observation_consent_capability_missing')
         # Older APIs can silently ignore an unknown field while accepting the
         # event. Keep enriched records pending until the server explicitly
         # confirms it understands their tracker-specific result and country. A later full

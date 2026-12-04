@@ -132,6 +132,16 @@ class ReleaseArtifactTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Unexpected local-data files'):
                     verifier.verify(self.package)
 
+    def test_rejects_old_steam_readers_and_reader_build_sources(self):
+        for path in ('_internal/application/steam_peers/TrackerSteamPeers.exe',
+                     '_internal/application/steam_peers/TrackerSteamPeersV8.exe',
+                     '_internal/application/steam_peers/TrackerSteamPeers.cs',
+                     '_internal/application/steam_peers/build-helper.ps1'):
+            with self.subTest(path=path):
+                self.write_package({path: b'synthetic development file'})
+                with self.assertRaisesRegex(ValueError, 'Unexpected local-data files'):
+                    verifier.verify(self.package)
+
     def test_rejects_development_endpoint_in_packaged_resources_and_python_constants(self):
         self.write_package({'_internal/static/synthetic.js': b'const api="http://127.0.0.1:8000";'})
         with self.assertRaisesRegex(ValueError, 'Development endpoint'):
@@ -142,6 +152,14 @@ class ReleaseArtifactTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Development endpoint'):
             verifier._check_development_references(compile('file = "leaderboard-config.json"', '<synthetic>', 'exec'))
         verifier._check_development_references(compile('url = "http://localhost:5000"', '<synthetic>', 'exec'))
+
+    def test_scoped_store_observation_modules_are_required_but_development_transport_is_forbidden(self):
+        modules = {'application.store_policy'} | verifier.STORE_OBSERVATION_MODULES
+        verifier._check_packaged_modules(modules)
+        with self.assertRaisesRegex(ValueError, 'Missing Store-only policies'):
+            verifier._check_packaged_modules(modules - {'application.steam_observation_store_scope'})
+        with self.assertRaisesRegex(ValueError, 'Development module'):
+            verifier._check_packaged_modules(modules | {'application.steam_observation_sync'})
 
     def test_rejects_missing_required_files(self):
         for path in verifier.REQUIRED:

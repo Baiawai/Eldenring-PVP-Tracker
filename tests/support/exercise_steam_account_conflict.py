@@ -73,6 +73,8 @@ with patch.object(online, '_base_url', return_value=root), \
 # The transport must expose only an explicit, well-formed observation conflict;
 # older servers and unrelated 409s remain failures and do not start isolation.
 from application.steam_observation_export import ObservationConflict
+from application import service_contract
+service_contract._load_contract()[1]['remote:observations_scoped'] = '/fixture/scoped_observations'
 with patch.object(online, '_base_url', return_value='http://127.0.0.1:8000'), \
      patch.object(online, 'build_opener') as opener:
     def send_conflict(payload, path='remote:observations'):
@@ -87,6 +89,8 @@ with patch.object(online, '_base_url', return_value='http://127.0.0.1:8000'), \
         raise AssertionError('conflict accepted')
 
     result = send_conflict({'error': 'steam_observation_conflict', 'event_ids': [1, 2]})
+    assert isinstance(result, ObservationConflict) and result.event_ids == [1, 2]
+    result = send_conflict({'error': 'steam_observation_conflict', 'event_ids': [1, 2]}, 'remote:observations_scoped')
     assert isinstance(result, ObservationConflict) and result.event_ids == [1, 2]
     for ids in (None, [], [True], [1, 1], ['1'], [0]):
         assert isinstance(send_conflict({'error': 'steam_observation_conflict', 'event_ids': ids}), HTTPError)

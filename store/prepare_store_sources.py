@@ -12,7 +12,9 @@ def _replace_once(source, old, new, label):
     return source.replace(old, new, 1)
 
 
-def prepare(root, destination):
+def prepare(root, destination, *, scoped_observations=False):
+    if type(scoped_observations) is not bool:
+        raise ValueError('invalid scoped observation preparation')
     root, destination = Path(root).resolve(), Path(destination).resolve()
     if destination.exists() and any(destination.iterdir()):
         raise ValueError('Store source destination must be empty')
@@ -23,6 +25,8 @@ def prepare(root, destination):
     omitted = {'local_test.py', 'steam_observation_sync.py', 'steam_observation_export.py',
                'steam_game_launch.py', 'steam_launch_command.py', 'steam_launch_options.py',
                'steam_launch_txf.py', 'steam_launch_wrapper.py'}
+    if scoped_observations:
+        omitted.remove('steam_observation_export.py')
     for path in (root / 'application').glob('*.py'):
         if path.name in omitted:
             continue
@@ -42,6 +46,22 @@ def steam_game_launch_setting():
         text = text.replace(', local_test', ', store_policy as local_test')
         text = text.replace('from application import steam_observation_sync',
                             'from application import store_observation_policy as steam_observation_sync')
+        if scoped_observations and path.name in ('steam_history.py', 'steam_game_names.py'):
+            text = text.replace("sys.modules.get('application.steam_observation_sync')",
+                                "sys.modules.get('application.store_observation_policy')")
+        if scoped_observations and path.name == 'steam_history.py':
+            original = """def _namespace(namespace):
+    namespace = active_namespace() if namespace is None else namespace
+    return None if namespace.origin is None else namespace
+"""
+            replacement = """def _namespace(namespace):
+    namespace = active_namespace() if namespace is None else namespace
+    if namespace.origin is None:
+        from application import store_observation_policy
+        return namespace if store_observation_policy.publication_available() else None
+    return namespace
+"""
+            text = _replace_once(text, original, replacement, 'scoped Store observation namespace')
         if path.name == 'local_security.py':
             original = """    if local_test.enabled() and host != 'elden-tracker-test.localhost:5000':
         return False
@@ -102,7 +122,7 @@ def _base_url():
     return _DEFAULT_BASE_URL if FROZEN and STORE_BUILD else None
 """
             text = _replace_once(text, original, replacement, 'Store leaderboard origin policy')
-            original = """                if method == 'POST' and path == 'remote:observations' and remote_error == 'steam_observation_conflict':
+            original = """                if method == 'POST' and path in ('remote:observations', 'remote:observations_scoped') and remote_error == 'steam_observation_conflict':
                     ids = details.get('event_ids')
                     if (isinstance(ids, list) and 0 < len(ids) <= 100 and
                             all(type(ident) is int and 0 < ident <= 9223372036854775807 for ident in ids) and
@@ -110,11 +130,21 @@ def _base_url():
                         from application.steam_observation_export import ObservationConflict
                         raise ObservationConflict(ids) from error
 """
-            text = _replace_once(text, original, '', 'development observation conflict handling')
+            replacement = (original.replace("path in ('remote:observations', 'remote:observations_scoped')",
+                                            "path == 'remote:observations_scoped'") if scoped_observations else '')
+            text = _replace_once(text, original, replacement, 'development observation conflict handling')
         (package / path.name).write_text(text, encoding='utf-8', newline='\n')
+    observation_source = 'store_runtime_observations_v2.py' if scoped_observations else 'store_runtime_observations.py'
     for source, target in (('store_runtime_policy.py', 'store_policy.py'),
-                           ('store_runtime_observations.py', 'store_observation_policy.py')):
-        (package / target).write_bytes((root / 'store' / source).read_bytes())
+                           (observation_source, 'store_observation_policy.py')):
+        content = (root / 'store' / source).read_text(encoding='utf-8')
+        if scoped_observations and target == 'store_observation_policy.py':
+            # Only the isolated Store source tree enables this policy. The
+            # development copy remains inert and still requires Store runtime,
+            # explicit consent, the fixed origin and the dedicated V2 route.
+            content = _replace_once(content, 'TRANSPORT_ENABLED = False',
+                                    'TRANSPORT_ENABLED = True', 'Store scoped observation activation')
+        (package / target).write_text(content, encoding='utf-8', newline='\n')
 
     entry = (root / 'ELDENRING_Tracker.py').read_text(encoding='utf-8')
     start = entry.index("_LOCAL_TEST = os.environ.get('ELDEN_TRACKER_LOCAL_TEST')")

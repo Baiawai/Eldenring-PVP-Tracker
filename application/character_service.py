@@ -16,6 +16,7 @@ from contextlib import closing
 from pathlib import Path
 
 from application import character_consent, character_rich_consent, character_profiles, character_recovery, character_stats, elden_save_reader
+from application import runtime_paths, steam_observation_consent
 from application import elden_save_snapshot, leaderboard_characters, leaderboard_local_bootstrap
 from application import usage_metrics, weapon_names
 
@@ -25,6 +26,17 @@ class CharacterServiceError(ValueError):
         self.code = code
         self.legacy_name = legacy_name
         super().__init__(code)
+
+
+def _observation_feature_available():
+    if not runtime_paths.FROZEN or not runtime_paths.STORE_BUILD:
+        return False
+    try:
+        from application import steam_observation_sync
+        available = getattr(steam_observation_sync, 'publication_available', None)
+        return callable(available) and available() is True
+    except Exception:
+        return False
 
 
 def _weapon_labels(identifier):
@@ -185,6 +197,19 @@ class CharacterService:
     def _selected(self):
         return character_profiles.selected(self.database_path)
 
+    def _observation_current_installation(self):
+        """Return a usable local installation ID, never its credential."""
+        try:
+            path = Path(_ranking_database(self.ranking, self.namespace)).resolve()
+            with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
+                row = db.execute('SELECT uuid,token,server_url FROM online_leaderboard WHERE id=1').fetchone()
+            if (row and steam_observation_consent._uuid(row[0]) and row[1] and
+                    row[2] == 'https://eldenringpvp.com'):
+                return row[0]
+        except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError):
+            pass
+        return None
+
     def _blocked(self):
         return bool(self.tracking.run_monitor or self.tracking.fight or
                     self.tracking.monitor_lock.locked() or self.ranking._RUNNING or
@@ -215,11 +240,20 @@ class CharacterService:
                 selected['main_weapon_labels'] = _weapon_labels(selected.get('main_weapon'))
                 selected['ranking_consent'] = None
                 selected['rich_consent'] = {'allowed': False, 'decided': False, 'delete_pending': False}
+                observation_available = bool(self.namespace.origin is None and _observation_feature_available())
+                selected['observation_consent'] = {'allowed': False, 'decided': False, 'delete_pending': False,
+                                                   'available': observation_available, 'reconnect_required': False}
                 try:
                     uri = self.database_path.resolve().as_uri() + '?mode=ro'
                     with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
                         if self.namespace.network_allowed:
                             selected['rich_consent'] = character_rich_consent.decision(db, selected['id'], **self._scope)
+                            if observation_available:
+                                selected['observation_consent'] = dict(
+                                    steam_observation_consent.publication_decision(
+                                        db, self.namespace, selected['id'],
+                                        current_installation=self._observation_current_installation()),
+                                    available=True)
                 except (OSError, sqlite3.Error, ValueError):
                     pass
             state = self._state
@@ -594,8 +628,10 @@ class CharacterService:
             for lock in reversed(acquired):
                 lock.release()
 
-    def set_consent(self, request, *, rich=False):
+    def set_consent(self, request, *, rich=False, observations=False):
         """Change the selected profile's local decision without reselecting it."""
+        if observations and not (self.namespace.origin is None and _observation_feature_available()):
+            raise CharacterServiceError('observation_unavailable')
         if not self.namespace.network_allowed:
             raise CharacterServiceError('not_configured')
         if (not isinstance(request, dict) or set(request) != {'character_id', 'consent', 'snapshot_token'} or
@@ -603,6 +639,8 @@ class CharacterService:
             raise CharacterServiceError('invalid_request')
         if rich and not request['consent']:
             return self._revoke_rich_consent(request['character_id'])
+        if observations and not request['consent']:
+            return self._revoke_observation_consent(request['character_id'])
         token = request.get('snapshot_token')
         if not isinstance(token, str) or not token.isascii() or len(token) > 128:
             raise CharacterServiceError('stale_snapshot')
@@ -650,7 +688,20 @@ class CharacterService:
                         current = character_profiles.selected_on_connection(db)
                         if not current or current['id'] != ident:
                             raise CharacterServiceError('character_selection_changed')
-                        if rich:
+                        if observations:
+                            if not character_consent.allowed(db, ident, **self._scope):
+                                raise CharacterServiceError('character_consent_required')
+                            if self.namespace.origin is None:
+                                enabled, installation, token, pending, server = self.ranking._settings(namespace=self.namespace)
+                            else:
+                                enabled, installation, token, pending, server = self.ranking._settings(namespace=self.namespace, connection=db)
+                            root = self.ranking._base_url()
+                            event_permission = self.ranking._event_permission(namespace=self.namespace)
+                            if (not enabled or not installation or not token or pending or not root or server != root or
+                                    not event_permission or (self.namespace.origin is not None and root != self.namespace.origin)):
+                                raise CharacterServiceError('observation_account_required')
+                            steam_observation_consent.set_publication_consent(db, self.namespace, ident, True)
+                        elif rich:
                             if self.namespace.origin is None:
                                 enabled, installation, token, pending, server = self.ranking._settings(namespace=self.namespace)
                             else:
@@ -681,15 +732,21 @@ class CharacterService:
                     elden_save_reader.SaveFormatError) as error:
                 if isinstance(error, CharacterServiceError):
                     raise
-                if rich and str(error) in ('rich_deletion_pending', 'rich_account_required', 'rich_server_changed', 'character_consent_required'):
+                if (rich or observations) and str(error) in ('rich_deletion_pending', 'rich_account_required', 'rich_server_changed', 'character_consent_required', 'observation_account_required', 'observation_withdrawal_pending'):
                     raise CharacterServiceError(str(error)) from None
                 raise CharacterServiceError(getattr(error, 'code', 'unavailable')) from None
             finally:
                 for lock in reversed(acquired):
                     lock.release()
-            if not rich:
+            if not rich and not observations:
                 from application import steam_game_names
                 steam_game_names.wake_sync()
+            if observations:
+                try:
+                    from application import steam_observation_sync
+                    steam_observation_sync.notify(1)
+                except (ImportError, AttributeError):
+                    pass
             if self.namespace.origin is None and (rich or not request['consent']):
                 try:
                     self.ranking.start_sync()
@@ -697,6 +754,45 @@ class CharacterService:
                     # The saved choice and any deletion request stay durable.
                     pass
             return response
+
+    def _revoke_observation_consent(self, ident):
+        """Record withdrawal immediately even while the game is being tracked."""
+        with self._operation:
+            locks = (self.ranking._CHARACTER_SELECTION_LOCK, self.ranking._LOCK)
+            acquired = []
+            try:
+                for lock in locks:
+                    if not lock.acquire(timeout=5):
+                        raise CharacterServiceError('busy')
+                    acquired.append(lock)
+                selected = self._selected()
+                if not selected or selected.get('id') != ident:
+                    raise CharacterServiceError('character_selection_changed')
+                uri = self.database_path.resolve().as_uri() + '?mode=rw'
+                with closing(sqlite3.connect(uri, uri=True, timeout=10)) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    try:
+                        current = character_profiles.selected_on_connection(db)
+                        if not current or current['id'] != ident:
+                            raise CharacterServiceError('character_selection_changed')
+                        steam_observation_consent.set_publication_consent(db, self.namespace, ident, False)
+                        db.commit()
+                    except BaseException:
+                        db.rollback()
+                        raise
+                try:
+                    from application import steam_observation_sync
+                    steam_observation_sync.notify(1)
+                except (ImportError, AttributeError):
+                    pass
+                return {'success': True, 'status': self._status_locked()}
+            except (OSError, sqlite3.Error, ValueError) as error:
+                if isinstance(error, CharacterServiceError):
+                    raise
+                raise CharacterServiceError('unavailable') from None
+            finally:
+                for lock in reversed(acquired):
+                    lock.release()
 
     def _revoke_rich_consent(self, ident):
         """Block future enriched uploads even during play or an unavailable save."""
@@ -920,6 +1016,15 @@ def register_routes(app, service):
     def character_rich_consent_update():
         try:
             response = jsonify(service.set_consent(request.get_json(silent=True), rich=True))
+            response.headers['Cache-Control'] = 'no-store'
+            return response
+        except CharacterServiceError as error:
+            return jsonify(error=error.code), 409
+
+    @app.route('/characters/observation-consent', methods=['POST'])
+    def character_observation_consent_update():
+        try:
+            response = jsonify(service.set_consent(request.get_json(silent=True), observations=True))
             response.headers['Cache-Control'] = 'no-store'
             return response
         except CharacterServiceError as error:

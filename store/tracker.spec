@@ -9,15 +9,30 @@ from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 root = Path(SPECPATH).parent
 sys.path.insert(0, str(root))
 from store.prepare_store_sources import prepare
-from application.service_contract import _load_contract, validate_contract
-validate_contract(*_load_contract())
+from application.service_contract import _load_contract, validate_store_contract
+validate_store_contract(*_load_contract())
 
 # Analyze a Store-only source tree. The input tree is copied into a fresh build
 # directory; no user database, runtime image or development tool is copied.
-source_dir = prepare(root, tempfile.mkdtemp(prefix='tracker-store-source-', dir=CONF['workpath']))
+source_dir = prepare(root, tempfile.mkdtemp(prefix='tracker-store-source-', dir=CONF['workpath']),
+                     scoped_observations=True)
 datas = [(str(root / name), name) for name in ('static', 'templates')]
 datas += [(str(root / 'application' / name), 'application/' + name)
-          for name in ('locales', 'geoip', 'steam_peers')]
+          for name in ('locales', 'geoip')]
+# The Steam reader is a prebuilt executable. Ship only the current reader,
+# its runtime dependencies and their licences, not old readers or build code.
+steam_peer_dir = root / 'application' / 'steam_peers'
+steam_peer_files = (
+    'TrackerSteamPeersV9.exe', 'steam_api64.dll', 'Steamworks.NET.dll',
+    'Microsoft.Diagnostics.FastSerialization.dll', 'Microsoft.Diagnostics.Tracing.TraceEvent.dll',
+    'OSExtensions.dll', 'System.Runtime.CompilerServices.Unsafe.dll',
+    'LICENSE-SteamP2PInfo.txt', 'LICENSE-Steamworks.NET.txt', 'LICENSE-TraceEvent.txt',
+)
+datas += [(str(steam_peer_dir / name), 'application/steam_peers') for name in steam_peer_files]
+steam_amd64_files = ('KernelTraceControl.dll', 'msdia140.dll', 'msvcp140.dll',
+                     'vcruntime140_1.dll', 'vcruntime140.dll')
+datas += [(str(steam_peer_dir / 'amd64' / name), 'application/steam_peers/amd64')
+          for name in steam_amd64_files]
 datas += [(str(root / 'application' / 'steam_logo.png'), 'application')]
 datas += [(str(root / 'store' / 'store-build.marker'), 'application')]
 datas += copy_metadata('windows-capture')

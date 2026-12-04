@@ -255,7 +255,7 @@ def simulate(executable):
             print('OK : profil et avatar fictifs, statistiques d’arène et d’invasion, enregistrement de capture, rencontre Steam, historique, archive, consentement et événement en attente conservés.')
             print('OK : migration répétée sans doublon ; événements ambigus conservés sans attribution.')
             print('OK : ancienne rencontre Steam lisible par le module d’export, sans aucune requête envoyée.')
-            print('La synchronisation des rencontres Steam n’est pas active dans la version Store.')
+            print('Les anciennes rencontres ne sont pas publiées sans nouvel accord et nouvelle observation.')
             print('Limites : code source actuel seulement ; installation MSIX, mise à jour Store, vraie sauvegarde, données protégées par DPAPI et serveur réel non testés.')
 
 

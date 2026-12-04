@@ -1223,7 +1223,17 @@
       "overlay_info_show_recent_results": "Grün: Sieg; Rot: Niederlage; Weiß: neutral oder unbestimmt. Die letzte Begegnung steht rechts. Fehlende Begegnungen werden nicht angezeigt.",
       "character_preview_selected": "Ausgewählt",
       "character_profile_active": "Aktiv",
-      "character_slot_empty": "Leerer Platz"
+      "character_slot_empty": "Leerer Platz",
+      "observation_data_label": "Steam-Begegnungen teilen",
+      "observation_data_details": "Mit Ihrer Zustimmung für diese Figur kann die Website Steam-IDs und Namen angetroffener Spieler, ihre Rollen, Ereignisse und Ergebnisse, den Host, Datum, Dauer und durchschnittlichen Ping veröffentlichen, soweit verfügbar. Verfügbare Spielnamen und geschätzte Länder können ebenfalls veröffentlicht werden.",
+      "observation_data_withdraw": "Sie können Ihre Zustimmung jederzeit widerrufen. Neue Übertragungen enden; der Widerruf bleibt bis zur Serverbestätigung ausstehend. Nach Bestätigung werden Beobachtungen zu dieser Zustimmung, Figur und Installation gelöscht. Unabhängige Meldungen und nicht zuordenbare ältere Daten können bestehen bleiben.",
+      "observation_data_required": "Aktivieren Sie die Rangliste für diese Figur und verbinden Sie Steam, bevor Sie das Teilen erlauben.",
+      "observation_data_allowed": "Erlaubt — Synchronisierung abhängig von der Serververfügbarkeit",
+      "observation_data_pending": "Löschung wartet auf Bestätigung des Servers.",
+      "observation_data_unavailable": "Diese Einstellung ist derzeit nicht verfügbar.",
+      "observation_data_future_only": "Nur neue Begegnungen nach Ihrer Zustimmung können gesendet werden. Frühere Begegnungen werden nicht nachträglich gesendet.",
+      "observation_data_reconnect": "Widerruf ausstehend: Verbinden Sie die frühere Installation oder das frühere Konto erneut. Die Löschung kann nicht garantiert werden.",
+      "observation_identity_in_use": "Um die Installation zu wechseln, widerrufen Sie zuerst die Freigabe der Begegnungen für die betroffenen Figuren und warten Sie auf die Bestätigung."
     },
     "html_lang": "de"
   },
@@ -2451,7 +2461,17 @@
       "overlay_info_show_recent_results": "Verde: vittoria; rosso: sconfitta; bianco: esito neutro o indeterminato. L’incontro più recente è a destra. Gli incontri mancanti non sono mostrati.",
       "character_preview_selected": "Selezionato",
       "character_profile_active": "Attivo",
-      "character_slot_empty": "Slot vuoto"
+      "character_slot_empty": "Slot vuoto",
+      "observation_data_label": "Condividi incontri Steam",
+      "observation_data_details": "Con il consenso per questo personaggio, il sito può pubblicare SteamID e nomi dei giocatori incontrati, ruoli, eventi e risultati, host, data, durata e ping medio disponibili. Possono essere pubblicati anche i nomi in gioco e i paesi stimati disponibili.",
+      "observation_data_withdraw": "Puoi revocare il consenso in qualsiasi momento. I nuovi invii si fermano; la revoca resta in attesa fino alla conferma del server. Dopo la conferma vengono rimosse le osservazioni legate a questo consenso, personaggio e installazione. Segnalazioni indipendenti e vecchi dati non attribuibili possono rimanere.",
+      "observation_data_required": "Attiva la classifica per questo personaggio e collega Steam prima di consentire la condivisione.",
+      "observation_data_allowed": "Autorizzato — sincronizzazione in base alla disponibilità del server",
+      "observation_data_pending": "Cancellazione in attesa di conferma dal server.",
+      "observation_data_unavailable": "Questa impostazione non è attualmente disponibile.",
+      "observation_data_future_only": "Possono essere inviati solo i nuovi incontri osservati dopo il consenso. Gli incontri precedenti non saranno inviati retroattivamente.",
+      "observation_data_reconnect": "Revoca in attesa: riconnetti la vecchia installazione o il vecchio account. La cancellazione non può essere garantita.",
+      "observation_identity_in_use": "Per cambiare installazione, revoca prima il consenso alla condivisione degli incontri per i personaggi interessati e attendi la conferma."
     },
     "html_lang": "it"
   },
@@ -3679,7 +3699,17 @@
       "overlay_info_show_recent_results": "Verde: vitória; vermelho: derrota; branco: resultado neutro ou indeterminado. O encontro mais recente fica à direita. Encontros inexistentes não são exibidos.",
       "character_preview_selected": "Selecionado",
       "character_profile_active": "Ativo",
-      "character_slot_empty": "Espaço vazio"
+      "character_slot_empty": "Espaço vazio",
+      "observation_data_label": "Compartilhar encontros Steam",
+      "observation_data_details": "Com sua autorização para este personagem, o site poderá publicar SteamIDs e nomes dos jogadores encontrados, funções, eventos e resultados, anfitrião, data, duração e ping médio disponíveis. Nomes no jogo e países estimados disponíveis também podem ser publicados.",
+      "observation_data_withdraw": "Você pode retirar a autorização a qualquer momento. Novos envios param; a retirada fica pendente até confirmação do servidor. Após a confirmação, são removidas as observações ligadas a este consentimento, personagem e instalação. Relatos independentes e dados antigos não atribuíveis podem permanecer.",
+      "observation_data_required": "Ative o ranking para este personagem e conecte o Steam antes de autorizar o compartilhamento.",
+      "observation_data_allowed": "Autorizado — sincronização conforme a disponibilidade do servidor",
+      "observation_data_pending": "Exclusão aguardando confirmação do servidor.",
+      "observation_data_unavailable": "Esta configuração está indisponível no momento.",
+      "observation_data_future_only": "Somente novos encontros observados após seu consentimento poderão ser enviados. Encontros anteriores não serão enviados retroativamente.",
+      "observation_data_reconnect": "Revogação pendente: reconecte a instalação ou conta anterior. A exclusão não pode ser garantida.",
+      "observation_identity_in_use": "Para mudar de instalação, retire primeiro o consentimento de compartilhamento de encontros dos personagens afetados e aguarde a confirmação."
     },
     "html_lang": "pt-BR"
   },
@@ -4907,7 +4937,17 @@
       "overlay_info_show_recent_results": "Zielony: zwycięstwo; czerwony: porażka; biały: wynik neutralny lub nieznany. Najnowsze spotkanie jest po prawej. Brakujące spotkania nie są wyświetlane.",
       "character_preview_selected": "Wybrana postać",
       "character_profile_active": "Aktywna postać",
-      "character_slot_empty": "Puste miejsce"
+      "character_slot_empty": "Puste miejsce",
+      "observation_data_label": "Udostępnij spotkania Steam",
+      "observation_data_details": "Za zgodą dla tej postaci witryna może publikować SteamID i nazwy napotkanych graczy, ich role, zdarzenia i wyniki, gospodarza, datę, czas oraz średni ping, jeśli są dostępne. Dostępne nazwy w grze i szacowane kraje również mogą zostać opublikowane.",
+      "observation_data_withdraw": "Zgodę można wycofać w każdej chwili. Nowe wysyłki ustają, a wycofanie oczekuje na potwierdzenie serwera. Po potwierdzeniu obserwacje związane z tą zgodą, postacią i instalacją są usuwane. Niezależne zgłoszenia i starsze dane bez możliwego przypisania mogą pozostać.",
+      "observation_data_required": "Włącz ranking dla tej postaci i połącz Steam przed udostępnieniem.",
+      "observation_data_allowed": "Dozwolone — synchronizacja zależy od dostępności serwera",
+      "observation_data_pending": "Oczekiwanie na potwierdzenie usunięcia przez serwer.",
+      "observation_data_unavailable": "To ustawienie jest obecnie niedostępne.",
+      "observation_data_future_only": "Można wysłać tylko nowe spotkania zaobserwowane po wyrażeniu zgody. Wcześniejsze spotkania nie będą wysyłane wstecz.",
+      "observation_data_reconnect": "Wycofanie zgody oczekuje: połącz ponownie poprzednią instalację lub konto. Usunięcia nie można zagwarantować.",
+      "observation_identity_in_use": "Aby zmienić instalację, najpierw wycofaj zgodę na udostępnianie spotkań dla danych postaci i zaczekaj na potwierdzenie."
     },
     "html_lang": "pl"
   },
@@ -6135,7 +6175,17 @@
       "overlay_info_show_recent_results": "Зелёный: победа; красный: поражение; белый: нейтральный или неизвестный исход. Последняя встреча справа. Отсутствующие встречи не отображаются.",
       "character_preview_selected": "Выбран",
       "character_profile_active": "Активен",
-      "character_slot_empty": "Пустая ячейка"
+      "character_slot_empty": "Пустая ячейка",
+      "observation_data_label": "Публиковать встречи Steam",
+      "observation_data_details": "С согласия для этого персонажа сайт может публиковать SteamID и имена встреченных игроков, их роли, события и результаты, хоста, дату, длительность и средний пинг, если они доступны. Доступные имена в игре и предполагаемые страны также могут публиковаться.",
+      "observation_data_withdraw": "Согласие можно отозвать в любой момент. Новые отправки прекратятся; отзыв ожидает подтверждения сервера. После подтверждения удаляются наблюдения, связанные с этим согласием, персонажем и установкой. Независимые сообщения и старые данные без установленной принадлежности могут сохраниться.",
+      "observation_data_required": "Включите рейтинг для персонажа и подключите Steam перед разрешением публикации.",
+      "observation_data_allowed": "Разрешено — синхронизация зависит от доступности сервера",
+      "observation_data_pending": "Ожидается подтверждение удаления сервером.",
+      "observation_data_unavailable": "Эта настройка сейчас недоступна.",
+      "observation_data_future_only": "Могут отправляться только новые встречи, замеченные после вашего согласия. Предыдущие встречи задним числом не отправляются.",
+      "observation_data_reconnect": "Отзыв ожидает обработки: подключите прежнюю установку или учётную запись. Удаление не гарантируется.",
+      "observation_identity_in_use": "Чтобы сменить установку, сначала отзовите согласие на публикацию встреч для соответствующих персонажей и дождитесь подтверждения."
     },
     "html_lang": "ru"
   },
@@ -7363,7 +7413,17 @@
       "overlay_info_show_recent_results": "緑は勝利、赤は敗北、白は中立または結果不明です。最新の対戦は右側に表示されます。存在しない対戦は表示されません。",
       "character_preview_selected": "選択中",
       "character_profile_active": "使用中",
-      "character_slot_empty": "空きスロット"
+      "character_slot_empty": "空きスロット",
+      "observation_data_label": "Steamでの遭遇を共有",
+      "observation_data_details": "このキャラクターについて同意すると、サイトは遭遇したプレイヤーのSteam IDと名前、役割、イベントと結果、ホスト、日時、所要時間、平均pingを取得できる範囲で公開する場合があります。 利用可能なゲーム内の名前と推定された国も公開される場合があります。",
+      "observation_data_withdraw": "同意はいつでも撤回できます。新規送信は停止し、撤回はサーバーの確認まで保留されます。 確認後、この同意、キャラクター、インストールに紐づく観測は削除されます。独立した報告や帰属を特定できない過去のデータは残る場合があります。",
+      "observation_data_required": "共有を許可する前に、このキャラクターのランキングを有効にしてSteamに接続してください。",
+      "observation_data_allowed": "許可済み — 同期はサーバーの稼働状況によります",
+      "observation_data_pending": "サーバーによる削除の確認を待っています。",
+      "observation_data_unavailable": "この設定は現在利用できません。",
+      "observation_data_future_only": "同意後に観測された新しい対戦のみ送信される可能性があります。それ以前の対戦は遡って送信されません。",
+      "observation_data_reconnect": "同意の撤回は保留中です。以前のインストールまたはアカウントを再接続してください。削除は保証できません。",
+      "observation_identity_in_use": "インストールを変更するには、対象キャラクターの対戦共有への同意を先に撤回し、確認をお待ちください。"
     },
     "html_lang": "ja"
   },
@@ -8591,7 +8651,17 @@
       "overlay_info_show_recent_results": "녹색은 승리, 빨간색은 패배, 흰색은 중립 또는 미확인 결과입니다. 가장 최근의 만남이 오른쪽에 표시되며 없는 만남은 표시되지 않습니다.",
       "character_preview_selected": "선택됨",
       "character_profile_active": "활성",
-      "character_slot_empty": "빈 슬롯"
+      "character_slot_empty": "빈 슬롯",
+      "observation_data_label": "Steam 만남 공유",
+      "observation_data_details": "이 캐릭터에 대해 동의하면 사이트는 만난 플레이어의 Steam ID와 이름, 역할, 이벤트와 결과, 호스트, 날짜, 시간 및 평균 핑을 확인 가능한 경우 공개할 수 있습니다. 확인 가능한 게임 내 이름과 추정 국가도 공개될 수 있습니다.",
+      "observation_data_withdraw": "동의는 언제든 철회할 수 있습니다. 새로운 전송은 중지되며 철회는 서버 확인까지 대기합니다. 확인 후 이 동의, 캐릭터 및 설치에 연결된 관측이 삭제됩니다. 독립적인 제보와 귀속할 수 없는 이전 데이터는 남을 수 있습니다.",
+      "observation_data_required": "공유를 허용하기 전에 이 캐릭터의 순위를 활성화하고 Steam을 연결하세요.",
+      "observation_data_allowed": "허용됨 — 동기화는 서버 가용성에 따라 달라집니다",
+      "observation_data_pending": "서버의 삭제 확인을 기다리는 중입니다.",
+      "observation_data_unavailable": "이 설정은 현재 사용할 수 없습니다.",
+      "observation_data_future_only": "동의 후 관찰된 새로운 만남만 전송될 수 있습니다. 이전 만남은 소급하여 전송되지 않습니다.",
+      "observation_data_reconnect": "동의 철회 대기 중: 이전 설치 또는 계정을 다시 연결하세요. 삭제는 보장되지 않습니다.",
+      "observation_identity_in_use": "설치를 변경하려면 먼저 해당 캐릭터의 만남 공유 동의를 철회하고 확인을 기다리세요."
     },
     "html_lang": "ko"
   },
@@ -9819,7 +9889,17 @@
       "overlay_info_show_recent_results": "绿色代表胜利，红色代表失败，白色代表中立或结果不明。最近的遭遇在右侧，不存在的遭遇不会显示。",
       "character_preview_selected": "已选择",
       "character_profile_active": "当前使用",
-      "character_slot_empty": "空栏位"
+      "character_slot_empty": "空栏位",
+      "observation_data_label": "分享 Steam 遭遇",
+      "observation_data_details": "如果您同意此角色分享，网站可能公开遇到的玩家的 SteamID 和昵称、角色、事件与结果、房主、日期、时长及平均延迟（如有）。 可用的游戏内名称和估计国家也可能公开。",
+      "observation_data_withdraw": "您可以随时撤回同意。新的上传会停止；撤回将等待服务器确认。 确认后，与此同意、角色和安装关联的观察记录将被删除。独立报告及无法归属的旧记录可能保留。",
+      "observation_data_required": "允许分享前，请为此角色启用排行榜并连接 Steam。",
+      "observation_data_allowed": "已允许 — 同步取决于服务器是否可用",
+      "observation_data_pending": "正在等待服务器确认删除。",
+      "observation_data_unavailable": "此设置目前不可用。",
+      "observation_data_future_only": "只有同意后观察到的新遭遇才可能被发送。之前的遭遇不会追溯发送。",
+      "observation_data_reconnect": "撤回请求待处理：请重新连接以前的安装或账户。不保证能够删除。",
+      "observation_identity_in_use": "要更换安装，请先撤回相关角色的遭遇分享同意，并等待确认。"
     },
     "html_lang": "zh-Hans"
   },
@@ -11047,7 +11127,17 @@
       "overlay_info_show_recent_results": "綠色代表勝利，紅色代表失敗，白色代表中立或結果不明。最近的遭遇在右側，不存在的遭遇不會顯示。",
       "character_preview_selected": "已選擇",
       "character_profile_active": "目前使用",
-      "character_slot_empty": "空欄位"
+      "character_slot_empty": "空欄位",
+      "observation_data_label": "分享 Steam 遭遇",
+      "observation_data_details": "若您同意此角色分享，網站可能公開遇到玩家的 SteamID 和名稱、角色、事件與結果、房主、日期、時長及平均延遲（若有）。 可用的遊戲內名稱和估計國家也可能公開。",
+      "observation_data_withdraw": "您可以隨時撤回同意。新的上傳會停止；撤回將等待伺服器確認。 確認後，與此同意、角色和安裝相關的觀測紀錄將被刪除。獨立回報及無法歸屬的舊紀錄可能保留。",
+      "observation_data_required": "允許分享前，請為此角色啟用排行榜並連接 Steam。",
+      "observation_data_allowed": "已允許 — 同步取決於伺服器是否可用",
+      "observation_data_pending": "正在等待伺服器確認刪除。",
+      "observation_data_unavailable": "此設定目前無法使用。",
+      "observation_data_future_only": "只有同意後觀察到的新遭遇才可能被傳送。先前的遭遇不會追溯傳送。",
+      "observation_data_reconnect": "撤回請求待處理：請重新連接先前的安裝或帳戶。不保證能夠刪除。",
+      "observation_identity_in_use": "若要更換安裝，請先撤回相關角色的遭遇分享同意，並等待確認。"
     },
     "html_lang": "zh-Hant"
   },
@@ -12275,7 +12365,17 @@
       "overlay_info_show_recent_results": "สีเขียวคือชนะ สีแดงคือแพ้ สีขาวคือผลเป็นกลางหรือไม่ทราบ การพบล่าสุดอยู่ทางขวา และจะไม่แสดงการพบที่ไม่มี",
       "character_preview_selected": "เลือกแล้ว",
       "character_profile_active": "ใช้งานอยู่",
-      "character_slot_empty": "ช่องว่าง"
+      "character_slot_empty": "ช่องว่าง",
+      "observation_data_label": "แชร์การพบผู้เล่น Steam",
+      "observation_data_details": "หากคุณยินยอมสำหรับตัวละครนี้ เว็บไซต์อาจเผยแพร่ SteamID และชื่อผู้เล่นที่พบ บทบาท เหตุการณ์และผลลัพธ์ โฮสต์ วันที่ ระยะเวลา และค่า ping เฉลี่ยเมื่อมีข้อมูล ชื่อในเกมและประเทศที่ประมาณได้ซึ่งมีข้อมูลอาจถูกเผยแพร่ด้วย",
+      "observation_data_withdraw": "คุณถอนความยินยอมได้ทุกเมื่อ การส่งใหม่จะหยุด และคำขอถอนจะรอการยืนยันจากเซิร์ฟเวอร์ หลังยืนยัน การสังเกตที่เชื่อมกับความยินยอม ตัวละคร และการติดตั้งนี้จะถูกลบ รายงานอิสระและข้อมูลเก่าที่ระบุเจ้าของไม่ได้อาจยังคงอยู่",
+      "observation_data_required": "เปิดใช้ตารางอันดับสำหรับตัวละครนี้และเชื่อมต่อ Steam ก่อนอนุญาตการแชร์",
+      "observation_data_allowed": "อนุญาตแล้ว — การซิงก์ขึ้นอยู่กับความพร้อมของเซิร์ฟเวอร์",
+      "observation_data_pending": "กำลังรอเซิร์ฟเวอร์ยืนยันการลบ",
+      "observation_data_unavailable": "การตั้งค่านี้ไม่พร้อมใช้งานในขณะนี้",
+      "observation_data_future_only": "อาจส่งเฉพาะการพบกันใหม่ที่สังเกตหลังจากคุณยินยอมเท่านั้น การพบกันก่อนหน้าจะไม่ถูกส่งย้อนหลัง",
+      "observation_data_reconnect": "การถอนความยินยอมรอดำเนินการ: โปรดเชื่อมต่อการติดตั้งหรือบัญชีเดิมอีกครั้ง ไม่สามารถรับประกันการลบได้",
+      "observation_identity_in_use": "หากต้องการเปลี่ยนการติดตั้ง ให้ถอนความยินยอมแชร์การพบกันของตัวละครที่เกี่ยวข้องก่อน แล้วรอการยืนยัน"
     },
     "html_lang": "th"
   },
@@ -13503,7 +13603,17 @@
       "overlay_info_show_recent_results": "الأخضر فوز، والأحمر هزيمة، والأبيض نتيجة محايدة أو غير محددة. أحدث مواجهة على اليمين، ولا تظهر المواجهات غير الموجودة.",
       "character_preview_selected": "محدد",
       "character_profile_active": "نشط",
-      "character_slot_empty": "خانة فارغة"
+      "character_slot_empty": "خانة فارغة",
+      "observation_data_label": "مشاركة لقاءات Steam",
+      "observation_data_details": "بموافقتك لهذه الشخصية، قد ينشر الموقع معرّفات Steam وأسماء اللاعبين الذين قابلتهم وأدوارهم والأحداث والنتائج والمضيف والتاريخ والمدة ومتوسط التأخير عند توفرها. قد تُنشر أيضًا أسماء اللعب والبلدان المقدّرة عند توفرها.",
+      "observation_data_withdraw": "يمكنك سحب موافقتك في أي وقت. تتوقف عمليات الإرسال الجديدة ويبقى السحب قيد الانتظار حتى تأكيد الخادم. بعد التأكيد تُحذف الملاحظات المرتبطة بهذه الموافقة والشخصية والتثبيت. قد تبقى البلاغات المستقلة والبيانات القديمة التي يتعذر إسنادها.",
+      "observation_data_required": "فعّل التصنيف لهذه الشخصية واربط Steam قبل السماح بالمشاركة.",
+      "observation_data_allowed": "مسموح — تعتمد المزامنة على توفر الخادم",
+      "observation_data_pending": "بانتظار تأكيد الحذف من الخادم.",
+      "observation_data_unavailable": "هذا الإعداد غير متاح حالياً.",
+      "observation_data_future_only": "قد تُرسل فقط اللقاءات الجديدة التي رُصدت بعد موافقتك. لن تُرسل اللقاءات السابقة بأثر رجعي.",
+      "observation_data_reconnect": "طلب السحب قيد الانتظار: أعد توصيل التثبيت أو الحساب السابق. لا يمكن ضمان الحذف.",
+      "observation_identity_in_use": "لتغيير التثبيت، اسحب أولاً موافقة مشاركة اللقاءات للشخصيات المعنية وانتظر التأكيد."
     },
     "html_lang": "ar"
   },
@@ -14731,7 +14841,17 @@
       "overlay_info_show_recent_results": "Green: victory; red: defeat; white: neutral or undetermined outcome. The most recent encounter is on the right. Missing encounters are not shown.",
       "character_preview_selected": "Selected",
       "character_profile_active": "Active",
-      "character_slot_empty": "Empty slot"
+      "character_slot_empty": "Empty slot",
+      "observation_data_label": "Share Steam encounters",
+      "observation_data_details": "With your consent for this character, the site may publish the Steam IDs and names of encountered players, their roles, events and results, the host, date, duration and average ping when available. Available in-game names and estimated countries may also be published.",
+      "observation_data_withdraw": "You can withdraw consent at any time. New uploads stop; the withdrawal remains pending until the server confirms it. After confirmation, observations linked to this consent, character and installation are removed. Independent reports and older records that cannot be attributed may remain.",
+      "observation_data_required": "Enable the leaderboard for this character and connect Steam before allowing this sharing.",
+      "observation_data_allowed": "Allowed — sync depends on server availability",
+      "observation_data_pending": "Deletion is awaiting server confirmation.",
+      "observation_data_unavailable": "This setting is currently unavailable.",
+      "observation_data_future_only": "Only new encounters observed after your consent may be sent. Earlier encounters will not be sent retroactively.",
+      "observation_data_reconnect": "Withdrawal pending: reconnect the previous installation or account. Deletion cannot be guaranteed.",
+      "observation_identity_in_use": "To change installations, first withdraw encounter sharing consent for the affected characters and wait for confirmation."
     },
     "html_lang": "en"
   },
@@ -15959,7 +16079,17 @@
       "overlay_info_show_recent_results": "Verde: victoria; rojo: derrota; blanco: resultado neutral o indeterminado. El encuentro más reciente está a la derecha. Los encuentros inexistentes no se muestran.",
       "character_preview_selected": "Seleccionado",
       "character_profile_active": "Activo",
-      "character_slot_empty": "Espacio vacío"
+      "character_slot_empty": "Espacio vacío",
+      "observation_data_label": "Compartir encuentros de Steam",
+      "observation_data_details": "Con tu consentimiento para este personaje, el sitio podrá publicar los SteamID y nombres de los jugadores encontrados, sus roles, eventos y resultados, anfitrión, fecha, duración y ping medio disponibles. También pueden publicarse los nombres en juego y países estimados disponibles.",
+      "observation_data_withdraw": "Puedes retirar tu consentimiento en cualquier momento. Se detienen los nuevos envíos y la retirada queda pendiente hasta la confirmación del servidor. Tras la confirmación se eliminan las observaciones vinculadas a este consentimiento, personaje e instalación. Pueden permanecer los informes independientes y los datos antiguos no atribuibles.",
+      "observation_data_required": "Activa la clasificación para este personaje y conecta Steam antes de autorizar la publicación.",
+      "observation_data_allowed": "Autorizado — la sincronización depende de la disponibilidad del servidor",
+      "observation_data_pending": "La eliminación espera confirmación del servidor.",
+      "observation_data_unavailable": "Este ajuste no está disponible en este momento.",
+      "observation_data_future_only": "Solo podrán enviarse los nuevos encuentros observados después de tu consentimiento. Los encuentros anteriores no se enviarán retroactivamente.",
+      "observation_data_reconnect": "Retirada pendiente: vuelve a conectar la instalación o cuenta anterior. No se puede garantizar la eliminación.",
+      "observation_identity_in_use": "Para cambiar de instalación, retira primero el consentimiento para compartir encuentros de los personajes afectados y espera la confirmación."
     },
     "html_lang": "es-ES"
   },
@@ -17187,7 +17317,17 @@
       "overlay_info_show_recent_results": "Verde: victoria; rojo: derrota; blanco: resultado neutral o indeterminado. El encuentro más reciente está a la derecha. Los encuentros inexistentes no se muestran.",
       "character_preview_selected": "Seleccionado",
       "character_profile_active": "Activo",
-      "character_slot_empty": "Espacio vacío"
+      "character_slot_empty": "Espacio vacío",
+      "observation_data_label": "Compartir encuentros de Steam",
+      "observation_data_details": "Con tu consentimiento para este personaje, el sitio podrá publicar los SteamID y nombres de los jugadores encontrados, sus roles, eventos y resultados, anfitrión, fecha, duración y ping promedio disponibles. También pueden publicarse los nombres en juego y países estimados disponibles.",
+      "observation_data_withdraw": "Puedes retirar tu consentimiento en cualquier momento. Se detienen los nuevos envíos y el retiro queda pendiente hasta la confirmación del servidor. Tras la confirmación se eliminan las observaciones vinculadas a este consentimiento, personaje e instalación. Pueden permanecer los reportes independientes y los datos antiguos no atribuibles.",
+      "observation_data_required": "Activa la clasificación para este personaje y conecta Steam antes de autorizar la publicación.",
+      "observation_data_allowed": "Autorizado — la sincronización depende de la disponibilidad del servidor",
+      "observation_data_pending": "La eliminación espera confirmación del servidor.",
+      "observation_data_unavailable": "Esta configuración no está disponible en este momento.",
+      "observation_data_future_only": "Solo podrán enviarse los nuevos encuentros observados después de tu consentimiento. Los encuentros anteriores no se enviarán retroactivamente.",
+      "observation_data_reconnect": "Retiro pendiente: vuelve a conectar la instalación o cuenta anterior. No se puede garantizar la eliminación.",
+      "observation_identity_in_use": "Para cambiar de instalación, retira primero el consentimiento para compartir encuentros de los personajes afectados y espera la confirmación."
     },
     "html_lang": "es-419"
   },
@@ -18415,7 +18555,17 @@
       "overlay_info_show_recent_results": "Groen: overwinning; rood: nederlaag; wit: neutrale of onbekende uitkomst. De nieuwste ontmoeting staat rechts. Ontbrekende ontmoetingen worden niet getoond.",
       "character_preview_selected": "Geselecteerd",
       "character_profile_active": "Actief",
-      "character_slot_empty": "Leeg vak"
+      "character_slot_empty": "Leeg vak",
+      "observation_data_label": "Steam-ontmoetingen delen",
+      "observation_data_details": "Met je toestemming voor dit personage kan de site Steam-ID’s en namen van ontmoete spelers, hun rollen, gebeurtenissen en resultaten, de host, datum, duur en gemiddelde ping publiceren wanneer beschikbaar. Beschikbare spelnamen en geschatte landen kunnen ook worden gepubliceerd.",
+      "observation_data_withdraw": "Je kunt toestemming altijd intrekken. Nieuwe verzendingen stoppen; de intrekking wacht op bevestiging door de server. Na bevestiging worden waarnemingen gekoppeld aan deze toestemming, dit personage en deze installatie verwijderd. Onafhankelijke meldingen en oudere niet-toewijsbare gegevens kunnen blijven bestaan.",
+      "observation_data_required": "Schakel de ranglijst voor dit personage in en verbind Steam voordat je delen toestaat.",
+      "observation_data_allowed": "Toegestaan — synchronisatie hangt af van serverbeschikbaarheid",
+      "observation_data_pending": "Wachten op bevestiging van verwijdering door de server.",
+      "observation_data_unavailable": "Deze instelling is momenteel niet beschikbaar.",
+      "observation_data_future_only": "Alleen nieuwe ontmoetingen die na je toestemming zijn waargenomen, kunnen worden verzonden. Eerdere ontmoetingen worden niet achteraf verzonden.",
+      "observation_data_reconnect": "Intrekking in behandeling: verbind de vorige installatie of het vorige account opnieuw. Verwijdering kan niet worden gegarandeerd.",
+      "observation_identity_in_use": "Om van installatie te veranderen, trek je eerst de toestemming voor het delen van ontmoetingen voor de betrokken personages in en wacht je op bevestiging."
     },
     "html_lang": "nl"
   },
@@ -19643,7 +19793,17 @@
       "overlay_info_show_recent_results": "Yeşil: galibiyet; kırmızı: yenilgi; beyaz: tarafsız veya belirsiz sonuç. En son karşılaşma sağdadır. Eksik karşılaşmalar gösterilmez.",
       "character_preview_selected": "Seçildi",
       "character_profile_active": "Etkin",
-      "character_slot_empty": "Boş yuva"
+      "character_slot_empty": "Boş yuva",
+      "observation_data_label": "Steam karşılaşmalarını paylaş",
+      "observation_data_details": "Bu karakter için onayınızla site, karşılaşılan oyuncuların SteamID ve adlarını, rollerini, olay ve sonuçlarını, ev sahibini, tarih, süre ve ortalama pingi mevcut olduğunda yayımlayabilir. Mevcut oyun içi adlar ve tahmini ülkeler de yayımlanabilir.",
+      "observation_data_withdraw": "Onayınızı istediğiniz zaman geri çekebilirsiniz. Yeni gönderimler durur; geri çekme sunucu onayına kadar bekler. Onaydan sonra bu izne, karaktere ve kuruluma bağlı gözlemler silinir. Bağımsız bildirimler ve ilişkilendirilemeyen eski veriler kalabilir.",
+      "observation_data_required": "Paylaşmaya izin vermeden önce bu karakterin sıralamasını etkinleştirin ve Steam’i bağlayın.",
+      "observation_data_allowed": "İzin verildi — eşitleme sunucunun kullanılabilirliğine bağlıdır",
+      "observation_data_pending": "Silme işlemi için sunucu onayı bekleniyor.",
+      "observation_data_unavailable": "Bu ayar şu anda kullanılamıyor.",
+      "observation_data_future_only": "Yalnızca onayınızdan sonra gözlemlenen yeni karşılaşmalar gönderilebilir. Önceki karşılaşmalar geriye dönük olarak gönderilmez.",
+      "observation_data_reconnect": "Geri çekme bekliyor: önceki kurulumu veya hesabı yeniden bağlayın. Silme garanti edilemez.",
+      "observation_identity_in_use": "Kurulumu değiştirmek için önce ilgili karakterlerin karşılaşma paylaşımı onayını geri çekin ve onayı bekleyin."
     },
     "html_lang": "tr"
   },
@@ -20871,7 +21031,17 @@
       "overlay_info_show_recent_results": "Зелений: перемога; червоний: поразка; білий: нейтральний або невідомий результат. Остання зустріч праворуч. Відсутні зустрічі не показуються.",
       "character_preview_selected": "Вибрано",
       "character_profile_active": "Активний",
-      "character_slot_empty": "Порожня комірка"
+      "character_slot_empty": "Порожня комірка",
+      "observation_data_label": "Поширювати зустрічі Steam",
+      "observation_data_details": "За вашою згодою для цього персонажа сайт може публікувати SteamID та імена зустрінутих гравців, їхні ролі, події та результати, хоста, дату, тривалість і середній пінг, якщо вони доступні. Доступні ігрові імена й приблизні країни також можуть публікуватися.",
+      "observation_data_withdraw": "Згоду можна відкликати будь-коли. Нові надсилання припиняються; відкликання очікує підтвердження сервера. Після підтвердження спостереження, пов’язані з цією згодою, персонажем та установкою, видаляються. Незалежні повідомлення і старі дані без визначеної належності можуть залишитися.",
+      "observation_data_required": "Перш ніж дозволити поширення, увімкніть рейтинг для персонажа та підключіть Steam.",
+      "observation_data_allowed": "Дозволено — синхронізація залежить від доступності сервера",
+      "observation_data_pending": "Очікується підтвердження видалення сервером.",
+      "observation_data_unavailable": "Цей параметр зараз недоступний.",
+      "observation_data_future_only": "Можуть надсилатися лише нові зустрічі, помічені після вашої згоди. Попередні зустрічі заднім числом не надсилаються.",
+      "observation_data_reconnect": "Відкликання очікує обробки: повторно підключіть попереднє встановлення або обліковий запис. Видалення не гарантовано.",
+      "observation_identity_in_use": "Щоб змінити встановлення, спочатку відкличте згоду на поширення зустрічей для відповідних персонажів і дочекайтеся підтвердження."
     },
     "html_lang": "uk"
   },
@@ -22099,7 +22269,17 @@
       "overlay_info_show_recent_results": "Zelená: vítězství; červená: porážka; bílá: neutrální nebo neurčený výsledek. Nejnovější setkání je vpravo. Chybějící setkání se nezobrazují.",
       "character_preview_selected": "Vybráno",
       "character_profile_active": "Aktivní",
-      "character_slot_empty": "Prázdná pozice"
+      "character_slot_empty": "Prázdná pozice",
+      "observation_data_label": "Sdílet setkání ve službě Steam",
+      "observation_data_details": "S vaším souhlasem pro tuto postavu může web zveřejnit SteamID a jména potkaných hráčů, jejich role, události a výsledky, hostitele, datum, délku a průměrný ping, jsou-li dostupné. Mohou být zveřejněna také dostupná herní jména a odhadované země.",
+      "observation_data_withdraw": "Souhlas lze kdykoli odvolat. Nová odesílání se zastaví a odvolání čeká na potvrzení serveru. Po potvrzení se odstraní pozorování spojená s tímto souhlasem, postavou a instalací. Nezávislá hlášení a starší nepřiřaditelné údaje mohou zůstat.",
+      "observation_data_required": "Před povolením sdílení zapněte žebříček pro tuto postavu a připojte Steam.",
+      "observation_data_allowed": "Povoleno — synchronizace závisí na dostupnosti serveru",
+      "observation_data_pending": "Čeká se na potvrzení odstranění serverem.",
+      "observation_data_unavailable": "Toto nastavení nyní není dostupné.",
+      "observation_data_future_only": "Odeslat lze pouze nová setkání zaznamenaná po vašem souhlasu. Předchozí setkání nebudou odeslána zpětně.",
+      "observation_data_reconnect": "Odvolání čeká na vyřízení: znovu připojte předchozí instalaci nebo účet. Smazání nelze zaručit.",
+      "observation_identity_in_use": "Před změnou instalace nejprve odvolejte souhlas se sdílením setkání u dotčených postav a počkejte na potvrzení."
     },
     "html_lang": "cs"
   },
@@ -23327,7 +23507,17 @@
       "overlay_info_show_recent_results": "Verde: victorie; roșu: înfrângere; alb: rezultat neutru sau nedeterminat. Cea mai recentă întâlnire este în dreapta. Întâlnirile inexistente nu sunt afișate.",
       "character_preview_selected": "Selectat",
       "character_profile_active": "Activ",
-      "character_slot_empty": "Slot gol"
+      "character_slot_empty": "Slot gol",
+      "observation_data_label": "Partajează întâlnirile Steam",
+      "observation_data_details": "Cu acordul tău pentru acest personaj, site-ul poate publica SteamID-urile și numele jucătorilor întâlniți, rolurile, evenimentele și rezultatele, gazda, data, durata și pingul mediu disponibile. Pot fi publicate și numele din joc și țările estimate disponibile.",
+      "observation_data_withdraw": "Îți poți retrage acordul oricând. Noile trimiteri se opresc; retragerea rămâne în așteptare până la confirmarea serverului. După confirmare sunt șterse observațiile asociate acestui acord, personaj și instalări. Raportările independente și datele vechi neatribuibile pot rămâne.",
+      "observation_data_required": "Activează clasamentul pentru acest personaj și conectează Steam înainte de partajare.",
+      "observation_data_allowed": "Permis — sincronizarea depinde de disponibilitatea serverului",
+      "observation_data_pending": "Se așteaptă confirmarea ștergerii de la server.",
+      "observation_data_unavailable": "Această setare nu este disponibilă momentan.",
+      "observation_data_future_only": "Pot fi trimise doar întâlnirile noi observate după acordul tău. Întâlnirile anterioare nu vor fi trimise retroactiv.",
+      "observation_data_reconnect": "Retragere în așteptare: reconectează instalarea sau contul anterior. Ștergerea nu poate fi garantată.",
+      "observation_identity_in_use": "Pentru a schimba instalarea, retrage mai întâi acordul de partajare a întâlnirilor pentru personajele vizate și așteaptă confirmarea."
     },
     "html_lang": "ro"
   },
@@ -24555,7 +24745,17 @@
       "overlay_info_show_recent_results": "Zöld: győzelem; piros: vereség; fehér: semleges vagy ismeretlen eredmény. A legutóbbi találkozás jobbra látható. A hiányzó találkozások nem jelennek meg.",
       "character_preview_selected": "Kiválasztva",
       "character_profile_active": "Aktív",
-      "character_slot_empty": "Üres hely"
+      "character_slot_empty": "Üres hely",
+      "observation_data_label": "Steam-találkozások megosztása",
+      "observation_data_details": "A karakterre adott hozzájárulásoddal az oldal közzéteheti a megismert játékosok SteamID-ját és nevét, szerepét, eseményeit és eredményeit, a házigazdát, dátumot, időtartamot és átlagos pinget, ha rendelkezésre állnak. Az elérhető játékon belüli nevek és becsült országok is közzétehetők.",
+      "observation_data_withdraw": "A hozzájárulás bármikor visszavonható. Az új küldések leállnak; a visszavonás a szerver megerősítéséig függőben marad. A megerősítés után az ehhez a hozzájáruláshoz, karakterhez és telepítéshez kapcsolódó megfigyelések törlődnek. A független jelentések és nem hozzárendelhető régi adatok megmaradhatnak.",
+      "observation_data_required": "Engedélyezd a ranglistát ehhez a karakterhez és csatlakoztasd a Steamet a megosztás előtt.",
+      "observation_data_allowed": "Engedélyezve — a szinkronizálás a szerver elérhetőségétől függ",
+      "observation_data_pending": "A törlés szerveres visszaigazolásra vár.",
+      "observation_data_unavailable": "Ez a beállítás jelenleg nem érhető el.",
+      "observation_data_future_only": "Csak a hozzájárulás után észlelt új találkozások küldhetők el. A korábbi találkozások nem kerülnek utólag elküldésre.",
+      "observation_data_reconnect": "A visszavonás függőben: csatlakoztasd újra a korábbi telepítést vagy fiókot. A törlés nem garantálható.",
+      "observation_identity_in_use": "A telepítés módosításához előbb vond vissza az érintett karakterek találkozásainak megosztásához adott hozzájárulást, és várd meg a megerősítést."
     },
     "html_lang": "hu"
   },
@@ -25783,7 +25983,17 @@
       "overlay_info_show_recent_results": "Πράσινο: νίκη· κόκκινο: ήττα· λευκό: ουδέτερο ή άγνωστο αποτέλεσμα. Η πιο πρόσφατη συνάντηση είναι δεξιά. Οι ανύπαρκτες συναντήσεις δεν εμφανίζονται.",
       "character_preview_selected": "Επιλεγμένο",
       "character_profile_active": "Ενεργό",
-      "character_slot_empty": "Κενή θέση"
+      "character_slot_empty": "Κενή θέση",
+      "observation_data_label": "Κοινοποίηση συναντήσεων Steam",
+      "observation_data_details": "Με τη συγκατάθεσή σας για αυτόν τον χαρακτήρα, ο ιστότοπος μπορεί να δημοσιεύει SteamID και ονόματα παικτών που συναντήσατε, ρόλους, συμβάντα και αποτελέσματα, οικοδεσπότη, ημερομηνία, διάρκεια και μέσο ping όταν είναι διαθέσιμα. Μπορούν επίσης να δημοσιευτούν διαθέσιμα ονόματα παιχνιδιού και εκτιμώμενες χώρες.",
+      "observation_data_withdraw": "Μπορείτε να ανακαλέσετε τη συγκατάθεση οποτεδήποτε. Οι νέες αποστολές σταματούν και η ανάκληση εκκρεμεί έως την επιβεβαίωση του διακομιστή. Μετά την επιβεβαίωση διαγράφονται οι παρατηρήσεις που συνδέονται με αυτή τη συγκατάθεση, τον χαρακτήρα και την εγκατάσταση. Ανεξάρτητες αναφορές και παλιά μη αποδιδόμενα δεδομένα μπορεί να παραμείνουν.",
+      "observation_data_required": "Ενεργοποιήστε την κατάταξη για τον χαρακτήρα και συνδέστε το Steam πριν επιτρέψετε την κοινοποίηση.",
+      "observation_data_allowed": "Επιτρέπεται — ο συγχρονισμός εξαρτάται από τη διαθεσιμότητα του διακομιστή",
+      "observation_data_pending": "Αναμένεται επιβεβαίωση διαγραφής από τον διακομιστή.",
+      "observation_data_unavailable": "Αυτή η ρύθμιση δεν είναι διαθέσιμη προς το παρόν.",
+      "observation_data_future_only": "Μόνο νέες συναντήσεις που καταγράφηκαν μετά τη συγκατάθεσή σας μπορούν να σταλούν. Οι προηγούμενες συναντήσεις δεν αποστέλλονται αναδρομικά.",
+      "observation_data_reconnect": "Η ανάκληση εκκρεμεί: επανασυνδέστε την προηγούμενη εγκατάσταση ή λογαριασμό. Η διαγραφή δεν μπορεί να εγγυηθεί.",
+      "observation_identity_in_use": "Για να αλλάξετε εγκατάσταση, ανακαλέστε πρώτα τη συγκατάθεση κοινοποίησης συναντήσεων για τους σχετικούς χαρακτήρες και περιμένετε επιβεβαίωση."
     },
     "html_lang": "el"
   },
@@ -27011,7 +27221,17 @@
       "overlay_info_show_recent_results": "Hijau: menang; merah: kalah; putih: hasil netral atau tidak diketahui. Pertemuan terbaru ada di kanan. Pertemuan yang tidak ada tidak ditampilkan.",
       "character_preview_selected": "Dipilih",
       "character_profile_active": "Aktif",
-      "character_slot_empty": "Slot kosong"
+      "character_slot_empty": "Slot kosong",
+      "observation_data_label": "Bagikan pertemuan Steam",
+      "observation_data_details": "Dengan persetujuan untuk karakter ini, situs dapat memublikasikan SteamID dan nama pemain yang ditemui, peran, peristiwa dan hasil, tuan rumah, tanggal, durasi, serta ping rata-rata jika tersedia. Nama dalam game dan perkiraan negara yang tersedia juga dapat dipublikasikan.",
+      "observation_data_withdraw": "Anda dapat menarik persetujuan kapan saja. Pengiriman baru berhenti; penarikan menunggu konfirmasi server. Setelah dikonfirmasi, pengamatan yang terkait dengan persetujuan, karakter, dan instalasi ini dihapus. Laporan independen dan data lama yang tidak dapat dikaitkan mungkin tetap ada.",
+      "observation_data_required": "Aktifkan papan peringkat untuk karakter ini dan hubungkan Steam sebelum mengizinkan pembagian.",
+      "observation_data_allowed": "Diizinkan — sinkronisasi bergantung pada ketersediaan server",
+      "observation_data_pending": "Menunggu konfirmasi penghapusan dari server.",
+      "observation_data_unavailable": "Pengaturan ini saat ini tidak tersedia.",
+      "observation_data_future_only": "Hanya pertemuan baru yang diamati setelah persetujuan Anda yang dapat dikirim. Pertemuan sebelumnya tidak akan dikirim secara retroaktif.",
+      "observation_data_reconnect": "Pencabutan tertunda: hubungkan kembali instalasi atau akun sebelumnya. Penghapusan tidak dapat dijamin.",
+      "observation_identity_in_use": "Untuk mengganti instalasi, cabut terlebih dahulu persetujuan berbagi pertemuan untuk karakter terkait dan tunggu konfirmasi."
     },
     "html_lang": "id"
   },
@@ -28239,7 +28459,17 @@
       "overlay_info_show_recent_results": "Xanh: thắng; đỏ: thua; trắng: kết quả trung lập hoặc chưa xác định. Lần gần nhất ở bên phải. Các lần không có dữ liệu sẽ không hiển thị.",
       "character_preview_selected": "Đã chọn",
       "character_profile_active": "Đang dùng",
-      "character_slot_empty": "Ô trống"
+      "character_slot_empty": "Ô trống",
+      "observation_data_label": "Chia sẻ các lần gặp trên Steam",
+      "observation_data_details": "Với sự đồng ý cho nhân vật này, trang web có thể công khai SteamID và tên người chơi đã gặp, vai trò, sự kiện và kết quả, chủ phòng, ngày, thời lượng và ping trung bình khi có dữ liệu. Tên trong trò chơi và quốc gia ước tính khi có cũng có thể được công khai.",
+      "observation_data_withdraw": "Bạn có thể rút lại đồng ý bất cứ lúc nào. Các lượt gửi mới dừng lại; yêu cầu rút chờ máy chủ xác nhận. Sau khi xác nhận, các quan sát liên quan đến đồng ý, nhân vật và bản cài đặt này sẽ bị xóa. Báo cáo độc lập và dữ liệu cũ không thể xác định nguồn có thể vẫn còn.",
+      "observation_data_required": "Bật bảng xếp hạng cho nhân vật và kết nối Steam trước khi cho phép chia sẻ.",
+      "observation_data_allowed": "Đã cho phép — đồng bộ tùy theo trạng thái máy chủ",
+      "observation_data_pending": "Đang chờ máy chủ xác nhận xóa.",
+      "observation_data_unavailable": "Cài đặt này hiện không khả dụng.",
+      "observation_data_future_only": "Chỉ những lần gặp mới được ghi nhận sau khi bạn đồng ý mới có thể được gửi. Các lần gặp trước đó sẽ không được gửi hồi tố.",
+      "observation_data_reconnect": "Việc rút lại đang chờ xử lý: hãy kết nối lại bản cài đặt hoặc tài khoản trước đó. Không thể đảm bảo việc xóa.",
+      "observation_identity_in_use": "Để đổi bản cài đặt, trước tiên hãy rút lại đồng ý chia sẻ các lần gặp của những nhân vật liên quan và chờ xác nhận."
     },
     "html_lang": "vi"
   },
@@ -29467,7 +29697,17 @@
       "overlay_info_show_recent_results": "हरा: जीत; लाल: हार; सफेद: तटस्थ या अज्ञात परिणाम। सबसे हाल की मुठभेड़ दाईं ओर है। अनुपस्थित मुठभेड़ें नहीं दिखाई जातीं।",
       "character_preview_selected": "चयनित",
       "character_profile_active": "सक्रिय",
-      "character_slot_empty": "खाली स्थान"
+      "character_slot_empty": "खाली स्थान",
+      "observation_data_label": "Steam मुलाकातें साझा करें",
+      "observation_data_details": "इस पात्र के लिए आपकी सहमति से साइट मिले हुए खिलाड़ियों की SteamID और नाम, भूमिकाएं, घटनाएं और परिणाम, मेजबान, तारीख, अवधि और उपलब्ध औसत पिंग प्रकाशित कर सकती है। उपलब्ध गेम नाम और अनुमानित देश भी प्रकाशित हो सकते हैं।",
+      "observation_data_withdraw": "आप कभी भी सहमति वापस ले सकते हैं। नए भेजे जाने बंद होंगे; वापसी सर्वर की पुष्टि तक लंबित रहेगी। पुष्टि के बाद इस सहमति, पात्र और इंस्टॉलेशन से जुड़े अवलोकन हटा दिए जाते हैं। स्वतंत्र रिपोर्ट और पुराने असंबद्ध डेटा बने रह सकते हैं।",
+      "observation_data_required": "साझा करने से पहले इस पात्र की रैंकिंग चालू करें और Steam कनेक्ट करें।",
+      "observation_data_allowed": "अनुमति दी गई — सिंक सर्वर की उपलब्धता पर निर्भर है",
+      "observation_data_pending": "सर्वर से हटाने की पुष्टि की प्रतीक्षा है।",
+      "observation_data_unavailable": "यह सेटिंग अभी उपलब्ध नहीं है।",
+      "observation_data_future_only": "केवल आपकी सहमति के बाद देखी गई नई मुलाकातें भेजी जा सकती हैं। पिछली मुलाकातें पूर्वव्यापी रूप से नहीं भेजी जाएंगी।",
+      "observation_data_reconnect": "सहमति वापसी लंबित है: पिछला इंस्टॉलेशन या खाता फिर से जोड़ें। डेटा हटने की गारंटी नहीं दी जा सकती।",
+      "observation_identity_in_use": "इंस्टॉलेशन बदलने के लिए पहले संबंधित पात्रों की मुलाकातें साझा करने की सहमति वापस लें और पुष्टि की प्रतीक्षा करें।"
     },
     "html_lang": "hi"
   },
@@ -30695,7 +30935,17 @@
       "overlay_info_show_recent_results": "Grön: seger; röd: förlust; vit: neutralt eller okänt resultat. Det senaste mötet visas till höger. Saknade möten visas inte.",
       "character_preview_selected": "Vald",
       "character_profile_active": "Aktiv",
-      "character_slot_empty": "Tom plats"
+      "character_slot_empty": "Tom plats",
+      "observation_data_label": "Dela Steam-möten",
+      "observation_data_details": "Med ditt samtycke för denna figur kan webbplatsen publicera Steam-ID och namn för spelare du mött, deras roller, händelser och resultat, värd, datum, längd och genomsnittlig ping när de finns. Tillgängliga spelnamn och uppskattade länder kan också publiceras.",
+      "observation_data_withdraw": "Du kan återkalla samtycket när som helst. Nya överföringar stoppas och återkallelsen väntar på serverns bekräftelse. Efter bekräftelse tas observationer kopplade till detta samtycke, figuren och installationen bort. Oberoende rapporter och äldre data som inte kan härledas kan finnas kvar.",
+      "observation_data_required": "Aktivera topplistan för figuren och anslut Steam innan du tillåter delning.",
+      "observation_data_allowed": "Tillåtet — synkronisering beror på serverns tillgänglighet",
+      "observation_data_pending": "Radering väntar på bekräftelse från servern.",
+      "observation_data_unavailable": "Den här inställningen är inte tillgänglig just nu.",
+      "observation_data_future_only": "Endast nya möten som observeras efter ditt samtycke kan skickas. Tidigare möten skickas inte i efterhand.",
+      "observation_data_reconnect": "Återkallelsen väntar: anslut den tidigare installationen eller det tidigare kontot igen. Radering kan inte garanteras.",
+      "observation_identity_in_use": "För att byta installation, återkalla först samtycket till att dela möten för berörda figurer och vänta på bekräftelse."
     },
     "html_lang": "sv"
   },
@@ -31923,7 +32173,17 @@
       "overlay_info_show_recent_results": "Grøn: sejr; rød: nederlag; hvid: neutralt eller ukendt resultat. Det seneste møde står til højre. Manglende møder vises ikke.",
       "character_preview_selected": "Valgt",
       "character_profile_active": "Aktiv",
-      "character_slot_empty": "Tom plads"
+      "character_slot_empty": "Tom plads",
+      "observation_data_label": "Del Steam-møder",
+      "observation_data_details": "Med dit samtykke for denne figur kan siden offentliggøre Steam-id og navne på mødte spillere, roller, hændelser og resultater, vært, dato, varighed og gennemsnitlig ping, når de er tilgængelige. Tilgængelige spilnavne og anslåede lande kan også offentliggøres.",
+      "observation_data_withdraw": "Du kan til enhver tid trække samtykket tilbage. Nye afsendelser stopper, og tilbagetrækningen afventer serverens bekræftelse. Efter bekræftelse slettes observationer knyttet til dette samtykke, figuren og installationen. Uafhængige indberetninger og ældre data, der ikke kan tilskrives, kan forblive.",
+      "observation_data_required": "Aktivér ranglisten for figuren, og tilslut Steam, før du tillader deling.",
+      "observation_data_allowed": "Tilladt — synkronisering afhænger af serverens tilgængelighed",
+      "observation_data_pending": "Sletning afventer bekræftelse fra serveren.",
+      "observation_data_unavailable": "Denne indstilling er ikke tilgængelig i øjeblikket.",
+      "observation_data_future_only": "Kun nye møder observeret efter dit samtykke kan sendes. Tidligere møder sendes ikke med tilbagevirkende kraft.",
+      "observation_data_reconnect": "Tilbagetrækning afventer: tilslut den tidligere installation eller konto igen. Sletning kan ikke garanteres.",
+      "observation_identity_in_use": "For at skifte installation skal du først trække samtykket til deling af møder for de berørte figurer tilbage og afvente bekræftelse."
     },
     "html_lang": "da"
   },
@@ -33151,7 +33411,17 @@
       "overlay_info_show_recent_results": "Grønn: seier; rød: tap; hvit: nøytralt eller ukjent resultat. Det siste møtet vises til høyre. Manglende møter vises ikke.",
       "character_preview_selected": "Valgt",
       "character_profile_active": "Aktiv",
-      "character_slot_empty": "Tom plass"
+      "character_slot_empty": "Tom plass",
+      "observation_data_label": "Del Steam-møter",
+      "observation_data_details": "Med ditt samtykke for denne figuren kan nettstedet publisere Steam-ID og navn på spillere du har møtt, roller, hendelser og resultater, vert, dato, varighet og gjennomsnittlig ping når tilgjengelig. Tilgjengelige spillnavn og anslåtte land kan også publiseres.",
+      "observation_data_withdraw": "Du kan trekke tilbake samtykket når som helst. Nye innsendinger stopper, og tilbaketrekkingen venter på bekreftelse fra serveren. Etter bekreftelse slettes observasjoner knyttet til dette samtykket, figuren og installasjonen. Uavhengige rapporter og eldre data som ikke kan tilordnes, kan bli værende.",
+      "observation_data_required": "Aktiver rangeringen for figuren og koble til Steam før du tillater deling.",
+      "observation_data_allowed": "Tillatt — synkronisering avhenger av serverens tilgjengelighet",
+      "observation_data_pending": "Sletting venter på bekreftelse fra serveren.",
+      "observation_data_unavailable": "Denne innstillingen er ikke tilgjengelig akkurat nå.",
+      "observation_data_future_only": "Bare nye møter observert etter samtykket ditt kan sendes. Tidligere møter sendes ikke i ettertid.",
+      "observation_data_reconnect": "Tilbaketrekking venter: koble til den tidligere installasjonen eller kontoen igjen. Sletting kan ikke garanteres.",
+      "observation_identity_in_use": "For å bytte installasjon må du først trekke tilbake samtykket til deling av møter for de aktuelle figurene og vente på bekreftelse."
     },
     "html_lang": "nb"
   },
@@ -34379,7 +34649,17 @@
       "overlay_info_show_recent_results": "Vihreä: voitto; punainen: tappio; valkoinen: neutraali tai tuntematon tulos. Viimeisin kohtaaminen on oikealla. Puuttuvia kohtaamisia ei näytetä.",
       "character_preview_selected": "Valittu",
       "character_profile_active": "Aktiivinen",
-      "character_slot_empty": "Tyhjä paikka"
+      "character_slot_empty": "Tyhjä paikka",
+      "observation_data_label": "Jaa Steam-kohtaamiset",
+      "observation_data_details": "Kun hyväksyt tämän hahmon jakamisen, sivusto voi julkaista kohdattujen pelaajien SteamID:t ja nimet, roolit, tapahtumat ja tulokset, isännän, päivämäärän, keston ja keskimääräisen pingin, kun tiedot ovat saatavilla. Myös saatavilla olevat pelinimet ja arvioidut maat voidaan julkaista.",
+      "observation_data_withdraw": "Voit peruuttaa suostumuksen milloin tahansa. Uudet lähetykset loppuvat ja peruutus odottaa palvelimen vahvistusta. Vahvistuksen jälkeen tähän suostumukseen, hahmoon ja asennukseen liittyvät havainnot poistetaan. Riippumattomat ilmoitukset ja vanhat, kohdistamattomat tiedot voivat säilyä.",
+      "observation_data_required": "Ota hahmon tulostaulukko käyttöön ja yhdistä Steam ennen jakamisen sallimista.",
+      "observation_data_allowed": "Sallittu — synkronointi riippuu palvelimen saatavuudesta",
+      "observation_data_pending": "Odotetaan palvelimen vahvistusta poistolle.",
+      "observation_data_unavailable": "Tämä asetus ei ole tällä hetkellä käytettävissä.",
+      "observation_data_future_only": "Vain suostumuksesi jälkeen havaitut uudet kohtaamiset voidaan lähettää. Aiempiakaan kohtaamisia ei lähetetä jälkikäteen.",
+      "observation_data_reconnect": "Peruutus odottaa: yhdistä aiempi asennus tai tili uudelleen. Poistoa ei voida taata.",
+      "observation_identity_in_use": "Jos haluat vaihtaa asennusta, peru ensin kohtaamisten jakamisen suostumus kyseisiltä hahmoilta ja odota vahvistusta."
     },
     "html_lang": "fi"
   },
@@ -35607,7 +35887,17 @@
       "overlay_info_show_recent_results": "Verde: vitória; vermelho: derrota; branco: resultado neutro ou indeterminado. O encontro mais recente fica à direita. Os encontros inexistentes não são apresentados.",
       "character_preview_selected": "Selecionado",
       "character_profile_active": "Ativo",
-      "character_slot_empty": "Espaço vazio"
+      "character_slot_empty": "Espaço vazio",
+      "observation_data_label": "Partilhar encontros Steam",
+      "observation_data_details": "Com a tua autorização para esta personagem, o site pode publicar os SteamID e nomes dos jogadores encontrados, os seus papéis, eventos e resultados, o anfitrião, a data, a duração e o ping médio disponíveis. Os nomes no jogo e países estimados disponíveis também podem ser publicados.",
+      "observation_data_withdraw": "Podes retirar a autorização a qualquer momento. Os novos envios param e a retirada fica pendente até confirmação do servidor. Após confirmação, são removidas as observações ligadas a esta autorização, personagem e instalação. Relatos independentes e dados antigos não atribuíveis podem permanecer.",
+      "observation_data_required": "Ativa a classificação para esta personagem e liga o Steam antes de autorizar a partilha.",
+      "observation_data_allowed": "Autorizado — sincronização conforme a disponibilidade do servidor",
+      "observation_data_pending": "Eliminação a aguardar confirmação do servidor.",
+      "observation_data_unavailable": "Esta definição não está disponível de momento.",
+      "observation_data_future_only": "Apenas os novos encontros observados após a tua autorização poderão ser enviados. Os encontros anteriores não serão enviados retroativamente.",
+      "observation_data_reconnect": "Retirada pendente: volta a ligar a instalação ou conta anterior. A eliminação não pode ser garantida.",
+      "observation_identity_in_use": "Para mudar de instalação, retira primeiro a autorização de partilha de encontros das personagens afetadas e aguarda a confirmação."
     },
     "html_lang": "pt-PT"
   }

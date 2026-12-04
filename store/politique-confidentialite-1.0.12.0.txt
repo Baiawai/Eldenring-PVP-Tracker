@@ -48,10 +48,33 @@ Les recherches d’utilisateurs du tracker réutilisent un cache local pendant
 Steam sont des estimations lorsqu’ils sont disponibles ; un drapeau déduit
 d’une langue ne constitue pas une nationalité vérifiée.
 
+La version Store préparée comprend un réglage distinct, désactivé par défaut
+pour chaque personnage, pour autoriser le partage des rencontres Steam. Il faut
+aussi autoriser le personnage à participer au classement et connecter Steam.
+Si ce partage est autorisé et lorsque le service compatible sera disponible,
+le site pourra publier les SteamID et
+pseudos des joueurs rencontrés, leurs rôles, événements et résultats, l'hôte,
+la date, la durée et le ping moyen lorsqu'ils sont disponibles. Les noms en jeu
+et les pays estimés disponibles peuvent aussi être publiés. Seules les nouvelles
+rencontres observées après l'accord pourront être envoyées ; les rencontres
+antérieures ne seront pas transmises rétroactivement. L'accord est
+révocable : il bloque les futurs envois et la demande de retrait reste en
+attente jusqu'à confirmation du serveur. Après confirmation, les observations
+liées à cet accord, à ce personnage et à cette installation sont supprimées ;
+les signalements indépendants et les anciennes données non attribuables peuvent
+rester. Si l'installation ou le compte d'origine ne permet plus d'authentifier
+la demande, une reconnexion à l'ancienne installation ou à l'ancien compte peut
+être nécessaire ; elle ne garantit pas la récupération ni la suppression.
+Le service de réception compatible avec ce partage n'est pas encore déployé ;
+le réglage ne signifie donc pas que les données sont déjà publiées. La durée
+de conservation de ces données et les conditions du retrait distant doivent
+être vérifiées avant le déploiement du service et la publication de cette
+politique.
+
 La version source ne transmet ces informations qu’à un site local explicitement
 configuré. Les signaux de présence et rapports au site public restent bloqués en
-développement. L’import des observations de rencontres Steam est réservé au
-développement local autorisé et n’est pas actif dans la distribution Store.
+développement. Les essais de réception des observations restent réservés au
+développement local autorisé jusqu'au déploiement du service compatible.
 
 Ce document prépare le package 1.0.12.0 ; il ne modifie pas à lui seul la politique
 publiée sur le site ou la fiche Microsoft Store.

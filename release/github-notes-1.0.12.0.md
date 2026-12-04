@@ -13,6 +13,11 @@ Ces notes décrivent la mise à jour préparée sur la branche main. Aucun exéc
 - **Profil du personnage enrichi.** Le volet droit présente notamment la classe, l’arme principale avec son nom traduit, les informations du personnage et le nom de l’adversaire du dernier combat lorsqu’il est connu.
 - **Statistiques détaillées.** La page distingue les résultats cumulés et les données calculées à partir des captures conservées. Elle présente les périodes, résultats récents, durées disponibles, activité et confrontations lorsque les données permettent de les établir.
 - **Historique et Joueurs repensés.** Les tableaux, filtres et volets reprennent la présentation du site. Les recherches, chargements progressifs et actualisations conservent mieux la lecture en cours. Dans Joueurs, ouvrir une fiche referme la précédente.
+- **Rencontres PvP plus détaillées.** Le suivi des arrivées, départs et morts a été amélioré en invasion et en défense. Les rôles identifiés — envahisseur, allié, chasseur ou duelliste — et les événements associés peuvent apparaître sur les cartes et dans l’historique. Une association ambiguë reste inconnue : les notifications et les comptes Steam ne peuvent pas toujours être rapprochés.
+- **Partage facultatif des rencontres Steam.** La version Store préparée comprend une autorisation distincte, désactivée par défaut pour chaque personnage, qui permet de partager les nouvelles rencontres observées après accord. Les rencontres antérieures ne sont pas envoyées rétroactivement. La publication sur le site dépend du déploiement d’un service compatible et l’accord peut être retiré.
+- **Propriétaire du lobby Steam.** Un badge « Hôte » peut apparaître sur la carte du joueur et dans l’overlay en invasion ou en duel d’arène lorsque Steam identifie le propriétaire du lobby. Cette indication ne garantit pas à elle seule qu’il s’agit de l’hôte du monde de jeu ; elle reste absente si la preuve est indisponible ou contradictoire.
+- **Derniers résultats dans l’overlay.** Une option affiche jusqu’aux dix dernières rencontres identifiées avec chaque joueur : vert pour une victoire, rouge pour une défaite, blanc pour une issue neutre ou indéterminée. Le résultat le plus récent est à droite ; seules les rencontres que le tracker peut associer de façon suffisamment fiable sont affichées.
+- **Noms, avatars et catégories des joueurs.** Les noms en jeu reconnus peuvent être associés aux profils Steam lorsque les indices le permettent ; les avatars disponibles sont conservés et les anciens avatars peuvent être récupérés progressivement. Les catégories personnelles restent personnalisables : les anciennes catégories « Ami », « Rival » et « Partenaire » sont conservées sans être recréées par défaut.
 - **Pays et filtres de pays.** Les observations Steam peuvent afficher un pays et un drapeau lorsqu’ils sont disponibles. Le filtre propose les pays présents dans les joueurs connus. Il s’agit d’une information estimée, pas d’une nationalité vérifiée.
 - **Identification des utilisateurs du tracker mise en cache.** Les vérifications sont partagées et réutilisées pour éviter de recommencer le travail à chaque ouverture de la page Joueurs.
 - **Classement harmonisé avec le site.** Les boutons, couleurs, recherches, sélecteurs et fiches des joueurs adoptent une présentation cohérente avec le classement web.
@@ -32,6 +37,14 @@ les tests et la documentation sont actualisés. Les notes restent en brouillon,
 sans package joint. Un push du code ne publie pas la mise à jour.
 
 Avant distribution : déployer et vérifier le service compatible avec les
-personnages, reconstruire le package depuis le commit retenu, puis terminer la
-recette d’une vraie mise à jour Store et les essais Windows/Steam/jeu. Les
-simulations locales ne remplacent pas ces vérifications.
+personnages, envoyer le commit retenu sur GitHub et mettre à jour la cible du
+brouillon, reconstruire le package depuis ce commit, puis terminer la recette
+d’une vraie mise à jour Store et les essais Windows/Steam/jeu. La cible actuelle
+du brouillon précède les derniers changements. Les simulations locales ne
+remplacent pas ces vérifications.
+
+La synchronisation facultative des rencontres Steam, de leurs hôtes et de leurs
+résultats est préparée dans le package Store avec un accord distinct par
+personnage. Le service public compatible avec ce partage n’est pas encore
+déployé : les fonctions locales et le choix d’autoriser le partage ne
+garantissent donc pas leur publication sur le site.

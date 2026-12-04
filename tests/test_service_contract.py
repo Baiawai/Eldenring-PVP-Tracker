@@ -55,6 +55,25 @@ class ServiceContractTests(unittest.TestCase):
             tracker_presence._send_safely(False)
             opener.assert_not_called()
 
+    def test_scoped_observations_require_their_own_explicit_operation(self):
+        with contract_patch():
+            version, original = contract._load_contract()
+        with patch.object(contract, '_load_contract', return_value=(version, original)):
+            with self.assertRaisesRegex(ValueError, 'service_operation_unavailable'):
+                contract.resolve('remote:observations_scoped')
+        with patch.object(contract, '_load_contract', return_value=(version, dict(original, **{
+                'remote:observations_scoped': '/fixture/scoped_observations'}))):
+            self.assertEqual(contract.resolve('remote:observations_scoped'), '/fixture/scoped_observations')
+
+    def test_store_rejects_contract_without_scoped_observation_operation(self):
+        with contract_patch():
+            version, original = contract._load_contract()
+        self.assertEqual(contract.validate_contract(version, original), original)
+        with self.assertRaisesRegex(ValueError, 'store_service_contract_outdated'):
+            contract.validate_store_contract(version, original)
+        upgraded = dict(original, **{'remote:observations_scoped': '/fixture/scoped_observations'})
+        self.assertEqual(contract.validate_store_contract(version, upgraded), upgraded)
+
 
 if __name__ == '__main__':
     unittest.main()

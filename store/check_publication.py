@@ -30,8 +30,8 @@ def main():
     parser.add_argument('--require-contract', action='store_true')
     args = parser.parse_args()
     if args.require_contract:
-        from application.service_contract import validate_contract, _load_contract
-        validate_contract(*_load_contract())
+        from application.service_contract import validate_store_contract, _load_contract
+        validate_store_contract(*_load_contract())
         print('Private service contract is present and valid.')
         return
     # Read the index, not the working tree: a private staged file cannot hide

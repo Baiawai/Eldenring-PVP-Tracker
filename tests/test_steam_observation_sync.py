@@ -365,6 +365,36 @@ class SteamObservationSyncTests(unittest.TestCase):
                 self.assertEqual([item['event_id'] for item in sent], [1])
                 self.assertEqual(state.execute('SELECT COUNT(*) FROM observation_ack').fetchone()[0], 1)
 
+    def test_response_lost_after_remote_save_retries_same_observation(self):
+        # A timeout can occur after the server commits, before the client gets
+        # its acknowledgement. Retrying must preserve the observation's ID
+        # and payload so the server can apply its idempotent upsert.
+        with closing(sqlite3.connect(':memory:')) as history, closing(sqlite3.connect(':memory:')) as state:
+            history.execute('CREATE TABLE detection_history(id INTEGER PRIMARY KEY,kind TEXT,recorded_at TEXT,mode TEXT,metadata BLOB)')
+            metadata = json.dumps({'id': '76561197960265729', 'name': 'player'}).encode()
+            history.execute("INSERT INTO detection_history VALUES(1,'steam_encounter','2026-01-01 00:00:00','Arena',?)", (metadata,))
+            attempts = []
+
+            def lost_response(items):
+                attempts.append(items)
+                raise TimeoutError('response lost after server commit')
+
+            with self.assertRaises(TimeoutError):
+                self.module.steam_observation_export.sync_page(history, state, 'origin', 0,
+                    decrypt=lambda value: value, send=lost_response, allowed=lambda: True)
+            self.assertEqual(state.execute('SELECT COUNT(*) FROM observation_ack').fetchone()[0], 0)
+
+            def retry(items):
+                attempts.append(items)
+                return {'accepted': [item['event_id'] for item in items]}
+
+            self.module.steam_observation_export.sync_page(history, state, 'origin', 0,
+                decrypt=lambda value: value, send=retry, allowed=lambda: True)
+            self.assertEqual(len(attempts), 2)
+            self.assertEqual(attempts[0], attempts[1])
+            self.assertEqual([item['event_id'] for item in attempts[1]], [1])
+            self.assertEqual(state.execute('SELECT COUNT(*) FROM observation_ack').fetchone()[0], 1)
+
     def test_rate_limit_remains_in_force_for_origin_but_not_a_different_local_site(self):
         limiter = self.module._RateLimit()
         local = ('http://127.0.0.1:8000', 'installation')

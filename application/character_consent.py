@@ -94,6 +94,14 @@ def set_decision(db, character_id, consent, *, namespace=None):
             invalidate()
         from application import steam_game_names
         steam_game_names.rotate_share_token(db, ns, owner=ident)
+        if not consent and ns.origin is None:
+            from application import runtime_paths
+            if runtime_paths.FROZEN and runtime_paths.STORE_BUILD:
+                # The separate publication consent belongs to the same
+                # character and transaction; its old epoch must not become
+                # eligible after ranking consent is granted again.
+                from application import steam_observation_consent
+                steam_observation_consent.set_publication_consent(db, ns, ident, False)
     _schema(db, namespace=ns)
     db.execute(f'INSERT INTO {ns.quoted("leaderboard_character_consent")}(character_id,allowed) VALUES(?,?) '
                'ON CONFLICT(character_id) DO UPDATE SET allowed=excluded.allowed', (ident, int(consent)))

@@ -12,6 +12,9 @@ from application.wgc_border import ACCESS_TIMEOUT, STATUS
 HEADER = struct.Struct('<4sdIII')
 MAX_BYTES = 64 * 1024 * 1024
 MAX_AGE = 1.0
+# The compositor timestamp can lead QPC slightly around presentation. Keep
+# this small and bounded; future timestamps outside it remain invalid.
+MAX_CLOCK_LEAD = 0.05
 
 
 def worker_command(hwnd, pid):
@@ -95,7 +98,7 @@ class WindowCaptureWorker:
                 return None
             timestamp, image = result
             age = time.perf_counter() - timestamp
-            if not 0 <= age <= MAX_AGE or timestamp <= self._last_timestamp:
+            if not -MAX_CLOCK_LEAD <= age <= MAX_AGE or timestamp <= self._last_timestamp:
                 # WGC can emit the compositor's cached surface first. Discard
                 # it and wait briefly for new rendering, without feeding OCR.
                 limit = 5.0 if not self._last_timestamp else 1.5

@@ -65,6 +65,102 @@ _FIELDS = dict(victory=2, defeat=3, egality=4, combats=9, noResult=10,
                ratioTime=15, connexionError=17, gameExit=18, ratio=7)
 
 
+def _store_observation_protocol(namespace):
+    return bool(FROZEN and STORE_BUILD and namespace == LeaderboardNamespace.production())
+
+
+def _store_observation_user_db():
+    """Open the existing character database, without creating a replacement."""
+    path = Path(init.database_user).resolve()
+    if not path.is_file():
+        raise ValueError('observation_withdrawal_pending')
+    return sqlite3.connect(path.as_uri() + '?mode=rw', uri=True, timeout=5)
+
+
+def _store_begin_observation_withdrawal(namespace):
+    """Commit withdrawal intent before changing the separate settings DB."""
+    if not _store_observation_protocol(namespace):
+        return
+    from application import steam_observation_consent as consent
+    with closing(_store_observation_user_db()) as db:
+        db.execute('BEGIN IMMEDIATE')
+        consent.begin_global_withdrawal(db, namespace)
+        db.commit()
+
+
+def _store_finish_observation_withdrawal(namespace, *, disabled):
+    """Complete interrupted intent only after settings confirm deletion."""
+    if not _store_observation_protocol(namespace):
+        return
+    from application import steam_observation_consent as consent
+    with closing(_store_observation_user_db()) as db:
+        db.execute('BEGIN IMMEDIATE')
+        exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='steam_observation_global_withdrawal'").fetchone()
+        pending = exists and db.execute('SELECT 1 FROM steam_observation_global_withdrawal WHERE namespace=?',
+                                        (consent._key(namespace),)).fetchone()
+        if pending:
+            consent.finish_global_withdrawal(db, namespace, participation_disabled=disabled is True)
+        db.commit()
+
+
+def _store_observation_identity_in_use(namespace):
+    """Block losing credentials for outstanding or potentially sent grants."""
+    if not _store_observation_protocol(namespace):
+        return False
+    from application import steam_observation_consent as consent
+    with closing(_store_observation_user_db()) as db:
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for table in ('steam_observation_consent_revocations', 'steam_observation_consent_attempts',
+                      'steam_observation_consent_grants', 'steam_observation_global_withdrawal'):
+            if table in tables and db.execute('SELECT 1 FROM ' + table + ' WHERE namespace=? LIMIT 1',
+                                              (consent._key(namespace),)).fetchone():
+                return True
+        return False
+
+
+def _store_observation_withdrawal_pending(namespace):
+    if not _store_observation_protocol(namespace):
+        return False
+    from application import steam_observation_consent as consent
+    with closing(_store_observation_user_db()) as db:
+        if consent.pending_installations(db, namespace):
+            return True
+        exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='steam_observation_global_withdrawal'").fetchone()
+        return bool(exists and db.execute('SELECT 1 FROM steam_observation_global_withdrawal WHERE namespace=?',
+                                          (consent._key(namespace),)).fetchone())
+
+
+def _store_observation_global_withdrawal_pending(namespace):
+    if not _store_observation_protocol(namespace):
+        return False
+    from application import steam_observation_consent as consent
+    with closing(_store_observation_user_db()) as db:
+        exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='steam_observation_global_withdrawal'").fetchone()
+        return bool(exists and db.execute('SELECT 1 FROM steam_observation_global_withdrawal WHERE namespace=?',
+                                          (consent._key(namespace),)).fetchone())
+
+
+def _store_observation_identity_error(namespace):
+    if _store_observation_withdrawal_pending(namespace):
+        return 'observation_withdrawal_pending'
+    if _store_observation_identity_in_use(namespace):
+        return 'observation_identity_in_use'
+    return None
+
+
+def _store_drain_observations_before_identity_change(namespace):
+    """Keep the old credential until every queued withdrawal is acknowledged."""
+    if not _store_observation_protocol(namespace):
+        return True
+    from application import steam_observation_consent as consent
+    with closing(_store_observation_user_db()) as db:
+        if not consent.pending_installations(db, namespace):
+            return True
+    from application import steam_observation_sync
+    drain = getattr(steam_observation_sync, 'drain_for_identity_change', None)
+    return bool(callable(drain) and drain() is True)
+
+
 class LeaderboardIdentityStore:
     """Explicit, transaction-bound identity storage for a single origin.
 
@@ -492,7 +588,7 @@ def _call(method, path, data=None, token=None, root=None, extra_headers=None):
             try:
                 details = json.loads(error.read(4096))
                 remote_error = details.get('error')
-                if method == 'POST' and path == 'remote:observations' and remote_error == 'steam_observation_conflict':
+                if method == 'POST' and path in ('remote:observations', 'remote:observations_scoped') and remote_error == 'steam_observation_conflict':
                     ids = details.get('event_ids')
                     if (isinstance(ids, list) and 0 < len(ids) <= 100 and
                             all(type(ident) is int and 0 < ident <= 9223372036854775807 for ident in ids) and
@@ -1046,6 +1142,13 @@ def _sync_impl():
             return 'enriched_withdrawal_pending'
         if pending:
             try:
+                # The intent lives in the user DB and was committed before
+                # settings changed. Recover after a crash between those writes.
+                _store_finish_observation_withdrawal(namespace, disabled=not enabled)
+                if not _store_drain_observations_before_identity_change(namespace):
+                    raise RuntimeError('observation_withdrawal_pending')
+                if _store_observation_identity_in_use(namespace):
+                    raise RuntimeError('observation_withdrawal_pending')
                 if encrypted:
                     # A bearer credential must never fall back to a newly
                     # configured server when its original destination is lost.
@@ -1266,6 +1369,14 @@ def _online_leaderboard_settings_impl():
             return jsonify(error='not_configured'), 409
         if namespace.origin is not None and enabled and _base_url() != namespace.origin:
             return jsonify(error='server_changed'), 409
+        try:
+            if enabled and _store_observation_withdrawal_pending(namespace):
+                return jsonify(error='observation_withdrawal_pending'), 409
+            if (not enabled and data.get('remove') is False and
+                    _store_observation_global_withdrawal_pending(namespace)):
+                return jsonify(error='observation_withdrawal_pending'), 409
+        except (OSError, sqlite3.Error, ValueError):
+            return jsonify(error='invalid_data'), 409
         # Do not transfer orphaned events from a prior, unbound installation
         # under a new server's consent. Lock both databases for the final check
         # and consent update; an old active monitor must first be stopped.
@@ -1281,6 +1392,16 @@ def _online_leaderboard_settings_impl():
                         return jsonify(error='tracking_running'), 409
                     if tracking.run_monitor or tracking.fight:
                         return jsonify(error='tracking_running'), 409
+                if not enabled and data.get('remove') is True:
+                    # Check the transition token before committing a durable
+                    # withdrawal intent in the other database. The token is
+                    # checked again inside the settings transaction below.
+                    nonce = db.execute('SELECT server_transition_nonce FROM ' + table + ' WHERE id=1').fetchone()[0]
+                    supplied = data.get('transition_nonce')
+                    if nonce and (not isinstance(supplied, str) or not supplied.isascii()
+                                  or not secrets.compare_digest(supplied, nonce)):
+                        return jsonify(error='fresh_consent_required'), 409
+                    _store_begin_observation_withdrawal(namespace)
                 attached_user = False
                 user_schema = 'tracker_user'
                 if inspect_old_events or not enabled:
@@ -1370,9 +1491,11 @@ def _online_leaderboard_settings_impl():
     except (OSError, sqlite3.Error, ValueError):
         enriched_state = 'offline'
     observation_conflicts = 0
-    if not FROZEN and enabled and not pending and ident and server and server == _base_url():
+    if enabled and not pending and ident and server and server == _base_url():
         from application import steam_observation_sync
-        observation_conflicts = steam_observation_sync.conflict_count((server, ident))
+        available = getattr(steam_observation_sync, 'publication_available', None)
+        if not FROZEN or (callable(available) and available() is True):
+            observation_conflicts = steam_observation_sync.conflict_count((server, ident))
     return jsonify(enabled=enabled, configured=bool(namespace.network_allowed and _base_url()), language_consent_pending=enabled and permission == 0, event_consent_pending=enabled and not event_permission, language_shared=permission == 1, steam_status_observe=True, language_remove_pending=_language_remove_pending(), steam_consent=_steam_settings()[0], steam_remove_pending=_steam_settings()[1], state='delete_pending' if pending else _STATUS['state'], enriched_sync_state=enriched_state, steam_observation_conflicts=observation_conflicts, retry_after_ms=sync_cooldown_remaining_ms(), transition_nonce=transition_nonce, migration_available=migration_available, server_consent_required=server_consent_required, partial_identity=partial_identity, transition_blocked=transition_blocked)
 
 
@@ -1524,6 +1647,9 @@ def online_leaderboard_steam_login():
                     row = db.execute('SELECT enabled,delete_pending,server_url,token,rotation_token,recovery_payload,steam_remove_pending,language_remove_pending,steam_login_cancel_pending FROM ' + _table('online_leaderboard') + ' WHERE id=1').fetchone()
                     if not row[0] or row[1] or row[2] != root or not row[3] or any(row[4:]):
                         raise
+                    observation_error = _store_observation_identity_error(active_namespace())
+                    if observation_error:
+                        return jsonify(error=observation_error), 409
                     db.execute('UPDATE ' + _table('online_leaderboard') + ' SET previous_token=COALESCE(previous_token,token),uuid=NULL,token=NULL,server_url=NULL,server_consent_url=? WHERE id=1', (root,))
                 token = _credentials(root)
             if not _settings()[0]:
@@ -1540,6 +1666,9 @@ def online_leaderboard_steam_login():
                     raise
                 # An abandoned unverified installation may have expired on the
                 # server. Re-register only when the user explicitly reconnects.
+                observation_error = _store_observation_identity_error(active_namespace())
+                if observation_error:
+                    return jsonify(error=observation_error), 409
                 with closing(_db()) as db, db:
                     db.execute('UPDATE ' + _table('online_leaderboard') + ' SET uuid=NULL,token=NULL,rotation_token=NULL,recovery_payload=NULL,server_url=NULL,server_consent_url=? WHERE id=1 AND enabled=1 AND delete_pending=0', (root,))
                 token = _credentials(root)
@@ -1692,6 +1821,9 @@ def online_leaderboard_steam_recovery():
                     raise ValueError('invalid_uuid')
             except (ValueError, AttributeError):
                 return jsonify(error='invalid_request'), 400
+            observation_error = _store_observation_identity_error(active_namespace())
+            if observation_error:
+                return jsonify(error=observation_error), 409
             identity = _verified_steam(root, token)
             if not identity:
                 return jsonify(error='steam_login_required'), 409

@@ -25,6 +25,19 @@ REQUIRED = (
     '_internal/application/locales/weapon_names.json',
     '_internal/application/steam_peers/TrackerSteamPeersV9.exe',
     '_internal/application/steam_peers/LICENSE-SteamP2PInfo.txt',
+    '_internal/application/steam_peers/LICENSE-Steamworks.NET.txt',
+    '_internal/application/steam_peers/LICENSE-TraceEvent.txt',
+    '_internal/application/steam_peers/steam_api64.dll',
+    '_internal/application/steam_peers/Steamworks.NET.dll',
+    '_internal/application/steam_peers/Microsoft.Diagnostics.FastSerialization.dll',
+    '_internal/application/steam_peers/Microsoft.Diagnostics.Tracing.TraceEvent.dll',
+    '_internal/application/steam_peers/OSExtensions.dll',
+    '_internal/application/steam_peers/System.Runtime.CompilerServices.Unsafe.dll',
+    '_internal/application/steam_peers/amd64/KernelTraceControl.dll',
+    '_internal/application/steam_peers/amd64/msdia140.dll',
+    '_internal/application/steam_peers/amd64/msvcp140.dll',
+    '_internal/application/steam_peers/amd64/vcruntime140_1.dll',
+    '_internal/application/steam_peers/amd64/vcruntime140.dll',
     '_internal/static/ui-packs.js', '_internal/static/overlay-settings.js',
     '_internal/static/overlay-country-flags.png', '_internal/templates/index.html',
 )
@@ -44,7 +57,12 @@ DEVELOPMENT_ENDPOINTS = (
 )
 DEVELOPMENT_MODULES = frozenset((
     'application.local_test', 'application.steam_observation_sync',
-    'application.steam_observation_export', 'application.tools',
+    'application.tools',
+))
+STORE_OBSERVATION_MODULES = frozenset((
+    'application.store_observation_policy', 'application.steam_observation_export',
+    'application.steam_observation_consent', 'application.steam_observation_game_names',
+    'application.steam_observation_store_scope',
 ))
 # Two Spanish game locales share one OCR model.
 GAME_OCR_MODELS = ('ara', 'chi_sim', 'chi_tra', 'deu', 'eng', 'fra', 'ita',
@@ -65,6 +83,14 @@ def _check_development_references(value):
             raise ValueError('Development endpoint or configuration reference in Store package')
 
 
+def _check_packaged_modules(names):
+    if any(name == denied or name.startswith(denied + '.')
+           for denied in DEVELOPMENT_MODULES for name in names):
+        raise ValueError('Development module in Store package')
+    if not ({'application.store_policy'} | STORE_OBSERVATION_MODULES).issubset(names):
+        raise ValueError('Missing Store-only policies')
+
+
 def verify_store_executable(path):
     """Read the PyInstaller archives; never run the executable being checked."""
     try:
@@ -76,11 +102,7 @@ def verify_store_executable(path):
         _check_development_references(entry)
         pyz = archive.open_embedded_archive('PYZ.pyz')
         names = set(pyz.toc)
-        if any(name == denied or name.startswith(denied + '.')
-               for denied in DEVELOPMENT_MODULES for name in names):
-            raise ValueError('Development module in Store package')
-        if not {'application.store_policy', 'application.store_observation_policy'}.issubset(names):
-            raise ValueError('Missing Store-only policies')
+        _check_packaged_modules(names)
         for name in names:
             if name.startswith('application.'):
                 module = pyz.extract(name)
@@ -103,7 +125,11 @@ def verify(path, expected_identity=None, expected_publisher=None):
         for name in names:
             lower = name.lower()
             filename = lower.rsplit('/', 1)[-1]
+            steam_development_file = (lower.startswith('_internal/application/steam_peers/') and
+                                      (lower.endswith(('.cs', '.ps1')) or
+                                       (filename.endswith('.exe') and filename != 'trackersteampeersv9.exe')))
             if (filename in DEVELOPMENT_ONLY_FILES or '/application/tools/' in lower or
+                    steam_development_file or
                     lower.endswith(PRIVATE_SUFFIXES) or '/runtime_images/' in lower or
                     (lower.startswith('_internal/application/') and
                      (filename in RUNTIME_IMAGE_NAMES or filename.startswith(('simple_', 'simple_notif_')) and filename.endswith('.jpg')))):

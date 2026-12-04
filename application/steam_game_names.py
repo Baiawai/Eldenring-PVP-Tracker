@@ -55,6 +55,29 @@ def rotate_share_token(db, namespace, owner='*'):
 
 
 def _share_tokens(namespace, owner, *, create=False):
+    # Store publication has a separate, explicit per-character decision. Its
+    # name evidence uses the same durable epochs as the scoped observation;
+    # never create or revive an authorization from an OCR worker.
+    from application.leaderboard_namespaces import LeaderboardNamespace
+    from application import runtime_paths
+    if (namespace == LeaderboardNamespace.production() and runtime_paths.FROZEN and runtime_paths.STORE_BUILD):
+        from application import steam_observation_consent as observation_consent
+        from application.init import database_user
+        uri = Path(database_user).resolve().as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True, timeout=.2)) as db:
+            db.execute('BEGIN')
+            if not observation_consent.publication_allowed(db, namespace, owner):
+                return None
+            key = observation_consent._key(namespace)
+            try:
+                if db.execute('SELECT 1 FROM steam_observation_global_withdrawal WHERE namespace=?', (key,)).fetchone():
+                    return None
+                rows = dict(db.execute('SELECT owner,token FROM steam_observation_authorizations WHERE namespace=? AND owner IN (?,?)',
+                                       (key, '*', owner)))
+            except sqlite3.Error:
+                return None
+            result = (rows.get('*'), rows.get(owner))
+            return result if all(_valid_token(token) for token in result) else None
     key = _namespace_key(namespace)
     if not key or not isinstance(owner, str) or not owner:
         return None

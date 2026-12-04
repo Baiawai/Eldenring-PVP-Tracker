@@ -59,7 +59,7 @@ class StoreUpgradeSimulationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('OK : migration répétée sans doublon', result.stdout)
         self.assertIn('ancienne rencontre Steam lisible par le module d’export', result.stdout)
-        self.assertIn('La synchronisation des rencontres Steam n’est pas active dans la version Store.', result.stdout)
+        self.assertIn('Les anciennes rencontres ne sont pas publiées sans nouvel accord et nouvelle observation.', result.stdout)
         self.assertIn('données protégées par DPAPI et serveur réel non testés', result.stdout)
 
 

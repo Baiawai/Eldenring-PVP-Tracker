@@ -2,7 +2,7 @@ import io
 import threading
 import time
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from PIL import Image
 from application import wgc_capture
@@ -28,9 +28,16 @@ class WgcFrameTests(TestCase):
         self.assertGreater(worker._last_timestamp, 0)
 
     def test_stale_or_invalid_time_never_reaches_ocr(self):
-        for age in (2, -2, float('nan'), float('inf')):
+        for age in (2, -.051, -2, float('nan'), float('inf')):
             with self.subTest(age=age):
-                self.assertIsNone(self.worker(age=age).frame())
+                with patch.object(wgc_capture.time, 'perf_counter', return_value=100):
+                    self.assertIsNone(self.worker(age=age).frame())
+
+    def test_small_compositor_clock_lead_is_accepted(self):
+        with patch.object(wgc_capture.time, 'perf_counter', return_value=100):
+            for lead in (.002, .006, .05):
+                with self.subTest(lead=lead):
+                    self.assertEqual(self.worker(age=-lead).frame().size, (4, 3))
 
     def test_repeated_frame_is_rejected(self):
         worker = self.worker(last=time.perf_counter() + 1)
