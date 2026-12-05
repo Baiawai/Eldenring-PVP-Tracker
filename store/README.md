@@ -15,10 +15,10 @@ L'écran indique la version installée et, si possible, celle proposée. Si Wind
 Après réservation du nom dans Partner Center, reprendre exactement le nom d'identité du package, le sujet Publisher et le nom d'éditeur communiqués par Partner Center :
 
 ```powershell
-.\store\build.ps1 -Identity 'IDENTITE_PARTNER_CENTER' -Publisher 'CN=SUJET_PARTNER_CENTER' -PublisherDisplay 'NOM_EDITEUR' -Version '1.0.12.0'
+.\store\build.ps1 -Identity 'IDENTITE_PARTNER_CENTER' -Publisher 'CN=SUJET_PARTNER_CENTER' -PublisherDisplay 'NOM_EDITEUR' -Version '1.0.13.0'
 ```
 
-La version par défaut du script est `1.0.12.0` ; avant une soumission, vérifier dans Partner Center que le numéro choisi est supérieur à celui de la version déjà publiée. Le script vérifie avant compilation que la version passée en paramètre correspond à `application/version.py` et aux métadonnées Windows de l'exécutable ; la quatrième composante doit être zéro pour le Store. Le fichier MSIX non signé est créé dans `dist/store/`. Les options `-OutputDir` et `-WorkDir` permettent de construire dans des dossiers séparés pour conserver les paquets précédents. `-ExecutableOnly` construit uniquement l'exécutable et ses ressources. Une signature de test et un certificat approuvé sont nécessaires pour tester l'installation sur une machine ordinaire ; Microsoft signe le package publié après certification. Tester l'installation, le démarrage, les mises à jour, la désinstallation, les modes de suivi et la capture en plein écran avec Steam et le jeu avant la soumission. Ne pas lancer l'exécutable parallèlement à un tracker actif, car les deux utilisent le port 5000.
+La version par défaut du script est `1.0.13.0` ; avant une soumission, vérifier dans Partner Center que le numéro choisi est supérieur à celui de la version déjà publiée. Le script vérifie avant compilation que la version passée en paramètre correspond à `application/version.py` et aux métadonnées Windows de l'exécutable ; la quatrième composante doit être zéro pour le Store. Le fichier MSIX non signé est créé dans `dist/store/`. Les options `-OutputDir` et `-WorkDir` permettent de construire dans des dossiers séparés pour conserver les paquets précédents. `-ExecutableOnly` construit uniquement l'exécutable et ses ressources. Une signature de test et un certificat approuvé sont nécessaires pour tester l'installation sur une machine ordinaire ; Microsoft signe le package publié après certification. Tester l'installation, le démarrage, les mises à jour, la désinstallation, les modes de suivi et la capture en plein écran avec Steam et le jeu avant la soumission. Ne pas lancer l'exécutable parallèlement à un tracker actif, car les deux utilisent le port 5000.
 
 Une notification Windows facultative signale le démarrage avant l'ouverture de l'interface et utilise la langue Windows. Vérifier son affichage et sa disparition sur le package Store installé, y compris lorsque Windows masque les notifications ; une indisponibilité du service de notifications ne doit pas bloquer le démarrage.
 
@@ -42,11 +42,19 @@ Renseigner la fiche Store, ses captures et une URL publique de politique de conf
 
 ## Préparer les textes de la fiche
 
-Pour la 1.0.12.0, lire les [notes actuelles](../release/github-notes-1.0.12.0.md) et les [informations de confidentialité](politique-confidentialite-1.0.12.0.txt). Les textes de la 1.0.11.0 ci-dessous sont conservés comme archives et ne doivent pas être soumis tels quels.
+Pour le correctif 1.0.13.0, utiliser les [notes Store](notes-de-version-1.0.13.0.md) et les [notes GitHub](../release/github-notes-1.0.13.0.md). Les [notes de la 1.0.12.0](../release/github-notes-1.0.12.0.md), ses [informations de confidentialité préparées](politique-confidentialite-1.0.12.0.txt) et les exemples 1.0.11.0 ci-dessous sont conservés comme archives et ne doivent pas être soumis tels quels.
+
+Pour mettre à jour uniquement les notes de version de la 1.0.13.0, exporter les fiches MSIX depuis Partner Center, puis préparer un nouveau CSV à relire :
+
+```powershell
+.\.venv\Scripts\python.exe store\prepare_release_notes_csv.py 'partner-center-export.csv' 'partner-center-notes-1.0.13.0.csv' --notes store\notes-de-version-1.0.13.0.md
+```
+
+Cette commande ne modifie que les cellules de notes des langues reconnues ; elle conserve les descriptions et les captures de l’export. Vérifier l’aperçu avant import.
 
 Les brouillons [descriptions](descriptions-fiche-1.0.11.0.md) et [notes de version](notes-de-version-1.0.11.0.md) couvrent les 30 langues de l’interface. Les notes Store sont un résumé court ; les [notes GitHub](../release/github-notes-1.0.11.0.md) comportent des détails supplémentaires en français. Les textes doivent être relus et comparés avec la dernière version effectivement publiée avant toute soumission.
 
-Pour préparer un fichier de travail, exporter d’abord les fiches **MSIX** depuis Partner Center, puis fournir cet export CSV UTF-8 à l’outil local :
+L’exemple historique suivant prépare les descriptions et les notes de la 1.0.11.0 ; il ne convient pas à la 1.0.13.0 :
 
 ```powershell
 .\.venv\Scripts\python.exe store\prepare_listing_csv.py 'partner-center-export.csv' 'partner-center-brouillon-1.0.11.0.csv'

@@ -1,7 +1,10 @@
 """Exercise snapshots with synthetic files only; never open game data."""
 import json
 import os
+import subprocess
 import tempfile
+import threading
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -147,6 +150,127 @@ class SaveSnapshotTests(unittest.TestCase):
             result = saves.snapshot(source_root=self.source)
             self.assertTrue(result.path.is_relative_to(private))
             self.assertEqual((folder / 'ER0000.sl2').read_bytes(), b'synthetic save content')
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows junctions are required')
+    def test_store_cache_junction_is_resolved_without_accepting_other_links(self):
+        self.create_account()
+        local = self.root / 'local'
+        roaming = self.root / 'roaming'
+        family = 'Example.Tracker_family'
+        package = local / 'Packages' / family
+        package.mkdir(parents=True)
+        physical_cache = self.root / 'physical-cache'
+        physical_cache.mkdir()
+        junction = package / 'LocalCache'
+        created = subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(junction), str(physical_cache)],
+                                 capture_output=True, check=False)
+        if created.returncode:
+            self.skipTest('Creating an isolated junction is unavailable')
+        private = junction / 'Roaming' / runtime_paths.DATA_FOLDER
+        private.mkdir(parents=True)
+        (private / 'database_user.db').write_bytes(b'synthetic db marker')
+        with patch.dict(os.environ, {'APPDATA': str(roaming), 'LOCALAPPDATA': str(local)}), \
+             patch.object(runtime_paths, 'FROZEN', True), \
+             patch.object(runtime_paths, 'STORE_BUILD', True), \
+             patch.object(runtime_paths, 'package_family_name', return_value=family):
+            result = saves.snapshot(source_root=self.source)
+            self.assertTrue(result.path.is_relative_to(physical_cache.resolve()))
+            self.assertEqual(saves.current(self.account), result)
+            self.assertFalse(saves._has_link_component(result.path / 'ER0000.sl2'))
+
+            # Exercise the actual service path too: it performs another link
+            # check after copying and must return the synthetic character.
+            from application.character_service import CharacterService
+            from application.elden_save_reader import CharacterSummary, SaveSummary
+            tracking = types.SimpleNamespace(monitor_lock=threading.Lock(), run_monitor=False, fight=False)
+            ranking = types.SimpleNamespace(_RUNNING=False, _RECOVERY_GRANT=None)
+            summary = SaveSummary(int(self.account), (CharacterSummary(0, 'Fictif', 42, 'samurai', 300),))
+            observed = {'characters': [{'slot_index': 0, 'name': 'Fictif', 'level': 42,
+                                        'main_weapon': None, 'candidates': []}],
+                        'known_characters': [], 'selected_id': None}
+            service = CharacterService(private / 'database_user.db', tracking, ranking,
+                                       parse=lambda data: summary)
+            with patch.object(saves, '_source_root', return_value=self.source), \
+                 patch.object(service, '_selected', return_value=None), \
+                 patch.object(service, '_blocked', return_value=False), \
+                 patch.object(service, '_update_selected_if_safe'), \
+                 patch.object(service, '_auto_associate_legacy'), \
+                 patch.object(service, '_migrate_legacy_consent'), \
+                 patch('application.character_service.character_profiles.observe', return_value=observed), \
+                 patch('application.character_service.character_profiles.verified_legacy_character', return_value=None):
+                status = service.refresh()
+            self.assertEqual(status['state'], 'ready')
+            self.assertEqual([character['name'] for character in status['characters']], ['Fictif'])
+
+            # A symbolic link or another reparse type at LocalCache is not the
+            # expected Windows junction and is rejected before resolving it.
+            with patch.object(Path, 'is_junction', return_value=False):
+                with self.assertRaisesRegex(saves.SnapshotError, 'invalid_destination'):
+                    saves.snapshot(self.account, source_root=self.source)
+            with patch.object(saves, '_MOUNT_POINT', 0xA000000C):
+                with self.assertRaisesRegex(saves.SnapshotError, 'invalid_destination'):
+                    saves.snapshot(self.account, source_root=self.source)
+
+            # A second junction below the package-managed root is never trusted.
+            account_dir = physical_cache / 'Roaming' / runtime_paths.DATA_FOLDER / 'game_save_snapshots' / self.account
+            child = account_dir / 'untrusted'
+            other = self.root / 'other'
+            other.mkdir()
+            created = subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(child), str(other)],
+                                     capture_output=True, check=False)
+            self.assertEqual(created.returncode, 0)
+            self.assertTrue(saves._has_link_component(child / 'outside.sl2'))
+            second_account = '76561198000000002'
+            self.create_account(second_account)
+            account_link = account_dir.parent / second_account
+            created = subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(account_link), str(other)],
+                                     capture_output=True, check=False)
+            self.assertEqual(created.returncode, 0)
+            with self.assertRaisesRegex(saves.SnapshotError, 'invalid_destination'):
+                saves.snapshot(second_account, source_root=self.source)
+            self.assertEqual(list(other.iterdir()), [])
+            source_link = self.root / 'source-link'
+            created = subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(source_link), str(self.source)],
+                                     capture_output=True, check=False)
+            self.assertEqual(created.returncode, 0)
+            with self.assertRaisesRegex(saves.SnapshotError, 'unsupported_entry'):
+                saves.snapshot(source_root=source_link)
+
+        # A development build or a different package must not inherit the
+        # exception simply because its database happens to be below a junction.
+        for is_store, actual_family in ((False, family), (True, 'Other.Tracker_family')):
+            with self.subTest(store=is_store, family=actual_family), \
+                 patch.dict(os.environ, {'APPDATA': str(roaming), 'LOCALAPPDATA': str(local)}), \
+                 patch.object(runtime_paths, 'FROZEN', True), \
+                 patch.object(runtime_paths, 'STORE_BUILD', is_store), \
+                 patch.object(runtime_paths, 'package_family_name', return_value=actual_family), \
+                 patch.object(runtime_paths, 'database_path', return_value=private / 'database_user.db'):
+                with self.assertRaisesRegex(saves.SnapshotError, 'invalid_destination'):
+                    saves.snapshot(self.account, source_root=self.source)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows junctions are required')
+    def test_store_rejects_junction_inside_private_profile(self):
+        self.create_account()
+        local = self.root / 'local'
+        roaming = self.root / 'roaming'
+        family = 'Example.Tracker_family'
+        cache = local / 'Packages' / family / 'LocalCache'
+        (cache / 'Roaming').mkdir(parents=True)
+        elsewhere = self.root / 'other'
+        elsewhere.mkdir()
+        profile = cache / 'Roaming' / runtime_paths.DATA_FOLDER
+        created = subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(profile), str(elsewhere)],
+                                 capture_output=True, check=False)
+        if created.returncode:
+            self.skipTest('Creating an isolated junction is unavailable')
+        (elsewhere / 'database_user.db').write_bytes(b'synthetic db marker')
+        with patch.dict(os.environ, {'APPDATA': str(roaming), 'LOCALAPPDATA': str(local)}), \
+             patch.object(runtime_paths, 'FROZEN', True), \
+             patch.object(runtime_paths, 'STORE_BUILD', True), \
+             patch.object(runtime_paths, 'package_family_name', return_value=family):
+            with self.assertRaisesRegex(saves.SnapshotError, 'invalid_destination'):
+                saves.snapshot(source_root=self.source)
+        self.assertFalse((elsewhere / 'game_save_snapshots').exists())
 
 
 if __name__ == '__main__':

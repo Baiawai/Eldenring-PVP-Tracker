@@ -1,6 +1,6 @@
 # Elden Ring PvP Tracker
 
-Elden Ring PvP Tracker est une application Windows locale qui suit les combats PvP à partir des notifications affichées dans le jeu. Son interface s'ouvre dans le navigateur et les données sont conservées sur le PC. Version en préparation : **1.0.12.0**.
+Elden Ring PvP Tracker est une application Windows locale qui suit les combats PvP à partir des notifications affichées dans le jeu. Son interface s'ouvre dans le navigateur et les données sont conservées sur le PC. Version en préparation : **1.0.13.0**.
 
 ## Fonctionnalités
 
@@ -294,12 +294,15 @@ Pour reproduire sans ouvrir l’application, modifier ses statistiques ou transm
 Le rapport doit être créé hors du dépôt. Il ne contient ni image ni texte reconnu. `--top` et `--bottom` permettent de mesurer une zone proportionnelle de l’image ; `--exe CHEMIN_EXE` teste le lecteur d’une compilation. Les modifications Python nécessitent une relance du tracker hors combat ; un rafraîchissement du navigateur seul ne charge pas ce moteur.
 
 
-## Préparation de la version 1.0.12.0
+## Préparation de la version 1.0.13.0
 
 La version de l’application, les métadonnées Windows et la valeur par défaut
-du build Store sont `1.0.12.0`. Les [notes de version](release/github-notes-1.0.12.0.md)
-et la [recette de migration](store/upgrade-rehearsal-1.0.12.0.txt) distinguent les
-scénarios vérifiés des essais Store et en jeu restant à réaliser.
+du build Store sont `1.0.13.0`. Les [notes GitHub du correctif](release/github-notes-1.0.13.0.md)
+et les [notes Store](store/notes-de-version-1.0.13.0.md) couvrent les 30 langues.
+Les [notes de la version précédente](release/github-notes-1.0.12.0.md)
+et sa [recette de migration](store/upgrade-rehearsal-1.0.12.0.txt) documentent
+les scénarios vérifiés pour la 1.0.12.0 ; ils ne constituent pas une recette de
+la version corrective 1.0.13.0.
 
 Le dépôt public ne contient pas le contrat des chemins du serveur. Un checkout
 public fonctionne hors ligne ; les tests utilisent des routes fictives. Pour
@@ -313,7 +316,7 @@ restent appliqués. Voir [la politique de publication](SECURITY.md).
 Avant un commit ou une distribution :
 
 ```powershell
-.\.venv\Scripts\python.exe store/check_release_version.py --version 1.0.12.0
+.\.venv\Scripts\python.exe store/check_release_version.py --version 1.0.13.0
 .\.venv\Scripts\python.exe store/check_publication.py
 # Seulement sur le poste autorisé qui prépare le package officiel :
 .\.venv\Scripts\python.exe store/check_publication.py --require-contract

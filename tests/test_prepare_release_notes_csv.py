@@ -1,9 +1,11 @@
 """Exercise the release-notes-only export using synthetic Partner Center data."""
 import csv
+from contextlib import redirect_stdout
 import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from store import prepare_listing_csv as listing
 from store import prepare_release_notes_csv as release_notes
@@ -63,6 +65,22 @@ class PrepareReleaseNotesCSVTests(unittest.TestCase):
             self.prepare()
         self.assertEqual(self.output.read_text(encoding='utf-8'), 'keep')
         self.assertEqual(self.source.read_bytes(), before)
+
+    def test_cli_notes_option_only_changes_release_notes(self):
+        before = self.source.read_bytes()
+        with patch('sys.argv', ['prepare_release_notes_csv.py', str(self.source),
+                                str(self.output), '--notes', str(self.notes)]), \
+                redirect_stdout(io.StringIO()):
+            release_notes.main()
+        self.assertEqual(self.source.read_bytes(), before)
+        with self.output.open(encoding='utf-8-sig', newline='') as stream:
+            actual = list(csv.reader(stream, strict=True))
+        self.assertEqual(actual[0], self.rows[0])
+        for index in (1, 3, 4, 5):
+            self.assertEqual(actual[index], self.rows[index])
+        self.assertEqual(actual[2][:4], self.rows[2][:4])
+        self.assertEqual(actual[2][4:], ['Notes fr-FR', 'Notes fr-FR', 'Notes en-US',
+                                         'Notes id-ID', 'old MX'])
 
     def test_rejects_missing_duplicate_or_ambiguous_release_notes(self):
         for rows in ([self.rows[0], self.rows[1]], self.rows + [self.rows[2]],

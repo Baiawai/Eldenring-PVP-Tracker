@@ -21,6 +21,7 @@ from application import runtime_paths, local_test
 _ACCOUNT = re.compile(r'^[0-9]{17}$')
 _GENERATION = re.compile(r'^generation-[0-9a-f]{32}$')
 _REPARSE = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
+_MOUNT_POINT = getattr(stat, 'IO_REPARSE_TAG_MOUNT_POINT', 0xA0000003)
 _LOCK = threading.Lock()
 _CHUNK = 1024 * 1024
 
@@ -53,7 +54,42 @@ def _source_root():
 
 def _tracker_root():
     # Store may resolve the existing profile database to package-private data.
-    return runtime_paths.database_path('database_user.db').parent
+    root = runtime_paths.database_path('database_user.db').parent
+    private = runtime_paths._private_data_dir() if runtime_paths.STORE_BUILD else None
+    if private is None or os.path.normcase(os.path.abspath(root)) != os.path.normcase(os.path.abspath(private)):
+        return root
+
+    # Windows may make this one package-managed component a junction when an
+    # MSIX application is installed on another volume. Resolve only that
+    # component, not the profile folder: otherwise a link in Roaming or in the
+    # profile itself could silently redirect the copied saves.
+    cache = private.parent.parent
+    try:
+        for component in (root, *root.parents):
+            if component == cache:
+                continue
+            try:
+                if _is_link(component):
+                    raise SnapshotError('invalid_destination')
+            except FileNotFoundError:
+                continue
+        if not _is_link(cache):
+            return root
+        # A symlink (or another reparse type) is not the package-managed
+        # junction and must not be followed. Fail closed on older Python
+        # versions that cannot identify Windows junctions.
+        is_junction = getattr(cache, 'is_junction', None)
+        if (not callable(is_junction) or not is_junction() or
+                getattr(cache.lstat(), 'st_reparse_tag', None) != _MOUNT_POINT):
+            raise SnapshotError('invalid_destination')
+        resolved_cache = cache.resolve(strict=True)
+        if _has_link_component(resolved_cache):
+            raise SnapshotError('invalid_destination')
+        return resolved_cache / root.relative_to(cache)
+    except SnapshotError:
+        raise
+    except (OSError, ValueError):
+        raise SnapshotError('invalid_destination') from None
 
 
 def _is_link(path):

@@ -1,4 +1,4 @@
-"""Prepare 1.0.12.0 release notes in a separate Partner Center CSV export.
+"""Prepare release notes in a separate Partner Center CSV export.
 
 Only existing, explicitly mapped language cells in the ReleaseNotes row are
 changed. This script never contacts Partner Center or changes the source file.
@@ -81,8 +81,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', help='Original UTF-8 Partner Center export')
     parser.add_argument('destination', help='New CSV to review; must not exist')
+    parser.add_argument('--notes', type=Path, default=NOTES,
+                        help='Localized notes file; defaults to the 1.0.12.0 notes')
     args = parser.parse_args()
-    result = prepare_release_notes(args.source, args.destination)
+    result = prepare_release_notes(args.source, args.destination, notes=args.notes)
     print('Updated existing language columns: ' + ', '.join(result['updated_columns']))
     print('Languages absent from the export: ' + (', '.join(result['missing_locales']) or 'none'))
     print('Descriptions, other rows, default values and unrecognized variants were preserved.')
