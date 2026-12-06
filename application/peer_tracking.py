@@ -21,6 +21,7 @@ import win32con
 import win32event
 import win32file
 import win32pipe
+import win32process
 import pywintypes
 import pythoncom
 from win32com.shell import shell, shellcon
@@ -51,12 +52,19 @@ _first_peer_observed_at = None
 _ask_elevation = False
 _auto_ping_pending = False
 _upgrade_job = None
+# Entries remain here until both the reader thread and asynchronous cleanup
+# have finished.  A late UAC response must not overlap a new attempt.
+_active_ping_attempts = set()
+# A process whose exit has not been confirmed must also block new helpers.
+# Its handle is owned by a daemon reaper until Windows signals termination.
+_pending_ping_processes = set()
 _last_elevation_failure = None
 _seed_ids = []
 _observer = None
 _peer_cache = PeerCache()
 _log_diagnostic = 'unknown'
 _log_receiving_until = None
+_ping_diagnostic = None
 
 # Historical avatar requests reuse the existing Steam helper.  Keep only a
 # small number in flight, and avoid repeatedly asking Steam for unavailable
@@ -297,12 +305,32 @@ def _diagnostic():
         log = _log_diagnostic
         if log == 'receiving' and (_log_receiving_until is None or time.monotonic() >= _log_receiving_until):
             log = 'waiting'
+        ping_detail = dict(_ping_diagnostic) if _ping_diagnostic is not None else None
     auto = sys.modules.get('application.steam_log_auto')
     result = {'log': log, 'auto': auto.status() if auto is not None else 'unknown'}
     detail = getattr(auto, 'diagnostic_detail', None)
     if callable(detail):
         result['auto_detail'] = detail()
+    if ping_detail is not None:
+        result['ping_detail'] = ping_detail
     return result
+
+
+def _record_ping_diagnostic(stage, reason, error=None, code=None):
+    """Record fixed labels and an optional Windows code, never exception text."""
+    global _ping_diagnostic
+    if code is None and error is not None:
+        code = getattr(error, 'winerror', None)
+        if code is None and getattr(error, 'args', ()):
+            code = error.args[0]
+    if type(code) is int and -0x80000000 <= code < 0:
+        code &= 0xffffffff
+    if type(code) is not int or not 0 <= code <= 0xffffffff:
+        code = None
+    with _lock:
+        _ping_diagnostic = {'stage': stage, 'reason': reason, 'code': code}
+    if reason not in ('connected', 'active'):
+        logging.getLogger(__name__).warning('Steam ping: stage=%s reason=%s code=%s', stage, reason, code)
 
 def _valid_active_peer_list(peers):
     """Reject malformed raw snapshots before sanitizing can turn them empty."""
@@ -488,31 +516,35 @@ def hold_first_peer_cards(snapshot, cards, *, enabled, now=None):
     return not any(isinstance(card, dict) and card.get('lobby_host') is True for card in cards)
 
 def activate_ping():
-    global _ask_elevation, _auto_ping_pending, _seed_ids, _last_elevation_failure
+    global _ask_elevation, _auto_ping_pending, _seed_ids, _last_elevation_failure, _ping_diagnostic
     if not enabled() or not ctypes.windll.user32.FindWindowW(None, 'ELDEN RING™'):
         return False
     with _lock:
-        if _snapshot.get('ping_mode') in ('active', 'requesting') or _ask_elevation or _upgrade_job is not None:
+        if (_ask_elevation or _upgrade_job is not None or
+                (_snapshot.get('ping_mode') in ('active', 'requesting') and not _active_ping_attempts and not _pending_ping_processes)):
             return True
         _ask_elevation = True
         _auto_ping_pending = False
         _last_elevation_failure = None
+        _ping_diagnostic = None
         _seed_ids = [p['id'] for p in _snapshot.get('peers', []) if p.get('id', '').isdigit()][:16]
     return True
 
 
 def request_auto_ping():
     """Queue one UAC request when tracking starts, even if the game opens later."""
-    global _ask_elevation, _auto_ping_pending, _seed_ids, _last_elevation_failure
+    global _ask_elevation, _auto_ping_pending, _seed_ids, _last_elevation_failure, _ping_diagnostic
     if not enabled():
         return False
     snapshot()  # Start the supervisor even if the page has not requested its status.
     with _lock:
-        if _snapshot.get('ping_mode') in ('active', 'requesting') or _ask_elevation or _upgrade_job is not None:
+        if (_ask_elevation or _upgrade_job is not None or
+                (_snapshot.get('ping_mode') in ('active', 'requesting') and not _active_ping_attempts and not _pending_ping_processes)):
             return True
         _ask_elevation = True
         _auto_ping_pending = True
         _last_elevation_failure = None
+        _ping_diagnostic = None
         _seed_ids = [p['id'] for p in _snapshot.get('peers', []) if p.get('id', '').isdigit()][:16]
     return True
 
@@ -545,6 +577,78 @@ def open_profile(steam_id, allow_historical=False):
             return False
 
 
+def _close_owned_handle(handle):
+    if handle is None:
+        return
+    try:
+        handle.Close() if hasattr(handle, 'Close') else handle.close()
+    except (OSError, pywintypes.error, TypeError, ValueError):
+        pass
+
+
+def _reap_ping_process(process, token):
+    confirmed = False
+    try:
+        confirmed = win32event.WaitForSingleObject(process, win32event.INFINITE) == win32event.WAIT_OBJECT_0
+    except (OSError, pywintypes.error, TypeError, ValueError):
+        # If Windows cannot confirm exit, retain the guard until restart.
+        pass
+    finally:
+        _close_owned_handle(process)
+    if confirmed:
+        with _lock:
+            _pending_ping_processes.discard(token)
+
+
+def _defer_ping_process_cleanup(process):
+    token = object()
+    with _lock:
+        _pending_ping_processes.add(token)
+    try:
+        threading.Thread(target=_reap_ping_process, args=(process, token),
+                         name='steam-ping-process-reaper', daemon=True).start()
+    except RuntimeError:
+        # Keep the guard even if a reaper cannot be created.
+        _close_owned_handle(process)
+
+
+def _stop_elevated_helper(process, commands):
+    """Ask our helper to stop, then use its process handle as a fallback."""
+    if commands is not None:
+        try:
+            win32file.WriteFile(commands, b'__shutdown__\n')
+        except (OSError, pywintypes.error, TypeError, ValueError):
+            # Closing the pipe also signals EOF to the new helper; it can
+            # fail to connect at all if launch was interrupted.
+            pass
+        finally:
+            _close_owned_handle(commands)
+    if process is not None:
+        confirmed = False
+        try:
+            # Cleanup runs off the tracking thread. Give the helper time to
+            # dispose its ETW session before considering a forced exit.
+            confirmed = win32event.WaitForSingleObject(process, 10000) == win32event.WAIT_OBJECT_0
+            if not confirmed:
+                # Only this helper's returned process handle is used. A
+                # medium-integrity tracker may be unable to terminate an
+                # elevated process, so pipe closure remains essential.
+                win32process.TerminateProcess(process, 0)
+                # TerminateProcess is asynchronous; do not assume success
+                # means the process has already released its ETW session.
+                confirmed = win32event.WaitForSingleObject(process, 1000) == win32event.WAIT_OBJECT_0
+        except (OSError, pywintypes.error, TypeError, ValueError) as error:
+            code = getattr(error, 'winerror', None)
+            if type(code) is not int:
+                code = None
+            logging.getLogger(__name__).warning('Steam ping helper cleanup failed: code=%s', code)
+        finally:
+            if confirmed:
+                _close_owned_handle(process)
+            else:
+                _defer_ping_process_cleanup(process)
+
+
 def _elevated_stream(log_path, seeds=()):
     # A random local-only pipe carries results from the elevated helper.
     name = 'EldenTracker-' + uuid.uuid4().hex
@@ -553,19 +657,19 @@ def _elevated_stream(log_path, seeds=()):
             r'\\.\pipe' + chr(92) + pipe_name, win32pipe.PIPE_ACCESS_DUPLEX,
             win32pipe.PIPE_TYPE_BYTE | win32pipe.PIPE_READMODE_BYTE | win32pipe.PIPE_NOWAIT | 8,
             1, 65536, 65536, 0, None)
-    handle = make_pipe(name)
+    handle = command_handle = process_handle = None
+    stage = 'create_data_pipe'
     try:
+        handle = make_pipe(name)
+        stage = 'create_command_pipe'
         command_handle = make_pipe(name + '-cmd')
-    except Exception:
-        handle.Close()
-        raise
-    process_handle = None
-    try:
         parameters = subprocess.list2cmdline([str(log_path), str(os.getpid()), name, ','.join(seeds)])
         # This request runs on a Python-created worker thread. ShellExecuteEx
         # may invoke COM shell extensions, so initialize the thread's own STA.
+        stage = 'initialize_com'
         pythoncom.CoInitializeEx(pythoncom.COINIT_APARTMENTTHREADED | pythoncom.COINIT_DISABLE_OLE1DDE)
         try:
+            stage = 'launch'
             launched = shell.ShellExecuteEx(fMask=shellcon.SEE_MASK_NOCLOSEPROCESS,
                 lpVerb='runas', lpFile=str(HELPER), lpParameters=parameters,
                 lpDirectory=str(HELPER.parent), nShow=win32con.SW_HIDE)
@@ -573,7 +677,7 @@ def _elevated_stream(log_path, seeds=()):
             pythoncom.CoUninitialize()
         process_handle = launched['hProcess']
         deadline = time.monotonic() + 20
-        for pipe_handle in (handle, command_handle):
+        for stage, pipe_handle in (('connect_data_pipe', handle), ('connect_command_pipe', command_handle)):
             while time.monotonic() < deadline:
                 try:
                     win32pipe.ConnectNamedPipe(pipe_handle, None)
@@ -589,13 +693,14 @@ def _elevated_stream(log_path, seeds=()):
             else:
                 raise OSError('Elevated helper did not connect')
             win32pipe.SetNamedPipeHandleState(pipe_handle, win32pipe.PIPE_READMODE_BYTE | win32pipe.PIPE_WAIT, None, None)
+        stage = 'open_data_stream'
         fd = msvcrt.open_osfhandle(handle.Detach(), os.O_RDONLY | os.O_BINARY)
         return os.fdopen(fd, 'r', encoding='utf-8-sig', errors='replace'), process_handle, command_handle
-    except Exception:
-        handle.Close()
-        command_handle.Close()
-        if process_handle:
-            process_handle.Close()
+    except Exception as error:
+        reason = 'refused' if getattr(error, 'winerror', None) == 1223 else 'failed'
+        _record_ping_diagnostic(stage, reason, error)
+        _close_owned_handle(handle)
+        _stop_elevated_helper(process_handle, command_handle)
         raise
 
 
@@ -604,15 +709,8 @@ def _close_elevated_resources(resources):
     if resources is None:
         return
     stream, process, commands = resources
-    try:
-        win32process.TerminateProcess(process, 0)
-    except (OSError, pywintypes.error, TypeError):
-        pass
-    for handle in (commands, stream, process):
-        try:
-            handle.Close() if hasattr(handle, 'Close') else handle.close()
-        except (OSError, pywintypes.error, ValueError):
-            pass
+    _stop_elevated_helper(process, commands)
+    _close_owned_handle(stream)
 
 
 class _ElevationAttempt:
@@ -632,42 +730,95 @@ class _ElevationAttempt:
         self._current_ids = set()
         self._retired_ids = set()
         self._metrics = {}
+        self._worker_done = False
+        self._cleanup_pending = False
         self._thread = threading.Thread(target=self._run, name='steam-ping-elevation', daemon=True)
 
     def start(self):
         with self._lock:
             if self._cancelled:
                 return False
-            self._thread.start()
+            with _lock:
+                _active_ping_attempts.add(self)
+            try:
+                self._thread.start()
+            except Exception:
+                with _lock:
+                    _active_ping_attempts.discard(self)
+                raise
         return True
+
+    def _release_if_finished(self, *, worker=False, cleanup=False):
+        with self._lock:
+            if worker:
+                self._worker_done = True
+            if cleanup:
+                self._cleanup_pending = False
+            release = self._worker_done and not self._cleanup_pending
+        if release:
+            with _lock:
+                _active_ping_attempts.discard(self)
+
+    def _cleanup_async(self, resources):
+        try:
+            _close_elevated_resources(resources)
+        finally:
+            self._release_if_finished(cleanup=True)
 
     def _run(self):
         resources = None
         registered = False
+        stage = 'startup'
         try:
             with self._lock:
                 if self._cancelled:
                     return
             resources = _elevated_stream(self._path, self._seeds)
+            stage = 'stream'
             with self._lock:
                 if self._cancelled:
                     return
                 self._resources = resources
                 registered = True
                 self._connected_at = time.monotonic()
+            _record_ping_diagnostic('helper', 'connected')
             for line in resources[0]:
                 try:
                     message = json.loads(line)
                 except (ValueError, TypeError):
                     continue
+                if isinstance(message, dict) and message.get('type') == 'ping_diagnostic':
+                    # The helper may report only this fixed stage and a
+                    # numeric HRESULT. Never copy arbitrary child text.
+                    code = message.get('code')
+                    if (message.get('stage') == 'etw_start' and type(code) is int and
+                            -0x80000000 <= code <= 0xffffffff):
+                        _record_ping_diagnostic('etw_start', 'failed', code=message['code'])
+                        # ETW setup has already failed. Continuing to consume
+                        # waiting_log would keep refreshing liveness forever.
+                        raise OSError('Advanced ping is unavailable')
+                    continue
+                if isinstance(message, dict) and message.get('status') == 'steam_unavailable':
+                    _record_ping_diagnostic('steam_init', 'unavailable')
+                elif isinstance(message, dict) and message.get('status') == 'helper_error':
+                    _record_ping_diagnostic('helper', 'error')
+                elif (isinstance(message, dict) and message.get('status') == 'active' and
+                      message.get('ping_mode') == 'active'):
+                    _record_ping_diagnostic('helper', 'active')
                 if not self._observe(message):
                     return
             raise OSError('Elevated ping helper stopped')
         except Exception as error:
             with self._lock:
-                if not self._cancelled:
+                cancelled = self._cancelled
+                if not cancelled:
                     self._failure = 'denied' if getattr(error, 'winerror', None) == 1223 else 'unavailable'
                     self._finished = True
+            if not cancelled and stage == 'stream':
+                with _lock:
+                    previous = dict(_ping_diagnostic) if _ping_diagnostic is not None else None
+                if not previous or previous['stage'] not in ('etw_start', 'steam_init', 'helper') or previous['reason'] == 'connected':
+                    _record_ping_diagnostic('helper_stream', 'failed', error)
         finally:
             with self._lock:
                 if resources is not None and self._resources is resources:
@@ -675,12 +826,14 @@ class _ElevationAttempt:
                 elif resources is not None and registered and self._cancelled:
                     # cancel() already owns and closed the connected handles.
                     resources = None
-            if resources is not None:
-                _close_elevated_resources(resources)
+            try:
+                if resources is not None:
+                    _close_elevated_resources(resources)
+            finally:
+                self._release_if_finished(worker=True)
 
     def _observe(self, message):
-        if (isinstance(message, dict) and message.get('status') == 'active' and
-                message.get('ping_mode') == 'unavailable'):
+        if isinstance(message, dict) and message.get('ping_mode') == 'unavailable':
             raise OSError('Advanced ping is unavailable')
         if not isinstance(message, dict):
             return True
@@ -732,10 +885,12 @@ class _ElevationAttempt:
         with self._lock:
             self._cancelled = True
             resources, self._resources = self._resources, None
+            if resources is not None:
+                self._cleanup_pending = True
         if resources is not None:
             # A pipe read can be blocked while Windows is closing the helper.
             # Never make the user's Stop action wait for that cleanup.
-            threading.Thread(target=_close_elevated_resources, args=(resources,),
+            threading.Thread(target=self._cleanup_async, args=(resources,),
                              name='steam-ping-cleanup', daemon=True).start()
 
 
@@ -816,7 +971,8 @@ def _worker():
                             for p in peers if isinstance(p, dict)][:16]
                     ping_mode = str(data.get('ping_mode', 'admin_required'))
                     with _lock:
-                        if _ask_elevation and _upgrade_job is None:
+                        if (_ask_elevation and _upgrade_job is None and not _active_ping_attempts
+                                and not _pending_ping_processes):
                             _ask_elevation = False
                             seeds = [p['id'] for p in safe if p['id'].isdigit()][:16]
                             job = _ElevationAttempt(log, seeds)
@@ -841,6 +997,7 @@ def _worker():
                         reference = last_line_at if last_line_at is not None else connected_at
                         if not finished and reference is not None and time.monotonic() - reference > 30:
                             finished, failure = True, 'unavailable'
+                            _record_ping_diagnostic('helper_stream', 'timeout')
                         if finished:
                             with _lock:
                                 owns = _upgrade_job is job

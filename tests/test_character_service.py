@@ -297,6 +297,9 @@ class CharacterServiceTests(unittest.TestCase):
         observed = {'characters': [{'slot_index': 0, 'candidates': [{'id': IDENT, 'match': 'consistent_unverified'}]}],
                     'known_characters': [], 'selected_id': IDENT}
         ready = self.service.refresh()
+        # A changed auxiliary save-folder file must not reject consent for
+        # the same independently validated ER0000.sl2 contents.
+        self.fake.fingerprint = 'auxiliary file changed'
         seen = []
         def freeze(db, ident):
             self.assertTrue(db.in_transaction)
@@ -573,13 +576,22 @@ class CharacterServiceTests(unittest.TestCase):
                 self.service.select(self.request(ready))
         self.assertFalse(self.tracking.monitor_lock.locked())
 
-    def test_new_snapshot_after_user_click_requires_refresh(self):
+    def test_auxiliary_save_file_change_does_not_invalidate_selection(self):
         ready = self.service.refresh()
-        self.fake.fingerprint = 'newer generation'
-        with self.assertRaisesRegex(CharacterServiceError, 'stale_snapshot'):
-            self.service.select(self.request(ready))
-        self.assertEqual(self.service.status()['state'], 'stale_snapshot')
-        self.assertEqual(self.service.refresh()['state'], 'ready')
+        self.fake.fingerprint = 'auxiliary file changed'
+        with patch('application.character_service.character_profiles.select', return_value=IDENT) as select:
+            self.assertTrue(self.service.select(self.request(ready))['success'])
+            select.assert_called_once()
+
+    def test_auxiliary_save_file_change_does_not_block_automatic_association(self):
+        ready = self.service.refresh()
+        self.assertEqual(ready['state'], 'ready')
+        self.fake.fingerprint = 'auxiliary file changed'
+        with patch('application.character_service.character_profiles.legacy_unique_slot', return_value=0), \
+             patch('application.character_service.character_profiles.select', return_value=IDENT) as select:
+            self.service._auto_associate_legacy(self.summary)
+            select.assert_called_once()
+            self.assertTrue(select.call_args.kwargs['automatic_legacy'])
 
     def test_failed_fresh_copy_invalidates_the_previously_presented_choice(self):
         ready = self.service.refresh()
@@ -659,6 +671,7 @@ class CharacterServiceTests(unittest.TestCase):
         with patch.object(self.tracking, 'steam_history', steam, create=True), \
              patch.object(self.tracking, 'steam_encounter_counts', counts, create=True), \
              patch('application.character_service.character_profiles.select', side_effect=select), \
+             patch('application.legacy_interrupted_match.park_for_first_selection') as park, \
              patch('application.character_service.leaderboard_characters.state', return_value=None), \
              patch('application.character_service.character_stats.legacy_snapshot', side_effect=lambda db, ident: seen.append(('legacy', ident))), \
              patch('application.character_service.leaderboard_characters.stage', side_effect=lambda db, ident: seen.append(('stage', ident))), \
@@ -667,6 +680,7 @@ class CharacterServiceTests(unittest.TestCase):
              patch('application.character_service.character_bundle_consent.withdraw') as bundle_withdraw:
             result = self.service.select(self.request(ready))
         self.assertTrue(result['success'])
+        park.assert_called_once_with(fake_db, IDENT)
         steam.character_changed.assert_called_once_with()
         counts.invalidate.assert_called_once_with()
         consent.assert_called_once_with(fake_db, IDENT, False)
@@ -723,6 +737,7 @@ class CharacterServiceTests(unittest.TestCase):
             kwargs['on_selected'](MatchDB(), IDENT)
             self.fail('An unfinished match must refuse the selection')
         with patch('application.character_service.character_profiles.select', side_effect=select), \
+             patch('application.legacy_interrupted_match.park_for_first_selection'), \
              patch('application.character_service.leaderboard_characters.state', return_value={'phase': 'pending'}):
             with self.assertRaisesRegex(CharacterServiceError, 'active_match'):
                 self.service.select(self.request(ready))

@@ -18,6 +18,9 @@
 .character-dialog-status { flex:none; margin:0 0 12px; padding:9px 12px; border-left:2px solid #b28a43; background:#b28a4314; color:#ead3a0; overflow-wrap:anywhere; }
 .character-dialog-status:empty { display:none; }
 .character-dialog-content { flex:1 1 auto; min-height:0; overflow-y:auto; overflow-x:hidden; padding:2px 5px 2px 2px; scrollbar-color:#907744 #171810; }
+.character-dialog-association { flex:none; min-height:0; max-height:50%; margin-top:12px; overflow-y:auto; overflow-x:hidden; scrollbar-color:#907744 #171810; }
+.character-dialog-association:empty { display:none; }
+.character-dialog-association > :first-child { margin-top:0; }
 .character-legacy-help { margin:0 0 18px; padding:12px 15px; border:1px solid #51452b; border-left:3px solid #b28a43; background:linear-gradient(90deg,#b28a431b,transparent); color:#d4c4a4; overflow-wrap:anywhere; }
 /* Compact selection on the left; only the chosen profile is detailed. */
 .character-picker { display:grid; grid-template-columns:minmax(210px,32%) minmax(0,1fr); align-items:start; gap:clamp(16px,2.2vw,30px); min-width:0; }

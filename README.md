@@ -1,6 +1,6 @@
 # Elden Ring PvP Tracker
 
-Elden Ring PvP Tracker est une application Windows locale qui suit les combats PvP à partir des notifications affichées dans le jeu. Son interface s'ouvre dans le navigateur et les données sont conservées sur le PC. Version en préparation : **1.0.14.0**.
+Elden Ring PvP Tracker est une application Windows locale qui suit les combats PvP à partir des notifications affichées dans le jeu. Son interface s'ouvre dans le navigateur et les données sont conservées sur le PC. Version en préparation : **1.0.15.0**.
 
 ## Fonctionnalités
 
@@ -294,16 +294,16 @@ Pour reproduire sans ouvrir l’application, modifier ses statistiques ou transm
 Le rapport doit être créé hors du dépôt. Il ne contient ni image ni texte reconnu. `--top` et `--bottom` permettent de mesurer une zone proportionnelle de l’image ; `--exe CHEMIN_EXE` teste le lecteur d’une compilation. Les modifications Python nécessitent une relance du tracker hors combat ; un rafraîchissement du navigateur seul ne charge pas ce moteur.
 
 
-## Préparation de la version 1.0.14.0
+## Préparation de la version 1.0.15.0
 
 La version de l’application, les métadonnées Windows et la valeur par défaut
-du build Store sont `1.0.14.0`. Les brouillons des [notes GitHub](release/github-notes-1.0.14.0.md)
-et des [notes Store](store/notes-de-version-1.0.14.0.md) couvrent les 30 langues ;
+du build Store sont `1.0.15.0`. Les brouillons des [notes GitHub](release/github-notes-1.0.15.0.md)
+et des [notes Store](store/notes-de-version-1.0.15.0.md) couvrent les 30 langues ;
 ils doivent être relus et vérifiés sur le package avant publication.
-Les [notes de la version précédente](release/github-notes-1.0.13.0.md)
-et sa [recette de migration](store/upgrade-rehearsal-1.0.12.0.txt) documentent
+Les [notes de la version précédente](release/github-notes-1.0.14.0.md)
+et la [recette historique de migration](store/upgrade-rehearsal-1.0.12.0.txt) documentent
 les versions antérieures ; ils ne constituent pas une recette de
-la version corrective 1.0.14.0.
+la version corrective 1.0.15.0.
 
 Le dépôt public ne contient pas le contrat des chemins du serveur. Un checkout
 public fonctionne hors ligne ; les tests utilisent des routes fictives. Pour
@@ -317,7 +317,7 @@ restent appliqués. Voir [la politique de publication](SECURITY.md).
 Avant un commit ou une distribution :
 
 ```powershell
-.\.venv\Scripts\python.exe store/check_release_version.py --version 1.0.14.0
+.\.venv\Scripts\python.exe store/check_release_version.py --version 1.0.15.0
 .\.venv\Scripts\python.exe store/check_publication.py
 # Seulement sur le poste autorisé qui prépare le package officiel :
 .\.venv\Scripts\python.exe store/check_publication.py --require-contract

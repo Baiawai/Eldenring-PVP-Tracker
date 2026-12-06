@@ -23,7 +23,7 @@
         ambiguous: ['Je confirme que ce profil correspond bien au personnage choisi.', 'I confirm that this profile belongs to the selected character.'],
         legacy: ['J’associe les anciens scores, s’il y en a, à ce personnage.', 'I associate any existing scores with this character.'],
         legacy_help: ['Les anciens scores, s’il y en a, ne peuvent pas être répartis automatiquement. Choisissez le personnage auquel vous souhaitez les associer.', 'Any existing scores cannot be split automatically. Choose the character to associate them with.'],
-        legacy_rename_name: ['Ancien pseudo du profil', 'Previous profile name'],
+        legacy_rename_name: ['Si ce personnage a été renommé, saisissez l’ancien pseudo du profil :', 'If this character was renamed, enter the previous profile name:'],
         legacy_rename_confirm: ['Je confirme que ce personnage est le même et j’y associe les anciennes données.', 'I confirm this is the same character and associate the previous data with it.'],
         busy: ['Arrêtez le suivi et attendez la fin des opérations avant de changer de personnage.', 'Stop tracking and wait for ongoing operations to finish before changing character.'],
         migration: ['La synchronisation des anciens scores est en attente. Les données restent conservées.', 'Synchronization of existing scores is pending. Your data remains preserved.'],
@@ -34,6 +34,7 @@
         legacy_name_mismatch: ['Le pseudo du profil existant ne correspond pas à ce personnage. Choisissez le personnage correspondant.', 'The existing profile name does not match this character. Choose the matching character.'],
         legacy_name_missing: ['Impossible d’associer les anciennes données : aucun pseudo vérifiable n’est disponible.', 'Existing data cannot be associated because no verifiable profile name is available.'],
         legacy_profile_unreadable: ['Impossible de vérifier les données du profil existant. Aucune association n’a été effectuée.', 'The existing profile data could not be verified. No association was made.'],
+        legacy_active_match: ['Un ancien combat est encore enregistré comme actif. Le choix n’a pas été enregistré.', 'A previous match is still recorded as active. The selection was not saved.'],
         confirm_legacy: ['Confirmez l’association des scores existants.', 'Confirm the association of existing scores.'],
         confirm_identity: ['Confirmez l’association au profil enregistré.', 'Confirm the association with the saved profile.']
     };
@@ -179,11 +180,14 @@
         const title = el('h2'); title.id = 'character-dialog-title'; heading.append(title);
         const status = el('p', 'character-dialog-status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
         const content = el('div', 'character-dialog-content');
+        // Keep required confirmations beside the submit action instead of
+        // below the potentially long, independently scrollable details.
+        const association = el('div', 'character-dialog-association');
         const actions = el('div', 'character-dialog-actions');
         const refresh = el('button'); refresh.type = 'button';
         const close = el('button'); close.type = 'button';
         const submit = el('button', 'character-dialog-submit'); submit.type = 'button';
-        actions.append(refresh, close, submit); dialog.append(heading, status, content, actions); document.body.append(dialog);
+        actions.append(refresh, close, submit); dialog.append(heading, status, content, association, actions); document.body.append(dialog);
 
         let current = null, chosenSlot = null, chosenIdentity = '', identityConfirmed = false,
             legacyConfirmed = false, legacyRenameRequested = false, legacyRenameName = '', legacyRenameConfirmed = false,
@@ -296,15 +300,15 @@
             // Browsing is safe while tracking: only changes and associations
             // are locked, not the preview of another character.
             content.querySelectorAll('.character-card input').forEach(node => { node.disabled = busy || !ready; });
-            content.querySelectorAll('.character-identity select').forEach(node => { node.disabled = unavailable; });
+            association.querySelectorAll('.character-identity select').forEach(node => { node.disabled = unavailable; });
             const accountSelect = content.querySelector('.character-account select');
             if (accountSelect) accountSelect.disabled = busy;
-            const identityConfirm = content.querySelector('#character-confirm-identity');
+            const identityConfirm = association.querySelector('#character-confirm-identity');
             if (identityConfirm) identityConfirm.disabled = unavailable || !chosen || !chosenIdentity || chosenIdentity === 'new';
-            const legacyConfirm = content.querySelector('#character-confirm-legacy');
+            const legacyConfirm = association.querySelector('#character-confirm-legacy');
             if (legacyConfirm) legacyConfirm.disabled = unavailable || !chosen;
-            const renameInput = content.querySelector('#character-legacy-rename-name');
-            const renameConfirm = content.querySelector('#character-confirm-legacy-rename');
+            const renameInput = association.querySelector('#character-legacy-rename-name');
+            const renameConfirm = association.querySelector('#character-confirm-legacy-rename');
             if (renameInput) renameInput.disabled = unavailable || !chosen;
             if (renameConfirm) renameConfirm.disabled = unavailable || !chosen;
             submit.disabled = !!(unavailable || !chosen || !identityValid || !legacyValid || !renameValid);
@@ -340,7 +344,7 @@
         function render() {
             const previousListScroll = content.querySelector('.character-list')?.scrollTop || 0;
             const previousContentScroll = content.scrollTop;
-            content.replaceChildren(); status.textContent = '';
+            content.replaceChildren(); association.replaceChildren(); status.textContent = '';
             if (!current) { submit.disabled = true; return; }
             if (current.state === 'account_selection_required') {
                 status.textContent = translateLabel('account_choose');
@@ -462,20 +466,20 @@
                     option.value = candidate.id; option.dataset.match = candidate.match || 'ambiguous'; select.append(option);
                 });
                 select.value = chosenIdentity;
-                label.append(select); detail.append(label);
+                label.append(select); association.append(label);
                 const confirm = el('label', 'character-confirm'); const checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.id = 'character-confirm-identity';
                 checkbox.checked = identityConfirmed;
-                confirm.append(checkbox, el('span', '', translateLabel('ambiguous'))); detail.append(confirm); confirm.hidden = !select.value || select.value === 'new';
+                confirm.append(checkbox, el('span', '', translateLabel('ambiguous'))); association.append(confirm); confirm.hidden = !select.value || select.value === 'new';
                 select.addEventListener('change', () => {
                     chosenIdentity = select.value; identityConfirmed = false; render();
-                    content.querySelector('#character-identity-choice')?.focus();
+                    association.querySelector('#character-identity-choice')?.focus();
                 });
                 checkbox.addEventListener('change', () => {identityConfirmed = checkbox.checked; syncControls();});
             }
             if (current.legacy_association_required) {
                 const confirm = el('label', 'character-confirm'); const checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.id = 'character-confirm-legacy';
                 checkbox.checked = legacyConfirmed;
-                confirm.append(checkbox, el('span', '', translateLabel('legacy'))); detail.append(confirm);
+                confirm.append(checkbox, el('span', '', translateLabel('legacy'))); association.append(confirm);
                 checkbox.addEventListener('change', () => {legacyConfirmed = checkbox.checked; syncControls();});
             }
             if (current.legacy_association_required && chosen && legacyRenameRequested) {
@@ -486,15 +490,22 @@
                 input.maxLength = 128; input.autocomplete = 'off'; input.spellcheck = false; input.value = legacyRenameName;
                 input.addEventListener('input', () => {
                     legacyRenameName = input.value; legacyRenameConfirmed = false;
-                    const confirmation = content.querySelector('#character-confirm-legacy-rename');
+                    if (status.textContent === translateLabel('legacy_rename_name')) status.textContent = '';
+                    const confirmation = association.querySelector('#character-confirm-legacy-rename');
                     if (confirmation) confirmation.checked = false;
                     syncControls();
                 });
-                nameLabel.append(input); detail.append(nameLabel);
+                nameLabel.append(input); association.append(nameLabel);
                 const confirm = el('label', 'character-confirm'); const checkbox = el('input');
                 checkbox.type = 'checkbox'; checkbox.id = 'character-confirm-legacy-rename'; checkbox.checked = legacyRenameConfirmed;
-                confirm.append(checkbox, el('span', '', translateLabel('legacy_rename_confirm'))); detail.append(confirm);
-                checkbox.addEventListener('change', () => {legacyRenameConfirmed = checkbox.checked; syncControls();});
+                confirm.append(checkbox, el('span', '', translateLabel('legacy_rename_confirm'))); association.append(confirm);
+                checkbox.addEventListener('change', () => {
+                    legacyRenameConfirmed = checkbox.checked; syncControls();
+                    if (checkbox.checked && !legacyRenameName.trim()) {
+                        status.textContent = translateLabel('legacy_rename_name');
+                        input.focus();
+                    }
+                });
             }
             syncControls();
             list.scrollTop = previousListScroll;
@@ -546,9 +557,9 @@
             if (busy || previewChecking || previewStale || !current || current.state !== 'ready' || blocked()) return;
             const character = (current.characters || []).find(item => item.slot_index === chosenSlot);
             if (!character) {status.textContent = translateLabel('choose'); return;}
-            const identity = content.querySelector('#character-identity-choice');
-            const confirmIdentity = content.querySelector('#character-confirm-identity');
-            const confirmLegacy = content.querySelector('#character-confirm-legacy');
+            const identity = association.querySelector('#character-identity-choice');
+            const confirmIdentity = association.querySelector('#character-confirm-identity');
+            const confirmLegacy = association.querySelector('#character-confirm-legacy');
             const autoIdentity = automaticCandidate(character);
             if (identity && !identity.value) {status.textContent = translateLabel('select_identity'); identity.focus(); return;}
             if (identity && identity.value !== 'new' && !(confirmIdentity && confirmIdentity.checked)) {status.textContent = translateLabel('confirm_identity'); confirmIdentity.focus(); return;}
@@ -558,13 +569,14 @@
                 confirm_ambiguous: Boolean(identity && identity.value !== 'new' && confirmIdentity && confirmIdentity.checked),
                 associate_legacy: Boolean(confirmLegacy && confirmLegacy.checked)};
             if (legacyRenameRequested) {
-                const name = content.querySelector('#character-legacy-rename-name');
-                const confirmation = content.querySelector('#character-confirm-legacy-rename');
+                const name = association.querySelector('#character-legacy-rename-name');
+                const confirmation = association.querySelector('#character-confirm-legacy-rename');
                 if (!name || !name.value.trim() || !confirmation || !confirmation.checked) return;
                 payload.confirm_legacy_rename = true; payload.legacy_name_confirmation = name.value;
             }
             if (typeof current.snapshot_token === 'string') payload.snapshot_token = current.snapshot_token;
             setBusy(true);
+            let focusLegacyRename = false;
             try {
                 const result = await api.select(payload);
                 if (!result || result.success !== true) throw new Error('selection_failed');
@@ -583,17 +595,28 @@
             } catch (error) {
                 const errorLabels = {stale_snapshot: 'stale', legacy_name_mismatch: 'legacy_name_mismatch',
                     legacy_name_missing: 'legacy_name_missing', legacy_profile_unreadable: 'legacy_profile_unreadable',
-                    character_selection_changed: 'stale',
-                    confirmation_required: 'confirm_identity', busy: 'busy'};
+                    legacy_scores_unreadable: 'legacy_profile_unreadable', profile_unreadable: 'legacy_profile_unreadable',
+                    invalid_statistics: 'legacy_profile_unreadable', active_match: 'legacy_active_match',
+                    character_selection_changed: 'stale', slot_unavailable: 'stale', unknown_character: 'stale',
+                    invalid_save: 'stale', invalid_account: 'stale', account_mismatch: 'stale',
+                    legacy_auto_match_changed: 'stale', legacy_association_required: 'confirm_legacy',
+                    confirmation_required: 'confirm_identity', tracking_running: 'busy', busy: 'busy'};
                 if (error && error.code === 'legacy_name_mismatch' && current.legacy_association_required &&
                         !current.selected && payload.existing_id === null) {
                     legacyStoredName = typeof error.legacyName === 'string' && error.legacyName.length <= 128 ? error.legacyName : '';
                     legacyRenameRequested = true; render();
-                    content.querySelector('#character-legacy-rename-name')?.focus();
+                    // The newly rendered input is disabled until setBusy(false).
+                    // Focus it afterwards so the dialog scrolls to the required
+                    // confirmation, including on short or narrow screens.
+                    focusLegacyRename = true;
                 }
                 status.textContent = translateLabel(errorLabels[error && error.code] || 'select_error');
+                if (focusLegacyRename) status.textContent += ' ' + translateLabel('legacy_rename_name') + ' ' + translateLabel('legacy_rename_confirm');
             }
-            finally {setBusy(false);}
+            finally {
+                setBusy(false);
+                if (focusLegacyRename && dialog.open) association.querySelector('#character-legacy-rename-name')?.focus();
+            }
         });
         translate();
         if (options.autoLoad !== false) load('status');

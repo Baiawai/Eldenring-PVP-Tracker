@@ -42,6 +42,8 @@ class SnapshotFixture:
 
     def snapshot(self, account_id=None):
         self.calls += 1
+        if self.changed and self.calls > 1:
+            (self.path / 'ER0000.sl2').write_bytes(b'changed save fixture')
         fingerprint = 'changed' if self.changed and self.calls > 1 else 'stable'
         return Snapshot(ACCOUNT, self.path, fingerprint)
 

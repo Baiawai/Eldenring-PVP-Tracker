@@ -61,15 +61,29 @@ namespace SteamP2PInfo
                 throw new Exception("Program must be run in administrator mode");
             }
 
-            kernelSession = new TraceEventSession("EldenTracker-Ping-" + System.Diagnostics.Process.GetCurrentProcess().Id);
-            kernelSession.EnableKernelProvider(KernelTraceEventParser.Keywords.NetworkTCPIP);
-            kernelSession.Source.Kernel.UdpIpSend += Kernel_UdpIpSend;
-            kernelSession.Source.Kernel.UdpIpRecv += Kernel_UdpIpRecv;
+            var session = new TraceEventSession("EldenTracker-Ping-" + System.Diagnostics.Process.GetCurrentProcess().Id);
+            try
+            {
+                session.EnableKernelProvider(KernelTraceEventParser.Keywords.NetworkTCPIP);
+                session.Source.Kernel.UdpIpSend += Kernel_UdpIpSend;
+                session.Source.Kernel.UdpIpRecv += Kernel_UdpIpRecv;
 
-            Running = true;
-            eventThread = new Thread(() => kernelSession.Source.Process());
-            eventThread.IsBackground = true;
-            eventThread.Start();
+                kernelSession = session;
+                eventThread = new Thread(() => session.Source.Process());
+                eventThread.IsBackground = true;
+                Running = true;
+                eventThread.Start();
+            }
+            catch
+            {
+                // EnableKernelProvider may create a machine-wide session and
+                // then fail. Dispose it even though Running was never set.
+                Running = false;
+                kernelSession = null;
+                eventThread = null;
+                try { session.Dispose(); } catch (Exception) { }
+                throw;
+            }
         }
 
         /// <summary>

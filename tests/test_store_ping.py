@@ -154,6 +154,135 @@ class StorePingTests(unittest.TestCase):
         first.Close.assert_called_once()
         shell.assert_not_called()
 
+    def test_elevated_cleanup_requests_shutdown_and_waits_before_fallback(self):
+        p = self.peers
+        stream, process, commands = Mock(), Mock(), Mock()
+        events = []
+        with patch.object(p.win32file, 'WriteFile', side_effect=lambda *a: events.append(('write', a))), \
+             patch.object(p.win32event, 'WaitForSingleObject',
+                          side_effect=lambda *a: events.append(('wait', a)) or p.win32event.WAIT_OBJECT_0), \
+             patch.object(p.win32process, 'TerminateProcess') as terminate:
+            p._close_elevated_resources((stream, process, commands))
+        self.assertEqual(events[0], ('write', (commands, b'__shutdown__\n')))
+        self.assertEqual(events[1], ('wait', (process, 10000)))
+        terminate.assert_not_called()
+        commands.Close.assert_called_once()
+        stream.Close.assert_called_once()
+        process.Close.assert_called_once()
+
+    def test_denied_termination_blocks_new_helpers_until_exit_is_confirmed(self):
+        p = self.peers
+        stream, process, commands = Mock(), Mock(), Mock()
+        denied = p.pywintypes.error(5, 'TerminateProcess', 'private detail')
+        waiting, release, reaped = threading.Event(), threading.Event(), threading.Event()
+        def wait(handle, timeout):
+            if timeout == p.win32event.INFINITE:
+                waiting.set()
+                release.wait(2)
+                reaped.set()
+                return p.win32event.WAIT_OBJECT_0
+            return p.win32event.WAIT_TIMEOUT
+        with patch.object(p.win32file, 'WriteFile'), \
+             patch.object(p.win32event, 'WaitForSingleObject', side_effect=wait), \
+             patch.object(p.win32process, 'TerminateProcess', side_effect=denied) as terminate, \
+             patch.object(p.logging, 'getLogger') as logger:
+            try:
+                p._close_elevated_resources((stream, process, commands))
+                self.assertTrue(waiting.wait(2))
+                with p._lock:
+                    self.assertTrue(p._pending_ping_processes)
+                process.Close.assert_not_called()
+            finally:
+                release.set()
+            self.assertTrue(reaped.wait(2))
+            for _ in range(100):
+                with p._lock:
+                    if not p._pending_ping_processes:
+                        break
+                threading.Event().wait(.01)
+            with p._lock:
+                self.assertFalse(p._pending_ping_processes)
+        terminate.assert_called_once_with(process, 0)
+        commands.Close.assert_called_once()
+        stream.Close.assert_called_once()
+        process.Close.assert_called_once()
+        self.assertNotIn('private detail', str(logger.mock_calls))
+
+    def test_successful_termination_still_requires_confirmed_exit(self):
+        p = self.peers
+        process, commands = Mock(), Mock()
+        with patch.object(p.win32file, 'WriteFile'), \
+             patch.object(p.win32event, 'WaitForSingleObject',
+                          side_effect=[p.win32event.WAIT_TIMEOUT, p.win32event.WAIT_TIMEOUT]), \
+             patch.object(p.win32process, 'TerminateProcess') as terminate, \
+             patch.object(p, '_defer_ping_process_cleanup') as defer:
+            p._stop_elevated_helper(process, commands)
+        terminate.assert_called_once_with(process, 0)
+        defer.assert_called_once_with(process)
+        process.Close.assert_not_called()
+
+    def test_reaper_keeps_guard_when_windows_cannot_confirm_exit(self):
+        p = self.peers
+        process, token = Mock(), object()
+        p._pending_ping_processes.add(token)
+        with patch.object(p.win32event, 'WaitForSingleObject', side_effect=OSError('synthetic')):
+            p._reap_ping_process(process, token)
+        process.Close.assert_called_once()
+        self.assertIn(token, p._pending_ping_processes)
+
+    def test_pipe_failure_after_elevation_stops_the_started_helper(self):
+        p = self.peers
+        data, commands, process = Mock(), Mock(), Mock()
+        failure = p.pywintypes.error(5, 'ConnectNamedPipe', 'private detail')
+        with patch.object(p.win32pipe, 'CreateNamedPipe', side_effect=[data, commands]), \
+             patch.object(p.pythoncom, 'CoInitializeEx'), patch.object(p.pythoncom, 'CoUninitialize'), \
+             patch.object(p.shell, 'ShellExecuteEx', return_value={'hProcess': process}), \
+             patch.object(p.win32pipe, 'ConnectNamedPipe', side_effect=failure), \
+             patch.object(p.win32file, 'WriteFile') as write, \
+             patch.object(p.win32event, 'WaitForSingleObject',
+                          side_effect=[p.win32event.WAIT_TIMEOUT, p.win32event.WAIT_OBJECT_0]), \
+             patch.object(p.win32process, 'TerminateProcess') as terminate:
+            with self.assertRaises(p.pywintypes.error):
+                p._elevated_stream(Path('synthetic-log'))
+        data.Close.assert_called_once()
+        commands.Close.assert_called_once()
+        process.Close.assert_called_once()
+        write.assert_called_once_with(commands, b'__shutdown__\n')
+        terminate.assert_called_once_with(process, 0)
+        self.assertEqual(p._diagnostic()['ping_detail'], {'stage': 'connect_data_pipe', 'reason': 'failed', 'code': 5})
+
+    def test_helper_etw_diagnostic_accepts_only_fixed_stage_and_numeric_code(self):
+        p = self.peers
+        diagnostic = json.dumps({'type': 'ping_diagnostic', 'stage': 'etw_start', 'code': -2147024891,
+                                 'message': 'sensitive text is ignored'})
+        unavailable = json.dumps({'status': 'active', 'ping_mode': 'unavailable', 'peers': []})
+        resources = (io.StringIO(diagnostic + '\n' + unavailable + '\n'), Mock(), Mock())
+        with patch.object(p, '_elevated_stream', return_value=resources), \
+             patch.object(p, '_close_elevated_resources'):
+            job = p._ElevationAttempt(Path('synthetic-log'), [])
+            job._run()
+        self.assertEqual(p._diagnostic()['ping_detail'], {'stage': 'etw_start', 'reason': 'failed', 'code': 2147942405})
+        self.assertEqual(job.poll()[:2], (True, 'unavailable'))
+
+    def test_etw_failure_is_terminal_even_when_helper_is_waiting_for_log(self):
+        p = self.peers
+        failure = json.dumps({'type': 'ping_diagnostic', 'stage': 'etw_start', 'code': 5})
+        waiting = json.dumps({'status': 'waiting_log', 'ping_mode': 'unavailable', 'peers': []})
+        resources = (io.StringIO(failure + '\n' + waiting + '\n'), Mock(), Mock())
+        with patch.object(p, '_elevated_stream', return_value=resources), \
+             patch.object(p, '_close_elevated_resources') as close:
+            job = p._ElevationAttempt(Path('synthetic-log'), [])
+            job._run()
+        self.assertEqual(job.poll()[:2], (True, 'unavailable'))
+        self.assertEqual(p._diagnostic()['ping_detail'], {'stage': 'etw_start', 'reason': 'failed', 'code': 5})
+        close.assert_called_once_with(resources)
+
+    def test_unavailable_ping_is_terminal_even_before_log_is_active(self):
+        p = self.peers
+        job = p._ElevationAttempt(Path('synthetic-log'), [])
+        with self.assertRaises(OSError):
+            job._observe({'status': 'waiting_log', 'ping_mode': 'unavailable', 'peers': []})
+
     def test_cancel_before_uac_returns_disposes_the_late_helper(self):
         p = self.peers
         entered, release = threading.Event(), threading.Event()
@@ -200,6 +329,82 @@ class StorePingTests(unittest.TestCase):
             finally:
                 release.set()
             self.assertTrue(completed.wait(2))
+
+    def test_retired_attempt_remains_registered_until_async_cleanup_finishes(self):
+        p = self.peers
+        reading, reader_release, cleaning, cleanup_release, cleanup_done = (threading.Event() for _ in range(5))
+        class BlockingStream:
+            def __iter__(self):
+                reading.set()
+                reader_release.wait(2)
+                return iter(())
+        resources = (BlockingStream(), Mock(), Mock())
+        def delayed_close(value):
+            self.assertEqual(value, resources)
+            cleaning.set()
+            reader_release.set()
+            cleanup_release.wait(2)
+            cleanup_done.set()
+        with patch.object(p, '_elevated_stream', return_value=resources), \
+             patch.object(p, '_close_elevated_resources', side_effect=delayed_close):
+            job = p._ElevationAttempt(Path('.'), [])
+            try:
+                self.assertTrue(job.start())
+                self.assertTrue(reading.wait(2))
+                job.cancel()
+                self.assertTrue(cleaning.wait(2))
+                job._thread.join(2)
+                self.assertFalse(job._thread.is_alive())
+                with p._lock:
+                    self.assertIn(job, p._active_ping_attempts)
+            finally:
+                cleanup_release.set()
+            self.assertTrue(cleanup_done.wait(2))
+            for _ in range(100):
+                with p._lock:
+                    if job not in p._active_ping_attempts:
+                        break
+                threading.Event().wait(.01)
+            with p._lock:
+                self.assertNotIn(job, p._active_ping_attempts)
+
+    def test_worker_defers_a_new_elevation_until_retired_helper_cleanup(self):
+        p = self.peers
+        p._ask_elevation = True
+        retired = object()
+        p._active_ping_attempts.add(retired)
+        line = '{"status":"active","ping_mode":"admin_required","peers":[]}\n'
+        process = Mock()
+        process.stdout = io.StringIO(line)
+        process.poll.return_value = 0
+        with patch.object(p, 'enabled', return_value=True), \
+             patch.object(p.ctypes.windll.user32, 'FindWindowW', return_value=1), \
+             patch.object(p, '_steam_path', return_value=Path('.')), \
+             patch.object(p, '_ElevationAttempt') as attempt, \
+             patch.object(p.subprocess, 'Popen', return_value=process), \
+             patch.object(p.time, 'sleep', side_effect=StopIteration):
+            with self.assertRaises(StopIteration):
+                p._worker()
+        attempt.assert_not_called()
+        self.assertTrue(p._ask_elevation)
+
+    def test_worker_defers_elevation_while_process_exit_is_unconfirmed(self):
+        p = self.peers
+        p._ask_elevation = True
+        p._pending_ping_processes.add(object())
+        process = Mock()
+        process.stdout = io.StringIO('{"status":"active","ping_mode":"admin_required","peers":[]}\n')
+        process.poll.return_value = 0
+        with patch.object(p, 'enabled', return_value=True), \
+             patch.object(p.ctypes.windll.user32, 'FindWindowW', return_value=1), \
+             patch.object(p, '_steam_path', return_value=Path('.')), \
+             patch.object(p, '_ElevationAttempt') as attempt, \
+             patch.object(p.subprocess, 'Popen', return_value=process), \
+             patch.object(p.time, 'sleep', side_effect=StopIteration):
+            with self.assertRaises(StopIteration):
+                p._worker()
+        attempt.assert_not_called()
+        self.assertTrue(p._ask_elevation)
 
     def test_advanced_metrics_never_replace_peer_identity_or_host_evidence(self):
         p = self.peers

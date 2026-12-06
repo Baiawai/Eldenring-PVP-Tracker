@@ -22,6 +22,8 @@ class TrackerSteamPeers {
     static readonly Queue<ulong> profileRequests = new Queue<ulong>();
     static readonly SteamAvatarRequests historicalAvatars = new SteamAvatarRequests();
     static readonly Queue<ulong> rejectedAvatars = new Queue<ulong>();
+    static readonly object pingLifecycle = new object();
+    static bool pingShutdown;
     class AvatarState {
         public DateTime nextRequest = DateTime.MinValue;
         public DateTime nextCheck = DateTime.MinValue;
@@ -69,6 +71,15 @@ class TrackerSteamPeers {
         } catch (Exception) { state.nextCheck = now.AddSeconds(60); return null; }
     }
     static void Emit(object value) { Console.WriteLine(json.Serialize(value)); Console.Out.Flush(); }
+    static void ShutdownElevated() {
+        // The parent can close the pipe while SteamAPI.Init is blocked. This
+        // independent reader releases ETW without waiting for the main loop.
+        lock (pingLifecycle) {
+            pingShutdown = true;
+            try { ETWPingMonitor.Stop(); } catch (Exception) { }
+        }
+        Environment.Exit(0);
+    }
     static void Main(string[] args) {
         Console.OutputEncoding = new UTF8Encoding(false);
         if (args.Length < 2 || args.Length > 4) { Emit(new { status="log_missing" }); return; }
@@ -83,27 +94,33 @@ class TrackerSteamPeers {
                 Console.SetIn(new StreamReader(commands, Encoding.UTF8));
             } catch (Exception) { return; }
         }
+        var inputThread = new Thread(() => SteamPeerCommandLoop.Run(Console.In, line => {
+            ulong requested;
+            if (SteamAvatarRequests.TryParseCommand(line, out requested) && new CSteamID(requested).BIndividualAccount()) {
+                if (!historicalAvatars.Enqueue(requested)) lock (rejectedAvatars) {
+                    if (rejectedAvatars.Count < 32) rejectedAvatars.Enqueue(requested);
+                }
+            } else if (UInt64.TryParse(line, out requested)) lock (profileRequests) { profileRequests.Enqueue(requested); }
+        }, ShutdownElevated, advanced));
+        inputThread.IsBackground = true;
+        inputThread.Start();
         string pingMode = "admin_required";
         if (advanced) {
-            try { ETWPingMonitor.Start(); pingMode = "active"; }
-            catch (Exception) { pingMode = "unavailable"; }
+            lock (pingLifecycle) {
+                if (pingShutdown) return;
+                try { ETWPingMonitor.Start(); pingMode = "active"; }
+                catch (Exception error) {
+                    pingMode = "unavailable";
+                    // Fixed stage and numeric HRESULT only: never emit an
+                    // exception message, path, address or player identifier.
+                    Emit(new { type="ping_diagnostic", stage="etw_start", code=unchecked((uint)error.HResult) });
+                }
+            }
         }
         Environment.SetEnvironmentVariable("SteamAppId", "1245620");
         try {
             if (!SteamAPI.Init()) { Emit(new { status="steam_unavailable" }); return; }
             Emit(new { status="waiting_log" });
-            var inputThread = new Thread(() => {
-                try { string line; while ((line = Console.ReadLine()) != null) {
-                    ulong requested;
-                    if (SteamAvatarRequests.TryParseCommand(line, out requested) && new CSteamID(requested).BIndividualAccount()) {
-                        if (!historicalAvatars.Enqueue(requested)) lock (rejectedAvatars) {
-                            if (rejectedAvatars.Count < 32) rejectedAvatars.Enqueue(requested);
-                        }
-                    } else if (UInt64.TryParse(line, out requested)) lock (profileRequests) { profileRequests.Enqueue(requested); }
-                } } catch (IOException) { }
-            });
-            inputThread.IsBackground = true;
-            inputThread.Start();
             var parent = Process.GetProcessById(Int32.Parse(args[1]));
             var seedCandidates = new List<ulong>();
             if (args.Length == 4) {
@@ -245,7 +262,11 @@ class TrackerSteamPeers {
             }
             SteamAPI.Shutdown(); Emit(new { status="game_closed" });
         } catch (Exception) { try { Emit(new { status="helper_error" }); } catch (Exception) { } }
-        finally { if (ETWPingMonitor.Running) ETWPingMonitor.Stop(); }
+        finally {
+            lock (pingLifecycle) {
+                if (ETWPingMonitor.Running) ETWPingMonitor.Stop();
+            }
+        }
     }
 }
 

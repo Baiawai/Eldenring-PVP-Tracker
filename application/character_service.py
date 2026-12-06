@@ -10,9 +10,11 @@ import hashlib
 import logging
 import secrets
 import sqlite3
+import tempfile
 import threading
 import time
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 
 from application import character_bundle_consent, character_consent, character_rich_consent, character_profiles, character_recovery, character_stats, elden_save_reader
@@ -26,6 +28,59 @@ class CharacterServiceError(ValueError):
         self.code = code
         self.legacy_name = legacy_name
         super().__init__(code)
+
+
+# Only fixed reason names may be written: exception messages, profile names,
+# request payloads and filesystem paths can contain private information.
+_SELECTION_DIAGNOSTIC_REASONS = frozenset({
+    'active_match', 'ambiguous_match_state', 'busy', 'tracking_running',
+    'character_recovery_error', 'character_selection_changed',
+    'confirmation_required', 'invalid_character_statistics',
+    'invalid_statistics', 'legacy_already_associated',
+    'legacy_association_required', 'legacy_name_mismatch',
+    'legacy_name_missing', 'legacy_profile_unreadable', 'legacy_scores_unreadable',
+    'character_statistics_exist', 'stale_snapshot', 'unavailable',
+})
+_SELECTION_DIAGNOSTIC_STAGES = frozenset({
+    'request', 'selection_snapshot', 'selection_profile',
+    'selection_legacy_preparation',
+})
+
+
+def _record_selection_failure(stage, error):
+    """Record only a bounded, local and non-sensitive failure category."""
+    if stage not in _SELECTION_DIAGNOSTIC_STAGES:
+        stage = 'request'
+    if isinstance(error, sqlite3.Error):
+        reason = 'sqlite'
+        code = getattr(error, 'sqlite_errorcode', None)
+        detail = f' sqlite_code={code}' if type(code) is int and 0 <= code <= 0x7fffffff else ''
+    else:
+        reason = getattr(error, 'code', None)
+        if reason is None and type(error) is ValueError and error.args:
+            reason = error.args[0]
+        reason = reason if isinstance(reason, str) and reason in _SELECTION_DIAGNOSTIC_REASONS else 'other'
+        detail = ''
+    message = f'{datetime.now().isoformat(timespec="seconds")} - character selection stage={stage} reason={reason}{detail}\n'
+    try:
+        primary = runtime_paths.data_dir()
+    except (OSError, KeyError):
+        primary = None
+    try:
+        fallback = Path(tempfile.gettempdir()) / 'Elden Ring PvP Tracker'
+    except OSError:
+        fallback = None
+    for directory in (primary, fallback):
+        if directory is None:
+            continue
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            with (directory / 'tracker-errors.log').open('a', encoding='utf-8') as stream:
+                stream.write(message)
+            return True
+        except (OSError, ValueError):
+            continue
+    return False
 
 
 # A missing or unreadable startup value is deliberately different from a
@@ -176,7 +231,6 @@ class CharacterService:
         self._summary = None
         self._copy = None
         self._digest = None
-        self._fingerprint = None
         self._token = None
         self._profile_refresh_pending = False
         self._on_selection_status = on_selection_status
@@ -579,7 +633,7 @@ class CharacterService:
     def refresh(self, account_id=None):
         """Copy, validate and publish a new candidate list, or a safe error."""
         with self._operation:
-            self._summary = self._copy = self._digest = self._fingerprint = self._token = None
+            self._summary = self._copy = self._digest = self._token = None
             self._accounts = []
             try:
                 self._accounts = self.snapshot.accounts()
@@ -616,10 +670,12 @@ class CharacterService:
                     raise elden_save_reader.SaveFormatError('Save account mismatch')
                 # Validation also ensures the destination database and the
                 # extracted account/slot fields are safe for selection.
+                # Compare the main save's bytes on subsequent actions. The
+                # snapshot fingerprint includes unrelated auxiliary files,
+                # whose changes do not alter the character being presented.
                 observed = character_profiles.observe(self.database_path, summary)
                 self._update_selected_if_safe(summary, observed)
                 self._summary, self._copy = summary, file
-                self._fingerprint = copied.fingerprint
                 self._digest, self._token = hashlib.sha256(data).digest(), secrets.token_urlsafe(32)
                 self._state = 'ready'
                 self._auto_associate_legacy(summary)
@@ -773,7 +829,7 @@ class CharacterService:
             # Re-copy and compare, as for an explicit selection, so a stale
             # identity never binds historical scores to a changed slot.
             fresh = self.snapshot.snapshot(str(summary.steam_id))
-            if fresh.account_id != str(summary.steam_id) or fresh.fingerprint != self._fingerprint:
+            if fresh.account_id != str(summary.steam_id):
                 return
             fresh_file = fresh.path / 'ER0000.sl2'
             if (self.snapshot._has_link_component(fresh_file) or not fresh_file.is_file() or
@@ -930,7 +986,7 @@ class CharacterService:
                 # saw; never bind a decision to a slot changed meanwhile.
                 copied = self.snapshot.snapshot(str(self._summary.steam_id))
                 file = copied.path / 'ER0000.sl2'
-                if (copied.account_id != str(self._summary.steam_id) or copied.fingerprint != self._fingerprint or
+                if (copied.account_id != str(self._summary.steam_id) or
                         self.snapshot._has_link_component(file) or not file.is_file() or
                         file.stat().st_size > 64 * 1024 * 1024):
                     raise CharacterServiceError('stale_snapshot')
@@ -1148,6 +1204,7 @@ class CharacterService:
 
     def select(self, request):
         """Validate a snapshot and commit selection + legacy staging together."""
+        diagnostic_stage = 'request'
         if character_recovery.startup_error():
             raise CharacterServiceError('character_recovery_error')
         allowed = {'account_id', 'slot_index', 'existing_id', 'confirm_ambiguous', 'associate_legacy', 'snapshot_token', 'ranking_consent',
@@ -1199,13 +1256,13 @@ class CharacterService:
                                 raise CharacterServiceError('legacy_association_required')
 
                             try:
+                                diagnostic_stage = 'selection_snapshot'
                                 # Re-copy the original account folder, then
                                 # parse only that tracker-owned copy. A changed
                                 # source can mean the user selected a reused
                                 # slot after the list was displayed.
                                 fresh = self.snapshot.snapshot(request.get('account_id'))
-                                if (fresh.account_id != request.get('account_id') or
-                                        fresh.fingerprint != self._fingerprint):
+                                if fresh.account_id != request.get('account_id'):
                                     raise CharacterServiceError('stale_snapshot')
                                 fresh_file = fresh.path / 'ER0000.sl2'
                                 if self.snapshot._has_link_component(fresh_file) or fresh_file.stat().st_size > 64 * 1024 * 1024:
@@ -1219,11 +1276,22 @@ class CharacterService:
                             except (OSError, elden_save_reader.SaveFormatError,
                                     self.snapshot.SnapshotError, CharacterServiceError):
                                 self._state = 'stale_snapshot'
-                                self._summary = self._copy = self._digest = self._fingerprint = self._token = None
+                                self._summary = self._copy = self._digest = self._token = None
                                 self._notify_selection_status(self._status_locked())
                                 raise CharacterServiceError('stale_snapshot') from None
 
                             def prepare_with_consent(db, character_id):
+                                nonlocal diagnostic_stage
+                                diagnostic_stage = 'selection_legacy_preparation'
+                                if (self.namespace.origin is None and previous_selection is None and
+                                        request.get('associate_legacy') is True and
+                                        request.get('existing_id') is None):
+                                    # This callback runs inside the selection transaction
+                                    # while tracking and synchronization are locked. Preserve
+                                    # an unbound interrupted legacy marker before staging;
+                                    # ambiguous or character-bound states still fail closed.
+                                    from application import legacy_interrupted_match
+                                    legacy_interrupted_match.park_for_first_selection(db, character_id)
                                 self._prepare_selected_scoped(db, character_id)
                                 if 'ranking_consent' in request and self.namespace.network_allowed:
                                     if request['ranking_consent']:
@@ -1235,6 +1303,7 @@ class CharacterService:
                                             steam_observation_consent.set_publication_consent(db, self.namespace, character_id, False)
                                         character_bundle_consent.withdraw(db, character_id, **self._scope)
 
+                            diagnostic_stage = 'selection_profile'
                             ident = character_profiles.select(
                                 self.database_path, summary, request.get('slot_index'),
                                 existing_id=request.get('existing_id'),
@@ -1262,10 +1331,15 @@ class CharacterService:
                         self.ranking._START_LOCK.release()
                 finally:
                     self.tracking.monitor_lock.release()
-            except sqlite3.Error:
-                raise CharacterServiceError('unavailable') from None
+            except sqlite3.Error as error:
+                recorded = _record_selection_failure(diagnostic_stage, error)
+                result = CharacterServiceError('unavailable')
+                result._selection_diagnosed = recorded
+                raise result from None
             except (character_profiles.CharacterProfileError, ValueError) as error:
+                recorded = _record_selection_failure(diagnostic_stage, error)
                 if isinstance(error, CharacterServiceError):
+                    error._selection_diagnosed = recorded
                     raise
                 code = getattr(error, 'code', str(error))
                 legacy_name = None
@@ -1274,7 +1348,16 @@ class CharacterService:
                         legacy_name = character_profiles.legacy_name_for_confirmation(self.database_path)
                     except (sqlite3.Error, character_profiles.CharacterProfileError):
                         pass
-                raise CharacterServiceError(code, legacy_name) from None
+                result = CharacterServiceError(code, legacy_name)
+                result._selection_diagnosed = recorded
+                raise result from None
+            except Exception as error:
+                recorded = _record_selection_failure(diagnostic_stage, error)
+                try:
+                    error._selection_diagnosed = recorded
+                except (AttributeError, TypeError):
+                    pass
+                raise
             finally:
                 self.ranking._CHARACTER_SELECTION_LOCK.release()
             from application import steam_game_names
@@ -1309,12 +1392,18 @@ def register_routes(app, service):
             response.headers['Cache-Control'] = 'no-store'
             return response
         except CharacterServiceError as error:
+            if not getattr(error, '_selection_diagnosed', False):
+                _record_selection_failure('request', error)
             payload = {'error': error.code}
             if error.legacy_name is not None:
                 payload['legacy_name'] = error.legacy_name
             response = jsonify(payload)
             response.headers['Cache-Control'] = 'no-store'
             return response, 409
+        except Exception as error:
+            if not getattr(error, '_selection_diagnosed', False):
+                _record_selection_failure('request', error)
+            raise
 
     @app.route('/characters/consent', methods=['POST'])
     def character_consent_update():

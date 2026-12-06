@@ -14,8 +14,8 @@ def main():
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=str(CHROME), headless=True)
         try:
-            for width in (320, 1280):
-                page = browser.new_page(viewport={'width': width, 'height': 700})
+            for width, height in ((320, 500), (320, 700), (1280, 700), (1720, 920)):
+                page = browser.new_page(viewport={'width': width, 'height': height})
                 page.set_content('<!doctype html><html lang="fr"><body><div class="app-header"></div></body></html>')
                 page.add_style_tag(content=(ROOT / 'static/character-selection.css').read_text(encoding='utf-8'))
                 page.add_script_tag(content=(ROOT / 'static/ui-packs.js').read_text(encoding='utf-8'))
@@ -38,17 +38,59 @@ def main():
                 }''')
                 page.wait_for_selector('.character-card')
                 page.locator('.character-card input').first.check()
+                # The mandatory association must be visible beside the submit
+                # buttons, even while the character details have not scrolled.
+                visibility = page.locator('#character-confirm-legacy').evaluate('''element => {
+                    const box = element.closest('label').getBoundingClientRect();
+                    const dialog = element.closest('dialog').getBoundingClientRect();
+                    const actions = element.closest('dialog').querySelector('.character-dialog-actions').getBoundingClientRect();
+                    return {top:box.top, bottom:box.bottom, dialogTop:dialog.top, actionsTop:actions.top};
+                }''')
+                assert visibility['top'] >= visibility['dialogTop'] and visibility['bottom'] <= visibility['actionsTop'], (width, visibility)
+                packs = json.loads((ROOT / 'application/locales/ui_packs.json').read_text(encoding='utf-8'))
+                page.evaluate('''() => { window.uiT = (key, fallback) =>
+                    (window.ELDEN_UI_PACKS[window.testLanguage]?.modern || {})[key] || fallback; }''')
+                for language in packs:
+                    page.evaluate('''language => { window.testLanguage = language;
+                        document.dispatchEvent(new Event('ui-language-change')); }''', language)
+                    assert page.locator('#character-confirm-legacy').evaluate('''element => {
+                        const box = element.closest('label').getBoundingClientRect();
+                        const panel = element.closest('.character-dialog-association').getBoundingClientRect();
+                        return box.top >= panel.top - 1 && box.bottom <= panel.bottom + 1;
+                    }'''), (width, height, language)
                 page.locator('#character-confirm-legacy').check()
                 page.locator('.character-dialog-submit').click()
                 field = page.locator('#character-legacy-rename-name')
                 field.wait_for(state='visible')
+                # The mismatch must explain the rename path as well as asking
+                # for confirmation that this is the same character.
+                mismatch_message = page.locator('.character-dialog-status').inner_text()
+                assert page.locator('.character-legacy-rename-name span').inner_text() in mismatch_message
+                assert page.locator('#character-confirm-legacy-rename + span').inner_text() in mismatch_message
+                # The newly required confirmation must be brought into view;
+                # focusing while the form is busy leaves it disabled and hidden
+                # below the scrollable character details on small screens.
+                assert field.evaluate('(element) => document.activeElement === element')
+                focused_box = field.evaluate('''element => {
+                    const box = element.getBoundingClientRect();
+                    const container = element.closest('.character-dialog-association').getBoundingClientRect();
+                    return {top:box.top, bottom:box.bottom, containerTop:container.top, containerBottom:container.bottom};
+                }''')
+                assert focused_box['top'] >= focused_box['containerTop'] - 1 and focused_box['bottom'] <= focused_box['containerBottom'] + 1, (width, focused_box)
                 assert page.locator('.character-legacy-stored-name').inner_text() == '<img src=x onerror=alert(1)>'
                 assert page.locator('.character-legacy-stored-name img').count() == 0
                 assert field.input_value() == ''
                 assert page.locator('.character-dialog-submit').is_disabled()
-                packs = json.loads((ROOT / 'application/locales/ui_packs.json').read_text(encoding='utf-8'))
-                page.evaluate('''() => { window.uiT = (key, fallback) =>
-                    (window.ELDEN_UI_PACKS[window.testLanguage]?.modern || {})[key] || fallback; }''')
+                # Confirming the rename without its old name must explain
+                # which field is still required and bring it into focus.
+                page.locator('#character-confirm-legacy-rename').check()
+                assert field.evaluate('(element) => document.activeElement === element')
+                assert page.locator('.character-dialog-status').inner_text() == page.locator('.character-legacy-rename-name span').inner_text()
+                assert page.locator('.character-dialog-submit').is_disabled()
+                field.fill('Nom renseigné')
+                assert page.locator('.character-dialog-status').inner_text() == ''
+                assert not page.locator('#character-confirm-legacy-rename').is_checked()
+                field.fill('')
                 for language, pack in packs.items():
                     page.evaluate('''language => { window.testLanguage = language;
                         document.dispatchEvent(new Event('ui-language-change')); }''', language)
@@ -71,6 +113,9 @@ def main():
                 page.locator('#character-confirm-legacy').check()
                 page.locator('.character-dialog-submit').click()
                 field.wait_for(state='visible')
+                mismatch_message = page.locator('.character-dialog-status').inner_text()
+                assert 'Si ce personnage a été renommé' in mismatch_message
+                assert page.locator('#character-confirm-legacy-rename + span').inner_text() in mismatch_message
                 field.fill('<img src=x onerror=alert(1)>')
                 page.locator('#character-confirm-legacy-rename').check()
                 page.locator('.character-dialog-submit').click()

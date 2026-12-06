@@ -1236,7 +1236,8 @@
       "observation_data_future_only": "Nur neue Begegnungen nach Ihrer Zustimmung können gesendet werden. Frühere Begegnungen werden nicht nachträglich gesendet.",
       "observation_data_reconnect": "Widerruf ausstehend: Verbinden Sie die frühere Installation oder das frühere Konto erneut. Die Löschung kann nicht garantiert werden.",
       "observation_identity_in_use": "Um die Installation zu wechseln, deaktivieren Sie auf der bisherigen Installation die Ranglistenteilnahme der betroffenen Charaktere und warten Sie auf die Bestätigung.",
-      "store_update_direct_preparing": "Update wird vorbereitet…"
+      "store_update_direct_preparing": "Update wird vorbereitet…",
+      "character_select_legacy_active_match": "Ein früherer Kampf ist noch als aktiv gespeichert. Die Auswahl wurde nicht gespeichert."
     },
     "html_lang": "de"
   },
@@ -2477,7 +2478,8 @@
       "observation_data_future_only": "Possono essere inviati solo i nuovi incontri osservati dopo il consenso. Gli incontri precedenti non saranno inviati retroattivamente.",
       "observation_data_reconnect": "Revoca in attesa: riconnetti la vecchia installazione o il vecchio account. La cancellazione non può essere garantita.",
       "observation_identity_in_use": "Per cambiare installazione, disattiva la partecipazione alla classifica dei personaggi interessati nella vecchia installazione e attendi la conferma.",
-      "store_update_direct_preparing": "Preparazione aggiornamento…"
+      "store_update_direct_preparing": "Preparazione aggiornamento…",
+      "character_select_legacy_active_match": "Un incontro precedente risulta ancora attivo. La selezione non è stata salvata."
     },
     "html_lang": "it"
   },
@@ -3718,7 +3720,8 @@
       "observation_data_future_only": "Somente novos encontros observados após seu consentimento poderão ser enviados. Encontros anteriores não serão enviados retroativamente.",
       "observation_data_reconnect": "Revogação pendente: reconecte a instalação ou conta anterior. A exclusão não pode ser garantida.",
       "observation_identity_in_use": "Para mudar de instalação, desative a participação no ranking dos personagens envolvidos na instalação anterior e aguarde a confirmação.",
-      "store_update_direct_preparing": "Preparando atualização…"
+      "store_update_direct_preparing": "Preparando atualização…",
+      "character_select_legacy_active_match": "Um combate anterior ainda consta como ativo. A seleção não foi salva."
     },
     "html_lang": "pt-BR"
   },
@@ -4959,7 +4962,8 @@
       "observation_data_future_only": "Można wysłać tylko nowe spotkania zaobserwowane po wyrażeniu zgody. Wcześniejsze spotkania nie będą wysyłane wstecz.",
       "observation_data_reconnect": "Wycofanie zgody oczekuje: połącz ponownie poprzednią instalację lub konto. Usunięcia nie można zagwarantować.",
       "observation_identity_in_use": "Aby zmienić instalację, wyłącz udział danych postaci w rankingu na poprzedniej instalacji i poczekaj na potwierdzenie.",
-      "store_update_direct_preparing": "Przygotowywanie aktualizacji…"
+      "store_update_direct_preparing": "Przygotowywanie aktualizacji…",
+      "character_select_legacy_active_match": "Poprzedni pojedynek nadal jest zapisany jako aktywny. Wybór nie został zapisany."
     },
     "html_lang": "pl"
   },
@@ -6200,7 +6204,8 @@
       "observation_data_future_only": "Могут отправляться только новые встречи, замеченные после вашего согласия. Предыдущие встречи задним числом не отправляются.",
       "observation_data_reconnect": "Отзыв ожидает обработки: подключите прежнюю установку или учётную запись. Удаление не гарантируется.",
       "observation_identity_in_use": "Чтобы сменить установку, отключите участие соответствующих персонажей в рейтинге в прежней установке и дождитесь подтверждения.",
-      "store_update_direct_preparing": "Подготовка обновления…"
+      "store_update_direct_preparing": "Подготовка обновления…",
+      "character_select_legacy_active_match": "Предыдущий бой всё ещё отмечен как активный. Выбор не сохранён."
     },
     "html_lang": "ru"
   },
@@ -7441,7 +7446,8 @@
       "observation_data_future_only": "同意後に観測された新しい対戦のみ送信される可能性があります。それ以前の対戦は遡って送信されません。",
       "observation_data_reconnect": "同意の撤回は保留中です。以前のインストールまたはアカウントを再接続してください。削除は保証できません。",
       "observation_identity_in_use": "インストール環境を変更するには、以前の環境で対象キャラクターのランキング参加を無効にし、確認をお待ちください。",
-      "store_update_direct_preparing": "更新を準備中…"
+      "store_update_direct_preparing": "更新を準備中…",
+      "character_select_legacy_active_match": "以前の対戦がまだ進行中として記録されています。選択は保存されませんでした。"
     },
     "html_lang": "ja"
   },
@@ -8682,7 +8688,8 @@
       "observation_data_future_only": "동의 후 관찰된 새로운 만남만 전송될 수 있습니다. 이전 만남은 소급하여 전송되지 않습니다.",
       "observation_data_reconnect": "동의 철회 대기 중: 이전 설치 또는 계정을 다시 연결하세요. 삭제는 보장되지 않습니다.",
       "observation_identity_in_use": "설치 환경을 변경하려면 이전 설치에서 해당 캐릭터의 순위표 참여를 비활성화하고 확인을 기다리세요.",
-      "store_update_direct_preparing": "업데이트 준비 중…"
+      "store_update_direct_preparing": "업데이트 준비 중…",
+      "character_select_legacy_active_match": "이전 전투가 아직 진행 중으로 기록되어 있습니다. 선택 사항이 저장되지 않았습니다."
     },
     "html_lang": "ko"
   },
@@ -9923,7 +9930,8 @@
       "observation_data_future_only": "只有同意后观察到的新遭遇才可能被发送。之前的遭遇不会追溯发送。",
       "observation_data_reconnect": "撤回请求待处理：请重新连接以前的安装或账户。不保证能够删除。",
       "observation_identity_in_use": "要更换安装环境，请在原安装环境中关闭相关角色的排行榜参与，并等待确认。",
-      "store_update_direct_preparing": "正在准备更新…"
+      "store_update_direct_preparing": "正在准备更新…",
+      "character_select_legacy_active_match": "上一场战斗仍被记录为进行中。所选内容未保存。"
     },
     "html_lang": "zh-Hans"
   },
@@ -11164,7 +11172,8 @@
       "observation_data_future_only": "只有同意後觀察到的新遭遇才可能被傳送。先前的遭遇不會追溯傳送。",
       "observation_data_reconnect": "撤回請求待處理：請重新連接先前的安裝或帳戶。不保證能夠刪除。",
       "observation_identity_in_use": "若要更換安裝環境，請在原安裝環境中停用相關角色的排行榜參與，並等待確認。",
-      "store_update_direct_preparing": "正在準備更新…"
+      "store_update_direct_preparing": "正在準備更新…",
+      "character_select_legacy_active_match": "上一場戰鬥仍記錄為進行中。所選內容未儲存。"
     },
     "html_lang": "zh-Hant"
   },
@@ -12405,7 +12414,8 @@
       "observation_data_future_only": "อาจส่งเฉพาะการพบกันใหม่ที่สังเกตหลังจากคุณยินยอมเท่านั้น การพบกันก่อนหน้าจะไม่ถูกส่งย้อนหลัง",
       "observation_data_reconnect": "การถอนความยินยอมรอดำเนินการ: โปรดเชื่อมต่อการติดตั้งหรือบัญชีเดิมอีกครั้ง ไม่สามารถรับประกันการลบได้",
       "observation_identity_in_use": "หากต้องการเปลี่ยนการติดตั้ง ให้ปิดการเข้าร่วมอันดับของตัวละครที่เกี่ยวข้องในการติดตั้งเดิม แล้วรอการยืนยัน",
-      "store_update_direct_preparing": "กำลังเตรียมการอัปเดต…"
+      "store_update_direct_preparing": "กำลังเตรียมการอัปเดต…",
+      "character_select_legacy_active_match": "การต่อสู้ก่อนหน้ายังถูกบันทึกว่ากำลังดำเนินอยู่ ระบบไม่ได้บันทึกตัวเลือก"
     },
     "html_lang": "th"
   },
@@ -13646,7 +13656,8 @@
       "observation_data_future_only": "قد تُرسل فقط اللقاءات الجديدة التي رُصدت بعد موافقتك. لن تُرسل اللقاءات السابقة بأثر رجعي.",
       "observation_data_reconnect": "طلب السحب قيد الانتظار: أعد توصيل التثبيت أو الحساب السابق. لا يمكن ضمان الحذف.",
       "observation_identity_in_use": "لتغيير التثبيت، أوقف مشاركة الشخصيات المعنية في التصنيف على التثبيت السابق وانتظر التأكيد.",
-      "store_update_direct_preparing": "جارٍ تحضير التحديث…"
+      "store_update_direct_preparing": "جارٍ تحضير التحديث…",
+      "character_select_legacy_active_match": "لا تزال معركة سابقة مسجلة على أنها نشطة. لم يتم حفظ الاختيار."
     },
     "html_lang": "ar"
   },
@@ -14887,7 +14898,8 @@
       "observation_data_future_only": "Only new encounters observed after your consent may be sent. Earlier encounters will not be sent retroactively.",
       "observation_data_reconnect": "Withdrawal pending: reconnect the previous installation or account. Deletion cannot be guaranteed.",
       "observation_identity_in_use": "To change installations, disable leaderboard participation for the affected characters on the previous installation and wait for confirmation.",
-      "store_update_direct_preparing": "Preparing update…"
+      "store_update_direct_preparing": "Preparing update…",
+      "character_select_legacy_active_match": "A previous match is still recorded as active. The selection was not saved."
     },
     "html_lang": "en"
   },
@@ -16128,7 +16140,8 @@
       "observation_data_future_only": "Solo podrán enviarse los nuevos encuentros observados después de tu consentimiento. Los encuentros anteriores no se enviarán retroactivamente.",
       "observation_data_reconnect": "Retirada pendiente: vuelve a conectar la instalación o cuenta anterior. No se puede garantizar la eliminación.",
       "observation_identity_in_use": "Para cambiar de instalación, desactiva la participación en la clasificación de los personajes afectados en la instalación anterior y espera la confirmación.",
-      "store_update_direct_preparing": "Preparando la actualización…"
+      "store_update_direct_preparing": "Preparando la actualización…",
+      "character_select_legacy_active_match": "Un combate anterior sigue registrado como activo. La selección no se ha guardado."
     },
     "html_lang": "es-ES"
   },
@@ -17369,7 +17382,8 @@
       "observation_data_future_only": "Solo podrán enviarse los nuevos encuentros observados después de tu consentimiento. Los encuentros anteriores no se enviarán retroactivamente.",
       "observation_data_reconnect": "Retiro pendiente: vuelve a conectar la instalación o cuenta anterior. No se puede garantizar la eliminación.",
       "observation_identity_in_use": "Para cambiar de instalación, desactiva la participación en la clasificación de los personajes afectados en la instalación anterior y espera la confirmación.",
-      "store_update_direct_preparing": "Preparando la actualización…"
+      "store_update_direct_preparing": "Preparando la actualización…",
+      "character_select_legacy_active_match": "Un combate anterior sigue registrado como activo. La selección no se guardó."
     },
     "html_lang": "es-419"
   },
@@ -18610,7 +18624,8 @@
       "observation_data_future_only": "Alleen nieuwe ontmoetingen die na je toestemming zijn waargenomen, kunnen worden verzonden. Eerdere ontmoetingen worden niet achteraf verzonden.",
       "observation_data_reconnect": "Intrekking in behandeling: verbind de vorige installatie of het vorige account opnieuw. Verwijdering kan niet worden gegarandeerd.",
       "observation_identity_in_use": "Om van installatie te veranderen, schakel je op de vorige installatie de deelname aan het klassement uit voor de betrokken personages en wacht je op bevestiging.",
-      "store_update_direct_preparing": "Update voorbereiden…"
+      "store_update_direct_preparing": "Update voorbereiden…",
+      "character_select_legacy_active_match": "Een eerder gevecht staat nog als actief geregistreerd. De keuze is niet opgeslagen."
     },
     "html_lang": "nl"
   },
@@ -19851,7 +19866,8 @@
       "observation_data_future_only": "Yalnızca onayınızdan sonra gözlemlenen yeni karşılaşmalar gönderilebilir. Önceki karşılaşmalar geriye dönük olarak gönderilmez.",
       "observation_data_reconnect": "Geri çekme bekliyor: önceki kurulumu veya hesabı yeniden bağlayın. Silme garanti edilemez.",
       "observation_identity_in_use": "Kurulumu değiştirmek için önceki kurulumda ilgili karakterlerin sıralama katılımını kapatın ve onayı bekleyin.",
-      "store_update_direct_preparing": "Güncelleme hazırlanıyor…"
+      "store_update_direct_preparing": "Güncelleme hazırlanıyor…",
+      "character_select_legacy_active_match": "Önceki bir karşılaşma hâlâ etkin olarak kayıtlı. Seçim kaydedilmedi."
     },
     "html_lang": "tr"
   },
@@ -21092,7 +21108,8 @@
       "observation_data_future_only": "Можуть надсилатися лише нові зустрічі, помічені після вашої згоди. Попередні зустрічі заднім числом не надсилаються.",
       "observation_data_reconnect": "Відкликання очікує обробки: повторно підключіть попереднє встановлення або обліковий запис. Видалення не гарантовано.",
       "observation_identity_in_use": "Щоб змінити встановлення, вимкніть участь відповідних персонажів у рейтингу на попередньому встановленні та дочекайтеся підтвердження.",
-      "store_update_direct_preparing": "Підготовка оновлення…"
+      "store_update_direct_preparing": "Підготовка оновлення…",
+      "character_select_legacy_active_match": "Попередній бій досі позначено як активний. Вибір не збережено."
     },
     "html_lang": "uk"
   },
@@ -22333,7 +22350,8 @@
       "observation_data_future_only": "Odeslat lze pouze nová setkání zaznamenaná po vašem souhlasu. Předchozí setkání nebudou odeslána zpětně.",
       "observation_data_reconnect": "Odvolání čeká na vyřízení: znovu připojte předchozí instalaci nebo účet. Smazání nelze zaručit.",
       "observation_identity_in_use": "Před změnou instalace vypněte účast dotčených postav v žebříčku v předchozí instalaci a počkejte na potvrzení.",
-      "store_update_direct_preparing": "Příprava aktualizace…"
+      "store_update_direct_preparing": "Příprava aktualizace…",
+      "character_select_legacy_active_match": "Předchozí souboj je stále zaznamenán jako aktivní. Výběr nebyl uložen."
     },
     "html_lang": "cs"
   },
@@ -23574,7 +23592,8 @@
       "observation_data_future_only": "Pot fi trimise doar întâlnirile noi observate după acordul tău. Întâlnirile anterioare nu vor fi trimise retroactiv.",
       "observation_data_reconnect": "Retragere în așteptare: reconectează instalarea sau contul anterior. Ștergerea nu poate fi garantată.",
       "observation_identity_in_use": "Pentru a schimba instalarea, dezactivează participarea la clasament a personajelor vizate pe instalarea anterioară și așteaptă confirmarea.",
-      "store_update_direct_preparing": "Se pregătește actualizarea…"
+      "store_update_direct_preparing": "Se pregătește actualizarea…",
+      "character_select_legacy_active_match": "O luptă anterioară este încă înregistrată ca activă. Selecția nu a fost salvată."
     },
     "html_lang": "ro"
   },
@@ -24815,7 +24834,8 @@
       "observation_data_future_only": "Csak a hozzájárulás után észlelt új találkozások küldhetők el. A korábbi találkozások nem kerülnek utólag elküldésre.",
       "observation_data_reconnect": "A visszavonás függőben: csatlakoztasd újra a korábbi telepítést vagy fiókot. A törlés nem garantálható.",
       "observation_identity_in_use": "A telepítés váltásához kapcsold ki az érintett karakterek ranglistás részvételét a korábbi telepítésen, és várd meg a megerősítést.",
-      "store_update_direct_preparing": "Frissítés előkészítése…"
+      "store_update_direct_preparing": "Frissítés előkészítése…",
+      "character_select_legacy_active_match": "Egy korábbi küzdelem még aktívként szerepel. A választás nem lett mentve."
     },
     "html_lang": "hu"
   },
@@ -26056,7 +26076,8 @@
       "observation_data_future_only": "Μόνο νέες συναντήσεις που καταγράφηκαν μετά τη συγκατάθεσή σας μπορούν να σταλούν. Οι προηγούμενες συναντήσεις δεν αποστέλλονται αναδρομικά.",
       "observation_data_reconnect": "Η ανάκληση εκκρεμεί: επανασυνδέστε την προηγούμενη εγκατάσταση ή λογαριασμό. Η διαγραφή δεν μπορεί να εγγυηθεί.",
       "observation_identity_in_use": "Για αλλαγή εγκατάστασης, απενεργοποιήστε τη συμμετοχή των σχετικών χαρακτήρων στην κατάταξη στην προηγούμενη εγκατάσταση και περιμένετε επιβεβαίωση.",
-      "store_update_direct_preparing": "Προετοιμασία ενημέρωσης…"
+      "store_update_direct_preparing": "Προετοιμασία ενημέρωσης…",
+      "character_select_legacy_active_match": "Μια προηγούμενη μάχη εξακολουθεί να καταγράφεται ως ενεργή. Η επιλογή δεν αποθηκεύτηκε."
     },
     "html_lang": "el"
   },
@@ -27297,7 +27318,8 @@
       "observation_data_future_only": "Hanya pertemuan baru yang diamati setelah persetujuan Anda yang dapat dikirim. Pertemuan sebelumnya tidak akan dikirim secara retroaktif.",
       "observation_data_reconnect": "Pencabutan tertunda: hubungkan kembali instalasi atau akun sebelumnya. Penghapusan tidak dapat dijamin.",
       "observation_identity_in_use": "Untuk mengganti instalasi, nonaktifkan partisipasi papan peringkat karakter terkait di instalasi sebelumnya dan tunggu konfirmasi.",
-      "store_update_direct_preparing": "Menyiapkan pembaruan…"
+      "store_update_direct_preparing": "Menyiapkan pembaruan…",
+      "character_select_legacy_active_match": "Pertarungan sebelumnya masih tercatat aktif. Pilihan tidak disimpan."
     },
     "html_lang": "id"
   },
@@ -28538,7 +28560,8 @@
       "observation_data_future_only": "Chỉ những lần gặp mới được ghi nhận sau khi bạn đồng ý mới có thể được gửi. Các lần gặp trước đó sẽ không được gửi hồi tố.",
       "observation_data_reconnect": "Việc rút lại đang chờ xử lý: hãy kết nối lại bản cài đặt hoặc tài khoản trước đó. Không thể đảm bảo việc xóa.",
       "observation_identity_in_use": "Để đổi bản cài đặt, hãy tắt tham gia bảng xếp hạng của các nhân vật liên quan trên bản cài đặt trước và chờ xác nhận.",
-      "store_update_direct_preparing": "Đang chuẩn bị cập nhật…"
+      "store_update_direct_preparing": "Đang chuẩn bị cập nhật…",
+      "character_select_legacy_active_match": "Một trận đấu trước đó vẫn được ghi nhận là đang diễn ra. Lựa chọn chưa được lưu."
     },
     "html_lang": "vi"
   },
@@ -29779,7 +29802,8 @@
       "observation_data_future_only": "केवल आपकी सहमति के बाद देखी गई नई मुलाकातें भेजी जा सकती हैं। पिछली मुलाकातें पूर्वव्यापी रूप से नहीं भेजी जाएंगी।",
       "observation_data_reconnect": "सहमति वापसी लंबित है: पिछला इंस्टॉलेशन या खाता फिर से जोड़ें। डेटा हटने की गारंटी नहीं दी जा सकती।",
       "observation_identity_in_use": "इंस्टॉलेशन बदलने के लिए पिछले इंस्टॉलेशन पर संबंधित पात्रों की लीडरबोर्ड भागीदारी बंद करें और पुष्टि की प्रतीक्षा करें।",
-      "store_update_direct_preparing": "अपडेट तैयार हो रहा है…"
+      "store_update_direct_preparing": "अपडेट तैयार हो रहा है…",
+      "character_select_legacy_active_match": "पिछली लड़ाई अभी भी सक्रिय दर्ज है। चयन सहेजा नहीं गया।"
     },
     "html_lang": "hi"
   },
@@ -31020,7 +31044,8 @@
       "observation_data_future_only": "Endast nya möten som observeras efter ditt samtycke kan skickas. Tidigare möten skickas inte i efterhand.",
       "observation_data_reconnect": "Återkallelsen väntar: anslut den tidigare installationen eller det tidigare kontot igen. Radering kan inte garanteras.",
       "observation_identity_in_use": "För att byta installation, inaktivera de berörda figurernas deltagande i rankingen på den tidigare installationen och vänta på bekräftelse.",
-      "store_update_direct_preparing": "Förbereder uppdatering…"
+      "store_update_direct_preparing": "Förbereder uppdatering…",
+      "character_select_legacy_active_match": "En tidigare match är fortfarande registrerad som aktiv. Valet sparades inte."
     },
     "html_lang": "sv"
   },
@@ -32261,7 +32286,8 @@
       "observation_data_future_only": "Kun nye møder observeret efter dit samtykke kan sendes. Tidligere møder sendes ikke med tilbagevirkende kraft.",
       "observation_data_reconnect": "Tilbagetrækning afventer: tilslut den tidligere installation eller konto igen. Sletning kan ikke garanteres.",
       "observation_identity_in_use": "For at skifte installation skal du deaktivere de berørte figurers deltagelse i ranglisten på den tidligere installation og afvente bekræftelse.",
-      "store_update_direct_preparing": "Forbereder opdatering…"
+      "store_update_direct_preparing": "Forbereder opdatering…",
+      "character_select_legacy_active_match": "En tidligere kamp er stadig registreret som aktiv. Valget blev ikke gemt."
     },
     "html_lang": "da"
   },
@@ -33502,7 +33528,8 @@
       "observation_data_future_only": "Bare nye møter observert etter samtykket ditt kan sendes. Tidligere møter sendes ikke i ettertid.",
       "observation_data_reconnect": "Tilbaketrekking venter: koble til den tidligere installasjonen eller kontoen igjen. Sletting kan ikke garanteres.",
       "observation_identity_in_use": "For å bytte installasjon, slå av de aktuelle figurenes deltakelse på ledertavlen i den forrige installasjonen og vent på bekreftelse.",
-      "store_update_direct_preparing": "Forbereder oppdatering…"
+      "store_update_direct_preparing": "Forbereder oppdatering…",
+      "character_select_legacy_active_match": "En tidligere kamp er fortsatt registrert som aktiv. Valget ble ikke lagret."
     },
     "html_lang": "nb"
   },
@@ -34743,7 +34770,8 @@
       "observation_data_future_only": "Vain suostumuksesi jälkeen havaitut uudet kohtaamiset voidaan lähettää. Aiempiakaan kohtaamisia ei lähetetä jälkikäteen.",
       "observation_data_reconnect": "Peruutus odottaa: yhdistä aiempi asennus tai tili uudelleen. Poistoa ei voida taata.",
       "observation_identity_in_use": "Vaihda asennusta poistamalla kyseisten hahmojen tulostaululle osallistuminen käytöstä aiemmassa asennuksessa ja odottamalla vahvistusta.",
-      "store_update_direct_preparing": "Valmistellaan päivitystä…"
+      "store_update_direct_preparing": "Valmistellaan päivitystä…",
+      "character_select_legacy_active_match": "Edellinen ottelu on edelleen merkitty aktiiviseksi. Valintaa ei tallennettu."
     },
     "html_lang": "fi"
   },
@@ -35984,7 +36012,8 @@
       "observation_data_future_only": "Apenas os novos encontros observados após a tua autorização poderão ser enviados. Os encontros anteriores não serão enviados retroativamente.",
       "observation_data_reconnect": "Retirada pendente: volta a ligar a instalação ou conta anterior. A eliminação não pode ser garantida.",
       "observation_identity_in_use": "Para mudar de instalação, desativa a participação na classificação das personagens afetadas na instalação anterior e aguarda a confirmação.",
-      "store_update_direct_preparing": "A preparar a atualização…"
+      "store_update_direct_preparing": "A preparar a atualização…",
+      "character_select_legacy_active_match": "Um combate anterior ainda está registado como ativo. A seleção não foi guardada."
     },
     "html_lang": "pt-PT"
   }
