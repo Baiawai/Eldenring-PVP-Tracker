@@ -2391,12 +2391,6 @@ font-family: optimus princeps;
 
 #notification_ocr_result { white-space:pre-wrap; overflow-wrap:anywhere; text-align:left; }
 body.hide-sidebar-legend .sidebar-legend { display:none; }
-body.hide-steam-name .steam-peer-name,
-body.hide-steam-name .steam-peer-game-name { visibility:hidden; }
-body.hide-steam-country .ip-country { display:none !important; }
-body.hide-steam-country .steam-peer-country { display:none; }
-body.hide-steam-ping .steam-peer-ping { display:none !important; }
-body.hide-steam-ping .steam-peer-ping-detail { display:none !important; }
 .steam-display-preferences { display:grid; gap:10px; margin:16px 0; text-align:left; }
 .setting_user > .form_single[inert] { opacity:.55; }
 body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after {

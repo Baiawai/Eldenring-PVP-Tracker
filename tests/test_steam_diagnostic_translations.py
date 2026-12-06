@@ -14,6 +14,12 @@ class SteamDiagnosticTranslationTests(unittest.TestCase):
         expected = {
             'steam_diag_log_label', 'steam_diag_log_unknown', 'steam_diag_log_missing',
             'steam_diag_log_unreadable', 'steam_diag_log_waiting', 'steam_diag_log_receiving',
+            'steam_diag_auto_label', 'steam_diag_auto_unknown', 'steam_diag_auto_disabled',
+            'steam_diag_auto_paused', 'steam_diag_auto_waiting_steam', 'steam_diag_auto_requesting',
+            'steam_diag_auto_requested', 'steam_diag_auto_refused', 'steam_diag_auto_failed',
+            'steam_diag_retry', 'steam_diag_retry_help', 'steam_diag_retry_queued',
+            'steam_diag_retry_cooldown', 'steam_diag_retry_disabled', 'steam_diag_retry_waiting_steam',
+            'steam_diag_retry_unavailable', 'steam_diag_retry_error',
         }
         self.assertEqual(set(messages), expected)
         self.assertTrue(all(value.strip() for value in messages.values()))

@@ -100,6 +100,107 @@ class DefenseEvidenceAtomicTest(unittest.TestCase):
         self.assertNotIn('session_host', actual)
         self.assertEqual(actual['invasion_participant_results'], [result])
 
+    def test_unscoped_host_revocation_is_durable_and_clears_remote_dependencies(self):
+        from application import steam_observation_export as export
+        peer = '76561198000000002'
+        event_id = str(uuid.uuid4())
+        event = {'event_id': event_id, 'event_type': 'death',
+                 'occurred_at': '2026-12-03T11:00:00Z', 'participant_role': 'host',
+                 'outcome': 'victory', 'duration_seconds': 42, 'reporter_role': 'invader',
+                 'reporter_outcome': 'defeat', 'reporter_duration_seconds': 50,
+                 'subject_role': 'invader', 'subject_steam_id': None,
+                 'subject_is_reporter': False, 'reason': None}
+        metadata = {**self.metadata(peer), 'name': 'synthetic', '_pvp_managed': True,
+                    '_pvp_events_scope': 'pvp_event_v1', 'pvp_events': [event],
+                    '_pvp_event_subject_refs': {}, '_local_pvp_events_scope': 'local_pvp_event_v1',
+                    'local_pvp_events': [dict(event)],
+                    '_local_pvp_event_host_refs': {event_id: {'event_id': 1, 'steam_id': peer}},
+                    'session_host': 'peer', 'session_host_basis': 'steam_lobby_v1',
+                    'session_host_peer_id': peer, '_session_host_peer_event_id': 1}
+        self.insert(1, metadata, mode='Invasion')
+        self.insert(1, metadata, mode='Invasion', archive=1)
+        with closing(sqlite3.connect(self.path)) as history, sqlite3.connect(':memory:') as state:
+            history.execute('ALTER TABLE detection_history ADD COLUMN recorded_at TEXT')
+            history.execute('ALTER TABLE detection_history ADD COLUMN message BLOB')
+            history.execute('ALTER TABLE history_archive_events ADD COLUMN recorded_at TEXT')
+            history.execute('ALTER TABLE history_archive_events ADD COLUMN mode TEXT')
+            history.execute("UPDATE detection_history SET recorded_at='2026-12-03 11:00:00'")
+            history.commit()
+            batches = []
+            def send(rows):
+                batches.append(rows)
+                return {'accepted': [row['event_id'] for row in rows],
+                        'session_host_supported': True, 'pvp_events_supported': True}
+            def sync():
+                export.sync_page(history, state, 'synthetic', 0, decrypt=lambda x: x,
+                                 include_outcomes=True, send=send, allowed=lambda: True)
+            sync()
+            self.assertEqual(batches[-1][0]['session_host_peer_id'], peer)
+            self.assertIsNotNone(self.history.revoke_invasion_death_host(self.provenance, 1, peer))
+            revoked = self.read(1)
+            self.assertTrue(revoked['_session_host_revoked'])
+            self.assertNotIn('session_host', revoked)
+            archived = self.read(1, archive=1)
+            self.assertTrue(archived['_session_host_revoked'])
+            self.assertNotIn('session_host', archived)
+            # A stale Steam refresh cannot discard the durable revocation.
+            self.assertTrue(self.history.update_detection(1, 'synthetic', 'Invasion', metadata))
+            self.assertTrue(self.read(1)['_session_host_revoked'])
+            sync()
+            self.assertEqual(batches[-1][0]['session_host_action'], 'clear')
+            self.assertEqual(batches[-1][0]['pvp_events'], [])
+            self.assertNotIn('session_host', batches[-1][0])
+            sync()
+            self.assertNotIn('session_host', batches[-1][0])
+
+    def test_unscoped_host_revocation_refuses_ambiguous_archive_atomically(self):
+        peer = '76561198000000002'
+        metadata = {**self.metadata(peer), 'session_host': 'peer',
+                    'session_host_basis': 'steam_lobby_v1', 'session_host_peer_id': peer,
+                    '_session_host_peer_event_id': 1}
+        self.insert(1, metadata, mode='Invasion')
+        self.insert(1, {**metadata, '_directory_origin': 'another-origin'}, mode='Invasion', archive=1)
+        self.assertIsNone(self.history.revoke_invasion_death_host(self.provenance, 1, peer))
+        self.assertEqual(self.read(1), metadata)
+        self.assertNotIn('_session_host_revoked', self.read(1, archive=1))
+
+    def test_revocation_marks_old_archive_even_if_active_has_already_lost_host(self):
+        peer = '76561198000000002'
+        metadata = self.metadata(peer)
+        self.insert(1, metadata, mode='Invasion')
+        archived = {**metadata, 'session_host': 'peer', 'session_host_basis': 'steam_lobby_v1',
+                    'session_host_peer_id': peer, '_session_host_peer_event_id': 1}
+        self.insert(1, archived, mode='Invasion', archive=1)
+        self.assertIsNotNone(self.history.revoke_invasion_death_host(self.provenance, 1, peer))
+        self.assertTrue(self.read(1)['_session_host_revoked'])
+        self.assertTrue(self.read(1, archive=1)['_session_host_revoked'])
+        self.assertNotIn('session_host', self.read(1, archive=1))
+
+    def test_revocation_keeps_guard_for_unrecognized_scope(self):
+        peer = '76561198000000002'
+        metadata = {**self.metadata(peer), '_session_host_scope': 'unrelated_scope'}
+        self.insert(1, metadata, mode='Invasion')
+        archived = {**self.metadata(peer), 'session_host': 'peer',
+                    'session_host_basis': 'steam_lobby_v1', 'session_host_peer_id': peer,
+                    '_session_host_peer_event_id': 1}
+        self.insert(1, archived, mode='Invasion', archive=1)
+        self.assertIsNone(self.history.revoke_invasion_death_host(self.provenance, 1, peer))
+        self.assertEqual(self.read(1), metadata)
+        self.assertEqual(self.read(1, archive=1), archived)
+
+    def test_revocation_keeps_guard_for_conflicting_archived_hosts(self):
+        peer = '76561198000000002'
+        metadata = self.metadata(peer)
+        self.insert(1, metadata, mode='Invasion')
+        first = {**metadata, 'session_host': 'peer', 'session_host_basis': 'steam_lobby_v1',
+                 'session_host_peer_id': peer, '_session_host_peer_event_id': 1}
+        second = {**first, 'session_host_peer_id': '76561198000000003', '_session_host_peer_event_id': 2}
+        self.insert(1, first, mode='Invasion', archive=1)
+        self.insert(1, second, mode='Invasion', archive=2)
+        self.assertIsNone(self.history.revoke_invasion_death_host(self.provenance, 1, peer))
+        self.assertEqual(self.read(1), metadata)
+        self.assertEqual(self.read(1, archive=1), first)
+        self.assertEqual(self.read(1, archive=2), second)
     def test_append_atomic_and_idempotent_for_all_participants(self):
         a, b = '76561198000000001', '76561198000000002'
         self.insert(1, self.metadata(a))

@@ -107,6 +107,20 @@ class ReleaseArtifactTests(unittest.TestCase):
             'languages': 3, 'sha256': hashlib.sha256(self.package.read_bytes()).hexdigest(),
         })
 
+    def test_rejects_artwork_excluded_from_the_store_package(self):
+        self.write_package({'_internal/static/HOME-LOGO-EYE.PNG': b'unused artwork'})
+        with self.assertRaisesRegex(ValueError, 'Unused development static asset'):
+            verifier.verify(self.package, self.identity, self.publisher)
+
+    def test_rejects_development_only_locale_and_geoip_files(self):
+        for path in ('_internal/application/locales/FAQ.JSON',
+                     '_internal/application/locales/weapon_names.source-sha256.json',
+                     '_internal/application/geoip/requirements.txt'):
+            with self.subTest(path=path):
+                self.write_package({path: b'development file'})
+                with self.assertRaisesRegex(ValueError, 'Development-only locale or GeoIP data'):
+                    verifier.verify(self.package, self.identity, self.publisher)
+
     def test_rejects_incorrect_version_and_incorrect_or_missing_identity(self):
         cases = [
             (self.manifest(version='1.2.2.0'), self.identity, self.publisher, 'version'),
@@ -160,6 +174,8 @@ class ReleaseArtifactTests(unittest.TestCase):
             verifier._check_packaged_modules(modules - {'application.steam_observation_store_scope'})
         with self.assertRaisesRegex(ValueError, 'Development module'):
             verifier._check_packaged_modules(modules | {'application.steam_observation_sync'})
+        with self.assertRaisesRegex(ValueError, 'Development module'):
+            verifier._check_packaged_modules(modules | {'application.store_smoke'})
 
     def test_rejects_missing_required_files(self):
         for path in verifier.REQUIRED:

@@ -237,7 +237,6 @@ body #players_panel .players-filter-dialog .players-filter.active { background-i
 #players_panel .player-country { min-width:0; color:#dfd0ad; font-size:18px; line-height:1.4; overflow-wrap:anywhere; }
 #players_panel .player-country .ip-country { display:flex; gap:9px; }
 #players_panel .player-country .ip-country img { flex:none; width:24px; height:18px; object-fit:contain; border-radius:0; }
-body.hide-steam-country #players_panel .player-country:has(.ip-country)::after { content:'—'; }
 #players_panel .player-card { margin:0; border:0; border-bottom:1px solid #302e24; background:none; box-shadow:none; }
 #players_panel .player-card:nth-child(even) { background:#00000026; }
 #players_panel .player-card:last-child { border-bottom:0; }

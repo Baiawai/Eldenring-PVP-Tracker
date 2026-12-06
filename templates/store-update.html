@@ -28,8 +28,11 @@
             </div>
         </dl>
         <div class="update-actions"
-             data-checking="{{ direct_checking | default('Préparation de la mise à jour…', true) }}"
+             data-preparing="{{ direct_preparing | default('Préparation de la mise à jour…', true) }}"
+             data-checking="{{ direct_checking | default('Recherche de la mise à jour…', true) }}"
+             data-waiting="{{ direct_waiting | default('En attente de Microsoft Store… Si une fenêtre de confirmation apparaît, acceptez-la pour continuer.', true) }}"
              data-downloading="{{ direct_downloading | default('Téléchargement de la mise à jour…', true) }}"
+             data-download-wait="{{ direct_download_wait | default('Microsoft Store démarre le téléchargement… Cela peut prendre quelques instants.', true) }}"
              data-installing="{{ direct_installing | default('Installation de la mise à jour…', true) }}"
              data-completed="{{ direct_completed | default('Mise à jour téléchargée et installée. Fermez le tracker puis ouvrez-le depuis le menu Démarrer.', true) }}"
              data-error="{{ direct_error | default('La mise à jour a échoué. Réessayez ou ouvrez Microsoft Store.', true) }}"

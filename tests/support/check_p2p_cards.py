@@ -44,6 +44,9 @@ def check(browser, url, width, height):
     context.route('**/steam-peers', peers)
     context.route('**/steam-peer-avatar/*', avatar)
     context.route('**/steam-profile', profile)
+    context.route('**/characters/status', lambda route: route.fulfill(json={
+        'state': 'ready', 'requires_selection': False, 'selected': None, 'characters': []
+    }))
     page = context.new_page()
     page.add_init_script("""(() => { const original = Date.now.bind(Date); window.__testOffset = 0;
         Date.now = () => original() + window.__testOffset;
@@ -143,7 +146,7 @@ def check(browser, url, width, height):
         assert unknown.locator('.steam-peer-encounters').inner_text() == 'Nombre de rencontres : —'
         assert unknown.locator('.steam-peer-country .ip-country').count() == 0
         page.evaluate("document.body.classList.add('hide-steam-country')")
-        assert card.locator('.steam-peer-country .ip-country').is_hidden()
+        assert card.locator('.steam-peer-country .ip-country').is_visible()
         page.evaluate("document.body.classList.remove('hide-steam-country')")
         check_player_columns(card)
         # The application must use the overlay's thresholds on the raw value,
@@ -165,6 +168,8 @@ def check(browser, url, width, height):
             calls['first_ping'] = value
             page.evaluate('() => window.__testPeerRefresh()')
             ping = card.locator('.steam-peer-ping')
+            page.wait_for_function("shown => document.querySelector('.steam-peer-ping')?.textContent === shown",
+                                   arg=shown, timeout=5000)
             assert ping.inner_text() == shown, (width, value, ping.inner_text())
             assert ping.evaluate('node => getComputedStyle(node).color') == color, (width, value)
             assert 'is-' + quality in ping.get_attribute('class').split(), (width, value)
@@ -180,9 +185,9 @@ def check(browser, url, width, height):
         check_player_columns(card)
         name.evaluate("node => { node.textContent = 'Faux joueur'; }")
         page.evaluate("document.body.classList.add('hide-steam-name')")
-        assert name.is_hidden() and card.locator('.steam-peer-ping').is_visible()
+        assert name.is_visible() and card.locator('.steam-peer-ping').is_visible()
         page.evaluate("document.body.classList.remove('hide-steam-name'); document.body.classList.add('hide-steam-ping')")
-        assert name.is_visible() and card.locator('.steam-peer-ping').is_hidden()
+        assert name.is_visible() and card.locator('.steam-peer-ping').is_visible()
         page.evaluate("document.body.classList.remove('hide-steam-ping')")
         check_name_ping_alignment(card)
         calls['world_host'] = {'peer_id':peer_id, 'name':'Faux joueur'}

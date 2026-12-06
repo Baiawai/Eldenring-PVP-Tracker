@@ -14,6 +14,7 @@ import win32con
 import win32event
 import win32process
 import pywintypes
+import pythoncom
 from win32com.shell import shell, shellcon
 
 from application.init import database_setting
@@ -26,6 +27,7 @@ _state_lock = threading.Lock()
 _state = 'unknown'
 _retry_pending = False
 _last_attempt = None
+_detail = {'stage': 'unknown', 'reason': 'unknown', 'code': None}
 RETRY_SECONDS = 120
 MAX_PRELAUNCH_ATTEMPTS = 3
 _NOT_STARTED = object()
@@ -35,6 +37,29 @@ def status():
     """Return only the state of the request, not the Steam path or process."""
     with _state_lock:
         return _state
+
+
+def diagnostic_detail():
+    """Return only a fixed stage/reason and an optional numeric Windows code."""
+    with _state_lock:
+        return dict(_detail)
+
+
+def _record_detail(stage, reason, error=None):
+    """Keep diagnostics useful without logging a path, command, or exception text."""
+    global _detail
+    code = getattr(error, 'winerror', None) if error is not None else None
+    if code is None and isinstance(getattr(error, 'args', None), tuple) and error.args:
+        code = error.args[0]
+    if type(code) is int and -0x80000000 <= code < 0:
+        code &= 0xffffffff  # HRESULT values can arrive as signed integers.
+    if type(code) is not int or not 0 <= code <= 0xffffffff:
+        code = None
+    with _state_lock:
+        _detail = {'stage': stage, 'reason': reason, 'code': code}
+    if reason not in ('started', 'sent'):
+        logging.getLogger(__name__).warning('Steam log activation: stage=%s reason=%s code=%s',
+                                            stage, reason, code)
 
 
 def _set_state(value):
@@ -108,49 +133,73 @@ def steam_session():
 
 def activate(executable, allow_elevation=True):
     """Request logging; distinguish a definite prelaunch failure from an ambiguous result."""
+    _record_detail('launch', 'started')
     try:
-        process = subprocess.Popen([str(executable), '-console', '+log_ipc', COMMAND_FILTER],
+        # Steam may still raise its main window; this flag avoids selecting
+        # the Console tab on the tested client without dropping the command.
+        process = subprocess.Popen([str(executable), '-silent', '-noconsole', '+log_ipc', COMMAND_FILTER],
                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError as error:
         if getattr(error, 'winerror', None) == 740 and allow_elevation:
             return _activate_elevated(executable)
-        logging.getLogger(__name__).exception('Unable to request Steam logging')
+        _record_detail('launch', 'failed', error)
         return _NOT_STARTED
     try:
         process.wait(timeout=15)
+        _record_detail('process', 'sent' if process.returncode == 0 else 'exit_nonzero',
+                       None if process.returncode == 0 else OSError(process.returncode, ''))
         return process.returncode == 0
-    except OSError:
+    except OSError as error:
         # A process was created; it may already have delivered the command.
-        logging.getLogger(__name__).exception('Unable to wait for the Steam logging request')
+        _record_detail('process', 'wait_failed', error)
         return False
     except subprocess.TimeoutExpired:
-        logging.getLogger(__name__).exception('Unable to request Steam logging')
+        _record_detail('process', 'timeout')
         return False
 
 
 def _activate_elevated(executable):
     """Use Windows consent if Steam itself is configured to require elevation."""
     handle = None
+    com_initialized = False
+    _record_detail('com', 'started')
     try:
+        # ShellExecuteEx can delegate to COM shell handlers. The automatic
+        # request runs on a Python-created worker thread, unlike a manual
+        # request on the main thread; every such thread needs its own COM
+        # apartment before invoking the shell.
+        pythoncom.CoInitializeEx(pythoncom.COINIT_APARTMENTTHREADED | pythoncom.COINIT_DISABLE_OLE1DDE)
+        com_initialized = True
+        _record_detail('elevation', 'started')
         launched = shell.ShellExecuteEx(
             fMask=shellcon.SEE_MASK_NOCLOSEPROCESS,
             lpVerb='runas', lpFile=str(executable),
-            lpParameters=subprocess.list2cmdline(['-console', '+log_ipc', COMMAND_FILTER]),
+            lpParameters=subprocess.list2cmdline(['-silent', '-noconsole', '+log_ipc', COMMAND_FILTER]),
             lpDirectory=str(executable.parent), nShow=win32con.SW_HIDE,
         )
         handle = launched.get('hProcess')
-        if not handle or win32event.WaitForSingleObject(handle, 15000) != win32event.WAIT_OBJECT_0:
+        if not handle:
+            _record_detail('elevation', 'missing_handle')
             return False
-        return win32process.GetExitCodeProcess(handle) == 0
-    except (OSError, pywintypes.error) as error:
-        if getattr(error, 'winerror', None) == 1223:
+        if win32event.WaitForSingleObject(handle, 15000) != win32event.WAIT_OBJECT_0:
+            _record_detail('elevation', 'timeout')
+            return False
+        code = win32process.GetExitCodeProcess(handle)
+        _record_detail('elevation', 'sent' if code == 0 else 'exit_nonzero',
+                       None if code == 0 else OSError(code, ''))
+        return code == 0
+    except (OSError, pywintypes.error, pythoncom.com_error) as error:
+        if com_initialized and getattr(error, 'winerror', None) == 1223:
+            _record_detail('elevation', 'refused', error)
             return None
-        logging.getLogger(__name__).exception('Unable to request elevated Steam logging')
+        _record_detail('elevation' if com_initialized else 'com', 'failed', error)
         return False
     finally:
         if handle:
             handle.Close()
+        if com_initialized:
+            pythoncom.CoUninitialize()
 
 
 def _worker(peer_enabled):
@@ -209,10 +258,10 @@ def _worker(peer_enabled):
                         _set_state(last_outcome_state)
                     else:
                         _set_state(last_outcome_state)
-        except Exception:
+        except Exception as error:
             last_outcome_state = 'failed'
             _set_state('failed')
-            logging.getLogger(__name__).exception('Steam automatic logging failed')
+            _record_detail('worker', 'failed', error)
         _wake.wait(5)
         _wake.clear()
 

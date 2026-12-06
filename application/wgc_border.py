@@ -36,4 +36,9 @@ def request_borderless_access(build=None, requester=None):
 
 
 def draw_border_for(status):
-    return False if status == 'allowed' else None
+    # Windows enforces its own permission: requesting no border while access
+    # is denied still leaves the system border visible. Keep the requested
+    # setting on supported sessions so Windows can honor a later permission
+    # change. If the API is missing or failed unexpectedly, retain the default
+    # to avoid breaking capture.
+    return False if status in ('allowed', 'denied') else None

@@ -30,7 +30,8 @@ def check(browser, url, width, screenshots):
             document.getElementById('menu_button_settings').click();
             document.querySelector('.btn_menu_settings[menu="5"]').click();
         }''')
-        assert page.locator('.steam-log-diagnostic').count() == 0
+        page.wait_for_selector('.steam-log-diagnostic:not([hidden])', timeout=8000)
+        assert page.locator('.steam-log-retry').is_visible()
         page.wait_for_function("() => document.querySelector('#steam_peer_status').textContent === 'Journal Steam : Fichier introuvable.'", timeout=8000)
         assert page.locator('#steam_peer_enabled').is_visible()
         assert page.locator('#steam_log_auto').count() == 1
@@ -47,6 +48,8 @@ def check(browser, url, width, screenshots):
             if code != 'fra':
                 expected = page.evaluate('code => ELDEN_UI_PACKS[code].modern', code)
                 assert page.locator('#steam_peer_status').text_content() == expected['steam_diag_log_label'] + ' : ' + expected['steam_diag_log_missing'], code
+                assert page.locator('.steam-log-diagnostic .form_single_left').text_content() == expected['steam_diag_auto_label'], code
+                assert page.locator('.steam-log-retry').text_content() == expected['steam_diag_retry'], code
         page.evaluate("() => uiApplyLanguage('fra')")
         if screenshots:
             manual.screenshot(path=str(Path(screenshots) / ('steam-manual-' + str(width) + '.png')))
@@ -57,11 +60,17 @@ def check(browser, url, width, screenshots):
             page.wait_for_function('(value) => document.querySelector("#steam_peer_status").textContent === "Journal Steam : " + value', arg=text, timeout=8000)
         state['diagnostic']['log'] = 'receiving'
         page.wait_for_function("() => document.querySelector('#steam_peer_status').textContent === 'En attente du journal Steam…'", timeout=8000)
+        page.wait_for_function("() => document.querySelector('.steam-log-diagnostic').hidden", timeout=8000)
+        state['diagnostic']['log'] = 'waiting'
         state['diagnostic']['auto'] = 'refused'
+        page.wait_for_function("() => !document.querySelector('.steam-log-diagnostic').hidden", timeout=8000)
+        page.locator('.steam-log-retry').click()
+        assert attempts == ['POST'], attempts
+        page.wait_for_function("() => document.querySelector('.steam-log-diagnostic').textContent.includes('Une nouvelle demande a été programmée.')", timeout=8000)
         state.pop('diagnostic')
         page.wait_for_timeout(3200)
         assert page.locator('#steam_peer_status').text_content() == 'En attente du journal Steam…'
-        assert attempts == [], attempts
+        assert page.locator('.steam-log-diagnostic').is_hidden()
         assert not errors, errors
     finally:
         context.close()

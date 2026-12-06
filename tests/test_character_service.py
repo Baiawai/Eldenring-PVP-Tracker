@@ -256,8 +256,8 @@ class CharacterServiceTests(unittest.TestCase):
             db.execute('INSERT INTO tracker_characters VALUES (?)', (IDENT,))
             character_consent.set_decision(db, IDENT, True, namespace=namespace)
             db.execute('CREATE TABLE ' + namespace.quoted('online_leaderboard') +
-                       ' (id INTEGER PRIMARY KEY, enabled INTEGER, uuid TEXT, token BLOB, delete_pending INTEGER, server_url TEXT)')
-            db.execute('INSERT INTO ' + namespace.quoted('online_leaderboard') + ' VALUES (1,1,?,?,0,?)',
+                       ' (id INTEGER PRIMARY KEY, enabled INTEGER, uuid TEXT, token BLOB, delete_pending INTEGER, server_url TEXT, event_permission INTEGER)')
+            db.execute('INSERT INTO ' + namespace.quoted('online_leaderboard') + ' VALUES (1,1,?,?,0,?,1)',
                        ('local-installation', b'local-token', namespace.origin))
         ready = self.service.refresh()
         calls = []
@@ -279,10 +279,10 @@ class CharacterServiceTests(unittest.TestCase):
         self.ranking.start_sync = Mock(side_effect=AssertionError('namespace is not active at runtime'))
         with patch('application.character_service.character_profiles.selected', return_value=saved), \
              patch('application.character_service.character_profiles.selected_on_connection', return_value=saved), \
-             patch('application.character_service.character_profiles.observe', return_value=observed):
-            result = self.service.set_consent({'character_id': IDENT, 'consent': True,
-                                               'snapshot_token': ready['snapshot_token']}, rich=True)
-        self.assertTrue(result['success'])
+             patch('application.character_service.character_profiles.observe', return_value=observed), \
+             patch('application.secur.encrypt_value', side_effect=lambda value: value):
+            result = self.service._reconcile_bundle_once()
+        self.assertTrue(result)
         self.assertEqual(len(calls), 1)
         self.ranking._db.assert_not_called()
         self.ranking.start_sync.assert_not_called()
@@ -663,13 +663,15 @@ class CharacterServiceTests(unittest.TestCase):
              patch('application.character_service.character_stats.legacy_snapshot', side_effect=lambda db, ident: seen.append(('legacy', ident))), \
              patch('application.character_service.leaderboard_characters.stage', side_effect=lambda db, ident: seen.append(('stage', ident))), \
              patch('application.character_service.character_consent.set_decision') as consent, \
-             patch('application.character_service.character_rich_consent.set_decision') as rich_consent:
+             patch('application.character_service.character_rich_consent.set_decision') as rich_consent, \
+             patch('application.character_service.character_bundle_consent.withdraw') as bundle_withdraw:
             result = self.service.select(self.request(ready))
         self.assertTrue(result['success'])
         steam.character_changed.assert_called_once_with()
         counts.invalidate.assert_called_once_with()
         consent.assert_called_once_with(fake_db, IDENT, False)
         rich_consent.assert_called_once_with(fake_db, IDENT, False)
+        bundle_withdraw.assert_called_once_with(fake_db, IDENT)
         self.assertEqual(seen, [('legacy', IDENT), ('stage', IDENT)])
         self.assertFalse(self.tracking.monitor_lock.locked())
         self.assertFalse(self.ranking._START_LOCK.locked())

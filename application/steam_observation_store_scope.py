@@ -21,7 +21,7 @@ def capture_on_connection(db, namespace, *, schema='main', settings_schema='main
             not isinstance(settings_schema, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', settings_schema)):
         return None
     try:
-        from application import character_data_scope
+        from application import character_bundle_consent, character_data_scope
         owner = character_data_scope.current_character_on_connection(db, schema, namespace=namespace)
         if not steam_observation_consent._uuid(owner):
             return None
@@ -33,6 +33,10 @@ def capture_on_connection(db, namespace, *, schema='main', settings_schema='main
                 settings[:3] != (1, 0, 1) or
                 not steam_observation_consent._uuid(settings[3]) or not settings[4] or
                 settings[5] != _STORE_ORIGIN or settings[6] != _STORE_ORIGIN):
+            return None
+        if not character_bundle_consent.allows_identity(
+                db, owner, settings[5], settings[3], namespace=namespace, schema=schema,
+                retry_database_errors=retry_database_errors):
             return None
         protocol = db.execute('SELECT phase,server,installation FROM ' + prefix +
                               namespace.quoted('leaderboard_character_protocol') + ' WHERE id=1').fetchone()

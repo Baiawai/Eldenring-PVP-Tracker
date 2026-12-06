@@ -31,6 +31,7 @@ FIELDS = {
     'show_duration': '.steam-peer-duration',
     'show_player_stats': '.steam-peer-encounters',
 }
+ALWAYS_VISIBLE = {'show_player_name', 'show_country', 'show_ping'}
 
 
 def options(page):
@@ -84,12 +85,31 @@ def run(browser, base, width, height):
         route.fulfill(json={'request': 'success'})
     context.route('**/steam-peers', steam)
     context.route('**/steam-profile', profile)
+    context.route('**/characters/status', lambda route: route.fulfill(json={
+        'state': 'ready', 'requires_selection': False, 'selected': None, 'characters': []
+    }))
+    # Serve a cached older template containing the removed P2P controls while
+    # loading current scripts, as can happen without a tracker restart.
+    def cached_template(route):
+        response = route.fetch()
+        html = response.text()
+        anchor = '<div class="form_single"><label class="form_single_left" for="steam_peer_enabled"'
+        assert anchor in html
+        old_rows = ''.join('<div class="form_single"><label for="{0}">old</label>'
+                           '<input type="checkbox" id="{0}"></div>'.format(name)
+                           for name in ('steam_show_name', 'steam_show_country', 'steam_show_ping'))
+        route.fulfill(response=response, body=html.replace(anchor, old_rows + anchor, 1))
+    context.route(base + '/', cached_template)
     page = context.new_page()
+    page.add_init_script("""localStorage.setItem('trackerSteamDisplayPreferences',
+        JSON.stringify({showName:false, showCountry:false, showPing:false}));""")
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     try:
         page.goto(base, wait_until='load')
         page.wait_for_selector('.sprit', state='detached', timeout=30000)
+        for name in ('steam_show_name', 'steam_show_country', 'steam_show_ping'):
+            assert page.locator('#' + name).count() == 0
         page.evaluate("""() => {
             document.querySelector('.presentation').style.display = 'none';
             document.querySelector('.live').style.display = 'block';
@@ -102,6 +122,8 @@ def run(browser, base, width, height):
         page.locator('.overlay-custom-group').evaluate_all('(groups) => groups.forEach(group => group.open = true)')
         card = page.locator('.steam-peer-item').first
         assert page.locator('#overlay_custom_show_rank').count() == 0
+        for name in ALWAYS_VISIBLE:
+            assert page.locator('#overlay_custom_' + name).count() == 1
         assert card.locator('.steam-peer-rank').count() == 0
         # The full synthetic peer must make every configurable field available.
         for name in FIELDS:
@@ -169,21 +191,25 @@ def run(browser, base, width, height):
         # Each setting controls only its field, and the change is persisted.
         for name, selector in FIELDS.items():
             set_option(page, name, False)
-            assert not field_is_visible(card, selector), (width, name, 'not hidden')
+            assert field_is_visible(card, selector) == (name in ALWAYS_VISIBLE), (width, name)
             for other, other_selector in FIELDS.items():
                 if other != name:
                     assert field_is_visible(card, other_selector), (width, name, 'also hid', other)
             set_option(page, name, True)
             assert field_is_visible(card, selector), (width, name, 'not restored')
 
-        # Old display settings remain respected as additional restrictions.
+        # Legacy classes and stale option events cannot hide the mandatory fields.
         for body_class, selector in [('hide-steam-name', '.steam-peer-name'),
                                      ('hide-steam-ping', '.steam-peer-ping'),
                                      ('hide-steam-country', '.steam-peer-country')]:
             page.evaluate('(name) => document.body.classList.add(name)', body_class)
-            assert not field_is_visible(card, selector), (width, body_class)
+            assert field_is_visible(card, selector), (width, body_class)
             page.evaluate('(name) => document.body.classList.remove(name)', body_class)
             assert field_is_visible(card, selector), (width, body_class)
+        page.evaluate("""() => document.dispatchEvent(new CustomEvent('tracker-overlay-options-change',
+            {detail:{...window.trackerOverlayOptions, show_player_name:false, show_country:false, show_ping:false}}))""")
+        for name in ALWAYS_VISIBLE:
+            assert field_is_visible(card, FIELDS[name]), (width, name, 'hidden by a stale event')
 
         # Changes are reflected immediately, before the server confirms the save.
         page.evaluate('''() => {
@@ -228,7 +254,7 @@ def run(browser, base, width, height):
         page.evaluate('() => { window.fetch = window.__originalTestFetch; }')
 
         # A persisted mixture is restored on reload, not reset by the peer poll.
-        for name in ('show_avatars', 'show_ping', 'show_jitter', 'show_player_stats'):
+        for name in ('show_avatars', 'show_player_name', 'show_country', 'show_ping', 'show_jitter', 'show_player_stats'):
             set_option(page, name, False)
         saved = options(page)
         page.reload(wait_until='load')
@@ -237,10 +263,10 @@ def run(browser, base, width, height):
         page.wait_for_function("() => !document.querySelector('#overlay_custom_show_avatars').disabled")
         card = page.locator('.steam-peer-item').first
         for name, selector in FIELDS.items():
-            assert field_is_visible(card, selector) == saved[name], (width, name, 'reload')
+            assert field_is_visible(card, selector) == (saved[name] or name in ALWAYS_VISIBLE), (width, name, 'reload')
         assert options(page) == saved
         assert all(initial[key] == saved[key] for key in initial if key not in
-                   ('show_avatars', 'show_ping', 'show_jitter', 'show_player_stats'))
+                   ('show_avatars', 'show_player_name', 'show_country', 'show_ping', 'show_jitter', 'show_player_stats'))
 
         # An unavailable observation must never fabricate values. Role is
         # omitted; quality and encounter count indicate they are unavailable.

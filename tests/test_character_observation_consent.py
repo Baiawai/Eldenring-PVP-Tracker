@@ -50,30 +50,20 @@ class CharacterObservationConsentTests(unittest.TestCase):
             item.start()
             self.addCleanup(item.stop)
 
-    def test_explicit_opt_in_requires_ranking_consent_and_revokes_during_combat(self):
+    def test_old_separate_grant_is_rejected_and_withdrawal_stops_ranking(self):
         request = {'character_id': IDENT, 'consent': True, 'snapshot_token': 'synthetic-snapshot'}
-        with self.assertRaisesRegex(CharacterServiceError, 'character_consent_required'):
+        with self.assertRaisesRegex(CharacterServiceError, 'sharing_managed_by_ranking'):
             self.service.set_consent(request, observations=True)
-        with closing(sqlite3.connect(self.database)) as db:
+        with closing(sqlite3.connect(self.database)) as db, db:
             db.execute('BEGIN IMMEDIATE')
             character_consent.set_decision(db, IDENT, True)
-            db.commit()
-        self.assertTrue(self.service.set_consent(request, observations=True)['success'])
-        with closing(sqlite3.connect(self.database)) as db:
-            self.assertTrue(steam_observation_consent.publication_allowed(db, LeaderboardNamespace.production(), IDENT))
+            steam_observation_consent.set_publication_consent(db, LeaderboardNamespace.production(), IDENT, True)
         self.tracking.run_monitor = self.tracking.fight = True
         request['consent'] = False
         self.assertTrue(self.service.set_consent(request, observations=True)['success'])
         with closing(sqlite3.connect(self.database)) as db:
+            self.assertFalse(character_consent.allowed(db, IDENT))
             self.assertFalse(steam_observation_consent.publication_allowed(db, LeaderboardNamespace.production(), IDENT))
-
-    def test_unavailable_outside_store_and_stale_grant_rejected(self):
-        request = {'character_id': IDENT, 'consent': True, 'snapshot_token': 'wrong'}
-        with self.assertRaisesRegex(CharacterServiceError, 'stale_snapshot'):
-            self.service.set_consent(request, observations=True)
-        with patch.object(runtime_paths, 'STORE_BUILD', False):
-            with self.assertRaisesRegex(CharacterServiceError, 'observation_unavailable'):
-                self.service.set_consent(request, observations=True)
 
     def test_ranking_withdrawal_also_revokes_observation_opt_in_atomically(self):
         ns = LeaderboardNamespace.production()

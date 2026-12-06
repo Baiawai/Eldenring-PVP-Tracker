@@ -12,10 +12,12 @@ class WgcBorderTests(TestCase):
         self.assertEqual(status, 'allowed')
         self.assertIs(wgc_border.draw_border_for(status), False)
 
-    def test_denied_permission_keeps_system_border_without_disabling_capture(self):
+    def test_denied_permission_still_requests_borderless_on_supported_windows(self):
         status = wgc_border.request_borderless_access(build=26100, requester=lambda: False)
         self.assertEqual(status, 'denied')
-        self.assertIsNone(wgc_border.draw_border_for(status))
+        # Windows enforces the denial even when no border is requested. The
+        # setting is ready if the user later grants permission during capture.
+        self.assertIs(wgc_border.draw_border_for(status), False)
 
     def test_old_windows_never_calls_unsupported_api(self):
         request = Mock(side_effect=AssertionError('unsupported API called'))

@@ -18,7 +18,8 @@ from application.geoip_country import country_code
 
 _PVP_TRANSACTION_FIELDS = ('pvp_events', '_pvp_events_scope', '_pvp_event_subject_refs',
                            'local_pvp_events', '_local_pvp_events_scope',
-                           '_local_pvp_event_subject_refs', '_local_pvp_event_host_refs')
+                           '_local_pvp_event_subject_refs', '_local_pvp_event_host_refs',
+                           '_session_host_revoked')
 
 
 def _pvp_owner(provenance):
@@ -662,14 +663,60 @@ def revoke_invasion_death_host(provenance, ident, steam_id):
         if (not isinstance(metadata, dict) or metadata.get('id') != steam_id
                 or any(metadata.get(k) != v for k, v in provenance.items())):
             return None
-        changed = metadata.get('_session_host_scope') in ('observed_during_invasion_death_v1',
-                                                            'observed_during_pvp_event_v1')
+        scope = metadata.get('_session_host_scope')
+        changed = (scope in ('observed_during_invasion_death_v1', 'observed_during_pvp_event_v1')
+                   or scope is None)
+        if not changed:
+            # Unknown evidence cannot safely be declared revoked: keep the
+            # caller's pending guard rather than exposing an archived copy.
+            return None
         if changed:
+            copies = []
+            if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_archive_events'").fetchone():
+                copies = con.execute('SELECT rowid,kind,metadata,character_id FROM history_archive_events '
+                                     'WHERE original_id=?', (ident,)).fetchall()
+            # Every archived copy can later become the exported/restored row.
+            # Refuse the transaction if any copy has ambiguous provenance.
+            archived = []
+            host_keys = ('session_host', 'session_host_basis', 'session_host_peer_id',
+                         '_session_host_peer_event_id')
+            known_host = {key: metadata[key] for key in host_keys if metadata.get(key) is not None}
+            for rowid, kind, encrypted, character in copies:
+                if kind != 'steam_encounter' or character != provenance.get('_directory_character') or not encrypted:
+                    return None
+                try:
+                    item = json.loads(decrypt_value(encrypted).decode('utf-8'))
+                except Exception:
+                    return None
+                if (not isinstance(item, dict) or item.get('id') != steam_id
+                        or any(item.get(k) != v for k, v in provenance.items())):
+                    return None
+                if item.get('_session_host_scope') not in (None, 'observed_during_invasion_death_v1',
+                                                            'observed_during_pvp_event_v1'):
+                    return None
+                for key in host_keys:
+                    value = item.get(key)
+                    if value is not None and key in known_host and known_host[key] != value:
+                        return None
+                    if value is not None:
+                        known_host[key] = value
+                archived.append((rowid, item))
             for key in ('session_host', 'session_host_basis', 'session_host_peer_id',
                         '_session_host_peer_event_id', '_session_host_scope'):
                 metadata.pop(key, None)
+            # The export worker may see this transaction after its transient
+            # pending guard has gone. Persist the explicit revocation so old
+            # event references cannot resurrect or prevent clearing the host.
+            metadata['_session_host_revoked'] = True
             con.execute('UPDATE detection_history SET metadata=? WHERE id=?',
                         (encrypt_value(json.dumps(metadata, ensure_ascii=False)), ident))
+            for rowid, item in archived:
+                for key in ('session_host', 'session_host_basis', 'session_host_peer_id',
+                            '_session_host_peer_event_id', '_session_host_scope'):
+                    item.pop(key, None)
+                item['_session_host_revoked'] = True
+                con.execute('UPDATE history_archive_events SET metadata=? WHERE rowid=?',
+                            (encrypt_value(json.dumps(item, ensure_ascii=False)), rowid))
         con.commit()
     if changed:
         from application import steam_observation_sync

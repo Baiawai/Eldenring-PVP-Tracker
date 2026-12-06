@@ -54,6 +54,18 @@ class StoreUpdateTemplateTests(unittest.TestCase):
                 with self.subTest(language=language, key=key):
                     self.assertTrue(pack['modern'].get(key, '').strip())
 
+    def test_waiting_messages_are_rendered_and_translated(self):
+        html = self.render(direct_preparing='PREPARING', direct_waiting='WAITING', direct_download_wait='STARTING')
+        self.assertIn('data-preparing="PREPARING"', html)
+        self.assertIn('data-waiting="WAITING"', html)
+        self.assertIn('data-download-wait="STARTING"', html)
+        packs = json.loads((Path(__file__).resolve().parents[1] / 'application/locales/ui_packs.json')
+                           .read_text(encoding='utf-8'))
+        for language, pack in packs.items():
+            for key in ('store_update_direct_preparing', 'store_update_direct_waiting', 'store_update_direct_download_wait'):
+                with self.subTest(language=language, key=key):
+                    self.assertTrue(pack['modern'].get(key, '').strip())
+
 
 if __name__ == '__main__':
     unittest.main()

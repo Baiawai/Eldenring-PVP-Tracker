@@ -7,10 +7,15 @@ start a worker, write user data, or perform network requests.
 import json
 import hashlib
 import logging
+import os
 import re
+import sqlite3
 import time
 import uuid
+from contextlib import closing
 from datetime import datetime
+from pathlib import Path
+from urllib.error import HTTPError
 
 from cryptography.fernet import InvalidToken
 from application.pvp_event_rules import validate_wire_event
@@ -118,12 +123,118 @@ def _unscoped_host_death_witness(metadata, events):
     return True
 
 
+def _unscoped_host_participant_witness(metadata, events, current_id, *, allow_unknown_without_host=False):
+    """Recover an old host scope only from matching per-event local evidence."""
+    ident = metadata.get('session_host_peer_id')
+    ref = metadata.get('_session_host_peer_event_id')
+    host_refs = metadata.get('_local_pvp_event_host_refs')
+    if (metadata.get('_session_host_scope') is not None
+            or metadata.get('_pvp_managed') is not True
+            or metadata.get('session_host') != 'peer'
+            or metadata.get('session_host_basis') != 'steam_lobby_v1'
+            or ident != metadata.get('id')
+            or type(ref) is not int or ref != current_id
+            or metadata.get('_local_pvp_events_scope') != 'local_pvp_event_v1'
+            or not isinstance(events, list) or not events
+            or metadata.get('local_pvp_events') != events
+            or not isinstance(host_refs, dict)):
+        return False
+    witnessed = False
+    for event in events:
+        if (not validate_wire_event(event)
+                or event['participant_role'] not in ('host', 'unknown')
+                or event['reporter_role'] != 'invader'
+                or (event['subject_role'] == 'host' and event['subject_is_reporter'])):
+            return False
+        event_host = host_refs.get(event['event_id'])
+        expected = {'event_id': ref, 'steam_id': ident}
+        if event['participant_role'] == 'host':
+            if event_host != expected:
+                return False
+            witnessed = True
+        elif event_host != expected and not (allow_unknown_without_host and event_host is None):
+            return False
+        if (event['subject_role'] == 'host' and not event['subject_is_reporter']
+                and event['subject_steam_id'] is not None):
+            if event['subject_steam_id'] != ident:
+                return False
+            if (not isinstance(metadata.get('_pvp_event_subject_refs'), dict)
+                    or metadata['_pvp_event_subject_refs'].get(event['event_id']) != ref
+                    or not isinstance(metadata.get('_local_pvp_event_subject_refs'), dict)
+                    or metadata['_local_pvp_event_subject_refs'].get(event['event_id']) != ref):
+                return False
+    return witnessed
+
+
 class ObservationConflict(Exception):
     """The server identified observations conflicting with immutable identities."""
 
     def __init__(self, event_ids):
         super().__init__('steam_observation_conflict')
         self.event_ids = event_ids
+
+
+def visible_conflict_count(state, history_path, origin):
+    """Count conflicts except those proven absent from active and archived history.
+
+    This is a read-only presentation check. It never removes conflict markers,
+    guesses at export eligibility, or treats an unreadable history as empty.
+    A row with the same ID but an unexpected kind is still counted: its
+    relationship to the original encounter cannot be established safely.
+    """
+    # Read the count and inspected IDs in one state snapshot, *before* opening
+    # the history snapshot. Otherwise a newly recorded conflict could be read
+    # against an older history snapshot and mistakenly look purged.
+    limit = 1000
+    conflicts = state.execute(
+        'WITH scoped AS (SELECT event_id FROM observation_conflict WHERE origin=?) '
+        'SELECT event_id,(SELECT COUNT(*) FROM scoped) FROM scoped LIMIT ?',
+        (origin, limit)).fetchall()
+    raw = conflicts[0][1] if conflicts else 0
+    if not raw or history_path is None:
+        return raw
+    try:
+        history_file = Path(history_path).absolute()
+        if not history_file.is_file():
+            return raw
+        resolved = history_file.resolve(strict=True)
+        # The history UI reads the logical path, while the export worker uses
+        # its resolved path. MSIX can virtualize either view. If the two do not
+        # demonstrably refer to the same file, a missing ID is not proof that
+        # the user's active/archived history no longer contains it.
+        if not os.path.samefile(history_file, resolved):
+            return raw
+        with closing(sqlite3.connect(history_file.as_uri() + '?mode=ro', uri=True, timeout=.2)) as history:
+            # Inspect both tables in one snapshot so an archive/restore
+            # cannot move an event between the two independent reads.
+            history.execute('BEGIN')
+            tables = {row[0] for row in history.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('detection_history','history_archive_events')")}
+            if tables != {'detection_history', 'history_archive_events'}:
+                return raw
+            active_columns = {row[1]: row[2] for row in history.execute('PRAGMA table_info(detection_history)')}
+            archive_columns = {row[1]: row[2] for row in history.execute('PRAGMA table_info(history_archive_events)')}
+            if ('INT' not in str(active_columns.get('id', '')).upper() or
+                    'INT' not in str(archive_columns.get('original_id', '')).upper()):
+                return raw
+            # Keep malformed IDs visible rather than making assumptions about
+            # old or corrupted databases. Bound the work on each UI refresh;
+            # uninspected conflicts remain visible until a later change.
+            ids = [row[0] for row in conflicts if type(row[0]) is int and row[0] > 0]
+            unknown = raw - len(ids)
+            present = set()
+            for start in range(0, len(ids), 200):
+                part = ids[start:start + 200]
+                placeholders = ','.join('?' for _ in part)
+                for sql in ('SELECT id FROM detection_history WHERE id IN (',
+                            'SELECT original_id FROM history_archive_events WHERE original_id IN ('):
+                    for row in history.execute(sql + placeholders + ')', part):
+                        if type(row[0]) is not int:
+                            return raw
+                        present.add(row[0])
+            return unknown + sum(ident in present for ident in ids)
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return raw
 
 
 def _remove_purged_conflicts(history, state, origin):
@@ -226,7 +337,7 @@ def _authorized_host_peer(db, event_id, host_id, current_id, current_metadata, c
 
 def page(db, after=0, limit=100, *, decrypt, include_outcomes=False, allow_metadata=None, allow_observation=None,
          require_consistent_provenance=False, pending_revocation=None, pending_pvp_revocation=None,
-         allow_game_names=None, observation_scope=None):
+         allow_game_names=None, observation_scope=None, allow_unknown_host_scope=False):
     """Read a page of active and archived observations without duplicating restores."""
     if not isinstance(after, int) or after < 0 or not isinstance(limit, int) or not 1 <= limit <= 100:
         raise ValueError('invalid_page')
@@ -282,6 +393,7 @@ def page(db, after=0, limit=100, *, decrypt, include_outcomes=False, allow_metad
                                           if pending_revocation is not None else (False, False))
             if type(blocked_host) is not bool or type(blocked_role) is not bool:
                 continue
+            blocked_host = blocked_host or metadata.get('_session_host_revoked') is True
             steam_id = str(metadata.get('id', ''))
             if (len(steam_id) != 17 or not steam_id.isascii() or not steam_id.isdigit()
                     or not '76561197960265729' <= steam_id <= '76561202255233023'):
@@ -421,7 +533,15 @@ def page(db, after=0, limit=100, *, decrypt, include_outcomes=False, allow_metad
                 # Compatibility with the result-sealing path which removed
                 # only this scope after recording an authenticated host.
                 # Remaining ownership/ref checks below still apply normally.
-                live_pvp_host = _unscoped_host_death_witness(metadata, observation['pvp_events'])
+                live_pvp_host = (_unscoped_host_death_witness(metadata, observation['pvp_events'])
+                                 or _unscoped_host_participant_witness(metadata, observation['pvp_events'], ident,
+                                    allow_unknown_without_host=allow_unknown_host_scope))
+                if live_pvp_host and allow_unknown_host_scope:
+                    refs = metadata.get('_local_pvp_event_host_refs', {})
+                    unknown = [event['event_id'] for event in observation['pvp_events']
+                               if event['participant_role'] == 'unknown' and refs.get(event['event_id']) is None]
+                    if unknown:
+                        observation['_internal_unknown_host_events'] = unknown
             if not blocked_host and include_outcomes and (outcome or tracker_outcome or live_defense or live_invasion_host or live_pvp_host):
                 if mode == 'Defense':
                     observation.update(session_host='reporter', session_host_basis='defense_world_v1')
@@ -439,6 +559,18 @@ def page(db, after=0, limit=100, *, decrypt, include_outcomes=False, allow_metad
                               allow_observation, require_consistent_provenance)):
                         observation.update(session_host='peer', session_host_basis='steam_lobby_v1',
                                            session_host_peer_id=host_id)
+            if any(event['participant_role'] == 'host' for event in observation.get('pvp_events', [])):
+                if not (mode == 'Invasion' and observation.get('session_host') == 'peer'
+                        and observation.get('session_host_basis') == 'steam_lobby_v1'
+                        and observation.get('session_host_peer_id') == steam_id):
+                    if blocked_host:
+                        # Explicit revocation also retracts dependent events.
+                        # The sync layer issues the normal PvP clear if shared.
+                        observation.pop('pvp_events', None)
+                    else:
+                        # An incomplete/ambiguous proof is not a revocation.
+                        # Do not publish a contradictory host event or clear.
+                        continue
             country_code = metadata.get('country_code')
             if isinstance(country_code, str) and re.fullmatch(r'[A-Z]{2}', country_code.upper()):
                 observation['country_code'] = country_code.upper()
@@ -452,18 +584,33 @@ def page(db, after=0, limit=100, *, decrypt, include_outcomes=False, allow_metad
     return observations, (rows[-1][0] if rows else after), len(rows) == limit
 
 
+def _wire_observation(observation):
+    observation = dict(observation)
+    guarded = set(observation.pop('_internal_unknown_host_events', ()))
+    if guarded and 'pvp_events' in observation:
+        observation['pvp_events'] = [dict(event, **({'host_scope_guard': 'event_v1'}
+                                     if event['event_id'] in guarded else {}))
+                                     for event in observation['pvp_events']]
+    return observation
+
+
 def sync_page(history, state, origin_key, after, *, decrypt, send, allowed, include_outcomes=False, allow_metadata=None,
               allow_observation=None, require_consistent_provenance=False, now=None, cleanup_purged=None,
               pending_revocation=None, pending_pvp_revocation=None, allow_game_names=None, observation_scope=None):
     """Send changed observations and only acknowledge an explicitly accepted batch."""
     if not allowed():
         return after, False
+    # The per-event guard is an atomic capability negotiation: the previous
+    # server schema rejects the extra key before storing anything. It must be
+    # attempted even when no other observation can advertise capability.
+    allow_unknown_host_scope = True
     observations, cursor, more = page(history, after, decrypt=decrypt, include_outcomes=include_outcomes,
                                       allow_metadata=allow_metadata, allow_observation=allow_observation,
                                       require_consistent_provenance=require_consistent_provenance,
                                       pending_revocation=pending_revocation,
                                       pending_pvp_revocation=pending_pvp_revocation,
-                                      allow_game_names=allow_game_names, observation_scope=observation_scope)
+                                      allow_game_names=allow_game_names, observation_scope=observation_scope,
+                                      allow_unknown_host_scope=allow_unknown_host_scope)
     state.execute('CREATE TABLE IF NOT EXISTS observation_ack (origin TEXT NOT NULL, event_id INTEGER NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(origin,event_id))')
     state.execute('CREATE TABLE IF NOT EXISTS observation_conflict (origin TEXT NOT NULL, event_id INTEGER NOT NULL, digest TEXT NOT NULL, retry_at REAL NOT NULL, PRIMARY KEY(origin,event_id))')
     state.execute('CREATE TABLE IF NOT EXISTS observation_host_ack (origin TEXT NOT NULL, event_id INTEGER NOT NULL, PRIMARY KEY(origin,event_id))')
@@ -477,6 +624,7 @@ def sync_page(history, state, origin_key, after, *, decrypt, send, allowed, incl
     now = time.time() if now is None else now
     changed = []
     for observation in observations:
+        observation = _wire_observation(observation)
         encoded = json.dumps(observation, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
         digest = hashlib.sha256(encoded).hexdigest()
         row = state.execute('SELECT digest FROM observation_ack WHERE origin=? AND event_id=?', (origin_key, observation['event_id'])).fetchone()
@@ -526,12 +674,49 @@ def sync_page(history, state, origin_key, after, *, decrypt, send, allowed, incl
             # The digest describes the natural observation, not the one-time
             # clear instruction, so a successful clear is not sent twice.
             changed.append((wire, digest))
+    # A server rolled back after advertising the new event scope will reject
+    # its guarded event with 422. Send ordinary encounters first so that this
+    # single unsupported event cannot block their acknowledgements.
+    deferred = [(item, digest) for item, digest in changed
+                if any('host_scope_guard' in event for event in item.get('pvp_events', []))]
+    changed = [(item, digest) for item, digest in changed
+               if not any('host_scope_guard' in event for event in item.get('pvp_events', []))]
+    if not changed:
+        changed, deferred = deferred, []
     while changed:
         if not allowed():
             return after, False
         expected = {observation['event_id'] for observation, _ in changed}
+        protected = {observation['event_id']: digest for observation, digest in changed
+                     if observation.get('session_host') == 'peer' and observation.get('pvp_events')}
+        if protected:
+            # Recheck persisted evidence and transient revocation guards just
+            # before transmission. Never acknowledge or send an older proof
+            # when a local revocation completed after the initial page read.
+            current, _, _ = page(history, after, decrypt=decrypt, include_outcomes=include_outcomes,
+                                 allow_metadata=allow_metadata, allow_observation=allow_observation,
+                                 require_consistent_provenance=require_consistent_provenance,
+                                 pending_revocation=pending_revocation,
+                                 pending_pvp_revocation=pending_pvp_revocation,
+                                 allow_game_names=allow_game_names, observation_scope=observation_scope,
+                                 allow_unknown_host_scope=allow_unknown_host_scope)
+            current_digests = {item['event_id']: hashlib.sha256(json.dumps(
+                _wire_observation(item), sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
+                for item in current if item['event_id'] in protected}
+            if current_digests != protected or not allowed():
+                raise RuntimeError('steam_observation_evidence_changed')
         try:
             response = send([observation for observation, _ in changed])
+        except HTTPError as error:
+            if error.code != 422 or not all(any('host_scope_guard' in event for event in item.get('pvp_events', []))
+                                             for item, _ in changed):
+                raise
+            error.close()
+            # Keep conflicts and acknowledgements untouched. A 422 may have
+            # another cause; do not infer a capability or erase evidence.
+            logging.getLogger(__name__).warning('Guarded Steam observations rejected; encounters remain pending')
+            changed, deferred = deferred, []
+            continue
         except ObservationConflict as error:
             ids = error.event_ids
             if (not isinstance(ids, list) or not ids or len(ids) > len(changed) or
@@ -545,6 +730,8 @@ def sync_page(history, state, origin_key, after, *, decrypt, send, allowed, incl
                                    for observation, digest in changed if observation['event_id'] in failed])
             logging.getLogger(__name__).warning('Steam observation synchronization: %d conflicting encounter(s) awaiting retry', len(failed))
             changed = [(observation, digest) for observation, digest in changed if observation['event_id'] not in failed]
+            if not changed and deferred:
+                changed, deferred = deferred, []
             continue
         accepted = response.get('accepted') if isinstance(response, dict) else None
         if not isinstance(accepted, list) or any(type(ident) is not int for ident in accepted) or set(accepted) != expected or len(accepted) != len(expected):
@@ -565,6 +752,7 @@ def sync_page(history, state, origin_key, after, *, decrypt, send, allowed, incl
         supports_participant_results = response.get('participant_results_supported') is True
         supports_invasion_results = response.get('invasion_participant_results_supported') is True
         supports_pvp_events = response.get('pvp_events_supported') is True
+        supports_event_host_scope = response.get('pvp_event_host_scope_supported') is True
         acknowledged = [(observation, digest) for observation, digest in changed
                         if ('tracker_outcome' not in observation or supports_tracker_outcome)
                         and ('country_code' not in observation or supports_country)
@@ -579,7 +767,8 @@ def sync_page(history, state, origin_key, after, *, decrypt, send, allowed, incl
                         and ('game_names' not in observation or supports_game_names)
                         and ('participant_results' not in observation or supports_participant_results)
                         and ('invasion_participant_results' not in observation or supports_invasion_results)
-                        and ('pvp_events' not in observation or supports_pvp_events)]
+                        and ('pvp_events' not in observation or supports_pvp_events)
+                        and (supports_event_host_scope or not any('host_scope_guard' in event for event in observation.get('pvp_events', [])))]
         with state:
             state.executemany('INSERT OR REPLACE INTO observation_ack(origin,event_id,digest) VALUES(?,?,?)',
                               [(origin_key, observation['event_id'], digest) for observation, digest in acknowledged])
@@ -589,7 +778,9 @@ def sync_page(history, state, origin_key, after, *, decrypt, send, allowed, incl
             # applied this field even when another enrichment is unsupported.
             state.executemany('INSERT OR IGNORE INTO observation_host_ack(origin,event_id) VALUES(?,?)',
                               [(origin_key, observation['event_id']) for observation, _ in changed
-                               if supports_session_host and 'session_host' in observation])
+                               if supports_session_host and 'session_host' in observation
+                               and (supports_event_host_scope or not any('host_scope_guard' in event
+                                    for event in observation.get('pvp_events', [])))])
             state.executemany('DELETE FROM observation_host_ack WHERE origin=? AND event_id=?',
                               [(origin_key, observation['event_id']) for observation, _ in changed
                                if supports_session_host and observation.get('session_host_action') == 'clear'])
@@ -619,9 +810,11 @@ def sync_page(history, state, origin_key, after, *, decrypt, send, allowed, incl
                                if supports_average_ping and observation.get('average_ping_action') == 'clear'])
             state.executemany('INSERT OR IGNORE INTO observation_pvp_events_ack(origin,event_id) VALUES(?,?)',
                               [(origin_key, observation['event_id']) for observation, _ in changed
-                               if supports_pvp_events and observation.get('pvp_events')])
+                               if supports_pvp_events and observation.get('pvp_events')
+                               and (supports_event_host_scope or not any('host_scope_guard' in event
+                                    for event in observation['pvp_events']))])
             state.executemany('DELETE FROM observation_pvp_events_ack WHERE origin=? AND event_id=?',
                               [(origin_key, observation['event_id']) for observation, _ in changed
                                if supports_pvp_events and observation.get('pvp_events') == []])
-        changed = []
+        changed, deferred = deferred, []
     return cursor, more

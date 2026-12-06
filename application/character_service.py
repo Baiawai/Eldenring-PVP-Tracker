@@ -15,7 +15,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from application import character_consent, character_rich_consent, character_profiles, character_recovery, character_stats, elden_save_reader
+from application import character_bundle_consent, character_consent, character_rich_consent, character_profiles, character_recovery, character_stats, elden_save_reader
 from application import runtime_paths, steam_observation_consent
 from application import elden_save_snapshot, leaderboard_characters, leaderboard_local_bootstrap
 from application import usage_metrics, weapon_names
@@ -26,6 +26,11 @@ class CharacterServiceError(ValueError):
         self.code = code
         self.legacy_name = legacy_name
         super().__init__(code)
+
+
+# A missing or unreadable startup value is deliberately different from a
+# service that has never been started (for direct refresh callers).
+_STARTUP_GLOBAL_UNSET = object()
 
 
 def _observation_feature_available():
@@ -175,6 +180,11 @@ class CharacterService:
         self._token = None
         self._profile_refresh_pending = False
         self._on_selection_status = on_selection_status
+        self._startup_retry_active = False
+        self._startup_retry_needed = False
+        self._startup_global_participation = _STARTUP_GLOBAL_UNSET
+        self._bundle_worker_lock = threading.Lock()
+        self._bundle_worker_active = False
 
     def _notify_selection_status(self, status):
         # Optional instrumentation cannot block selection or corrupt its data.
@@ -183,16 +193,72 @@ class CharacterService:
                 self._on_selection_status(status)
             except Exception:
                 pass
+        self._schedule_bundle_reconcile(status)
         return status
 
     def startup(self):
         """Schedule a startup copy without blocking the UI or tracker import."""
         # Capture the pre-existing installation preference before a user can
         # change it in this version, even when the save copy is still loading.
+        if self.namespace.origin is None:
+            self._startup_global_participation = _global_participation(self.ranking, namespace=self.namespace)
+        self._startup_retry_active = True
         self._migrate_legacy_consent()
-        thread = threading.Thread(target=self.refresh, name='character-save-snapshot', daemon=True)
-        thread.start()
+        thread = threading.Thread(target=self._startup_refresh, name='character-save-snapshot', daemon=True)
+        try:
+            thread.start()
+        except Exception:
+            self._startup_retry_active = False
+            raise
         return thread
+
+    def _startup_refresh(self):
+        """Retry only startup association work deferred by a competing worker.
+
+        Ranking synchronization also handles pending withdrawals, so it must
+        remain free to start while the save is being copied. A temporary lock
+        conflict must not permanently skip the historical association or its
+        existing consent. No retry grants a new consent or changes an explicit
+        refusal: the original migration and identity checks are run unchanged.
+        """
+        try:
+            status = self.refresh()
+            while self._startup_retry_needed:
+                # Do not keep recopying the save while a fight or ranking
+                # operation holds the same locks. This is a daemon thread and
+                # neither the UI nor pending privacy operations wait for it.
+                if (self.tracking.run_monitor or self.tracking.fight or
+                        self.ranking._RUNNING or self.ranking._RECOVERY_GRANT):
+                    threading.Event().wait(1)
+                    continue
+                self._startup_retry_needed = False
+                with self._operation:
+                    if self._state == 'ready' and self._summary is not None:
+                        self._auto_associate_legacy(self._summary)
+                    self._migrate_legacy_consent()
+                    status = self._notify_selection_status(self._status_locked())
+                if self._startup_retry_needed:
+                    threading.Event().wait(1)
+
+            # The first ranking attempt may have completed before an already
+            # authorized historical character became available. Restart only
+            # that failed attempt; never interpret an absent/refused consent as
+            # permission. A running attempt must finish before this check.
+            selected = status.get('selected') if isinstance(status, dict) else None
+            if isinstance(selected, dict) and selected.get('ranking_consent') is True:
+                while self.ranking._RUNNING:
+                    threading.Event().wait(1)
+                ranking_status = getattr(self.ranking, '_STATUS', {})
+                start_sync = getattr(self.ranking, 'start_sync', None)
+                if (isinstance(ranking_status, dict) and
+                        ranking_status.get('state') == 'character_consent_required' and callable(start_sync)):
+                    start_sync()
+        finally:
+            self._startup_retry_active = False
+
+    def _defer_startup_retry(self):
+        if self._startup_retry_active:
+            self._startup_retry_needed = True
 
     def _selected(self):
         return character_profiles.selected(self.database_path)
@@ -215,10 +281,143 @@ class CharacterService:
                     self.tracking.monitor_lock.locked() or self.ranking._RUNNING or
                     self.ranking._RECOVERY_GRANT or character_recovery.startup_error())
 
+    def _schedule_bundle_reconcile(self, status):
+        """Resume sharing associated with an enabled ranking decision."""
+        if not isinstance(status, dict):
+            return
+        selected = status.get('selected')
+        if (status.get('state') != 'ready' or not isinstance(selected, dict) or not selected.get('ranking_bundle_pending') or
+                selected.get('ranking_bundle_reconnect_required')):
+            return
+        with self._bundle_worker_lock:
+            if self._bundle_worker_active:
+                return
+            self._bundle_worker_active = True
+
+        def run():
+            try:
+                while not self._reconcile_bundle_once():
+                    # The verified account or a prior withdrawal can become
+                    # available later. This does not block tracking or deletes.
+                    threading.Event().wait(5)
+            finally:
+                with self._bundle_worker_lock:
+                    self._bundle_worker_active = False
+        try:
+            threading.Thread(target=run, name='character-bundle-consent', daemon=True).start()
+        except Exception:
+            with self._bundle_worker_lock:
+                self._bundle_worker_active = False
+
+    def _reconcile_bundle_once(self):
+        """Apply the ranking choice once identity and prior withdrawals are ready."""
+        changed = False
+        with self._operation:
+            locks = (self.ranking._CHARACTER_SELECTION_LOCK,
+                     self.ranking._START_LOCK, self.ranking._LOCK)
+            acquired = []
+            try:
+                for lock in locks:
+                    if not lock.acquire(blocking=False):
+                        return False
+                    acquired.append(lock)
+                if self.ranking._RUNNING or self.ranking._RECOVERY_GRANT or character_recovery.startup_error():
+                    return False
+                selected = self._selected()
+                if not selected:
+                    return True
+                if self._state != 'ready' or self._summary is None:
+                    return False
+                ident = selected['id']
+                if selected.get('account_id') != str(self._summary.steam_id):
+                    return True
+                character_profiles.verify_selected_legacy(self.database_path, ident, **self._scope)
+                observed = character_profiles.observe(self.database_path, self._summary)
+                matches = [char for char in observed['characters'] if len(char.get('candidates', [])) == 1 and
+                           char['candidates'][0].get('id') == ident and
+                           char['candidates'][0].get('match') == 'consistent_unverified']
+                if len(matches) != 1:
+                    return True
+                uri = self.database_path.resolve().as_uri() + '?mode=rw'
+                with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    try:
+                        current = character_profiles.selected_on_connection(db)
+                        bundle = character_bundle_consent.decision(db, ident, **self._scope)
+                        if not current or current['id'] != ident or not character_consent.allowed(db, ident, **self._scope):
+                            db.rollback()
+                            return True
+                        if self.namespace.origin is None:
+                            enabled, installation, token, pending, server = self.ranking._settings(namespace=self.namespace)
+                        else:
+                            enabled, installation, token, pending, server = self.ranking._settings(namespace=self.namespace, connection=db)
+                        root = self.ranking._base_url()
+                        if bundle and (bundle['server'] != root or (installation and bundle['installation'] not in (None, installation))):
+                            db.rollback()
+                            return True
+                        if not enabled or not installation or not token or pending or not root or server != root:
+                            db.rollback()
+                            return False
+                        if self.namespace.origin is None:
+                            event_permission = self.ranking._event_permission(namespace=self.namespace)
+                        else:
+                            row = db.execute('SELECT event_permission FROM ' +
+                                             self.namespace.quoted('online_leaderboard') + ' WHERE id=1').fetchone()
+                            event_permission = bool(row and row[0] == 1)
+                        if not event_permission:
+                            db.rollback()
+                            return False
+                        if self.namespace.origin is None and runtime_paths.FROZEN and runtime_paths.STORE_BUILD:
+                            observation = steam_observation_consent.publication_decision(
+                                db, self.namespace, ident, current_installation=installation)
+                            if observation.get('delete_pending') or observation.get('reconnect_required'):
+                                db.rollback()
+                                return False
+                        rich = character_rich_consent.decision(db, ident, **self._scope)
+                        if rich['allowed'] and not character_rich_consent.allowed(db, ident, root, installation, **self._scope):
+                            # The previous grant is attached to another
+                            # installation; a retry cannot safely transfer it.
+                            db.rollback()
+                            return True
+                        if not bundle:
+                            character_bundle_consent.record(db, ident, root, installation, **self._scope)
+                        else:
+                            character_bundle_consent.bind_installation(db, ident, root, installation, **self._scope)
+                        character_rich_consent.set_decision(db, ident, True, root, installation, **self._scope)
+                        if self.namespace.origin is None and runtime_paths.FROZEN and runtime_paths.STORE_BUILD:
+                            if not _observation_feature_available():
+                                db.rollback()
+                                return False
+                            steam_observation_consent.set_publication_consent(db, self.namespace, ident, True)
+                        db.commit()
+                        changed = True
+                    except BaseException:
+                        db.rollback()
+                        raise
+            except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError):
+                return False
+            finally:
+                for lock in reversed(acquired):
+                    lock.release()
+        if changed:
+            try:
+                from application import steam_observation_sync
+                steam_observation_sync.notify(1)
+            except (ImportError, AttributeError):
+                pass
+            if self.namespace.origin is None:
+                try:
+                    self.ranking.start_sync()
+                except (OSError, sqlite3.Error, ValueError, AttributeError):
+                    pass
+        return True
+
     def status(self):
         """Return only data intended for this local authenticated interface."""
         with self._operation:
-            return self._status_locked()
+            result = self._status_locked()
+        self._schedule_bundle_reconcile(result)
+        return result
 
     def _status_locked(self):
         try:
@@ -239,21 +438,52 @@ class CharacterService:
                 selected = dict(selected)
                 selected['main_weapon_labels'] = _weapon_labels(selected.get('main_weapon'))
                 selected['ranking_consent'] = None
+                selected['ranking_consent_update_required'] = False
+                selected['ranking_bundle_pending'] = False
+                selected['ranking_bundle_reconnect_required'] = False
                 selected['rich_consent'] = {'allowed': False, 'decided': False, 'delete_pending': False}
-                observation_available = bool(self.namespace.origin is None and _observation_feature_available())
+                store_observations = bool(self.namespace.origin is None and runtime_paths.FROZEN and runtime_paths.STORE_BUILD)
+                observation_available = bool(store_observations and _observation_feature_available())
                 selected['observation_consent'] = {'allowed': False, 'decided': False, 'delete_pending': False,
                                                    'available': observation_available, 'reconnect_required': False}
                 try:
                     uri = self.database_path.resolve().as_uri() + '?mode=ro'
                     with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
                         if self.namespace.network_allowed:
+                            rank = character_consent.decision(db, selected['id'], **self._scope)
+                            bundle = character_bundle_consent.decision(db, selected['id'], **self._scope)
+                            selected['ranking_consent_update_required'] = False
                             selected['rich_consent'] = character_rich_consent.decision(db, selected['id'], **self._scope)
-                            if observation_available:
+                            if store_observations:
                                 selected['observation_consent'] = dict(
                                     steam_observation_consent.publication_decision(
                                         db, self.namespace, selected['id'],
                                         current_installation=self._observation_current_installation()),
-                                    available=True)
+                                    available=observation_available)
+                            if rank is True:
+                                needs_observations = store_observations
+                                selected['ranking_bundle_pending'] = (
+                                    not bundle or not bundle['installation'] or not selected['rich_consent']['allowed'] or
+                                    (needs_observations and (not observation_available or not selected['observation_consent']['allowed'])))
+                                if self.namespace.origin is None:
+                                    installation = self._observation_current_installation()
+                                elif character_consent._exists(db, self.namespace.table('online_leaderboard')):
+                                    row = db.execute('SELECT uuid,server_url FROM ' +
+                                                     self.namespace.quoted('online_leaderboard') + ' WHERE id=1').fetchone()
+                                    installation = row[0] if row and row[1] == self.namespace.origin else None
+                                else:
+                                    installation = None
+                                if not installation:
+                                    selected['ranking_bundle_pending'] = True
+                                if (bundle and bundle['installation'] and installation and
+                                        bundle['installation'] != installation):
+                                    selected['ranking_bundle_reconnect_required'] = True
+                                if installation and selected['rich_consent']['allowed'] and not character_rich_consent.allowed(
+                                        db, selected['id'], bundle['server'] if bundle else self.ranking._base_url(), installation, **self._scope):
+                                    # A prior grant belongs to another account or
+                                    # is unreadable; never silently transfer it.
+                                    selected['ranking_bundle_pending'] = True
+                                    selected['ranking_bundle_reconnect_required'] = True
                 except (OSError, sqlite3.Error, ValueError):
                     pass
             state = self._state
@@ -423,14 +653,31 @@ class CharacterService:
         try:
             for lock in locks:
                 if not lock.acquire(blocking=False):
+                    self._defer_startup_retry()
                     return
                 acquired.append(lock)
             if (self.tracking.run_monitor or self.tracking.fight or self.ranking._RUNNING or
                     self.ranking._RECOVERY_GRANT or character_recovery.startup_error()):
+                if not character_recovery.startup_error():
+                    self._defer_startup_retry()
                 return
+            captured = self._startup_global_participation
             enabled = _global_participation(self.ranking, namespace=self.namespace)
-            if enabled is None:
-                return
+            if captured is _STARTUP_GLOBAL_UNSET:
+                # Direct refresh callers keep the historical retry behavior.
+                if enabled is None:
+                    return
+            elif captured is True:
+                # A later withdrawal takes precedence; an unreadable current
+                # setting can never authorize the transfer.
+                if enabled is None:
+                    return
+                enabled = enabled is True
+            else:
+                # Neither an earlier refusal nor an unreadable startup value
+                # may become consent. Record a fail-closed marker so a later
+                # global opt-in can still be explicitly requested by the user.
+                enabled = False
             uri = self.database_path.resolve().as_uri() + '?mode=rw'
             with closing(sqlite3.connect(uri, uri=True, timeout=10)) as db:
                 db.execute('BEGIN IMMEDIATE')
@@ -515,10 +762,13 @@ class CharacterService:
         try:
             for lock in locks:
                 if not lock.acquire(blocking=False):
+                    self._defer_startup_retry()
                     return
                 acquired.append(lock)
             if (self.tracking.run_monitor or self.tracking.fight or self.ranking._RUNNING or
                     self.ranking._RECOVERY_GRANT or character_recovery.startup_error()):
+                if not character_recovery.startup_error():
+                    self._defer_startup_retry()
                 return
             # Re-copy and compare, as for an explicit selection, so a stale
             # identity never binds historical scores to a changed slot.
@@ -630,17 +880,23 @@ class CharacterService:
 
     def set_consent(self, request, *, rich=False, observations=False):
         """Change the selected profile's local decision without reselecting it."""
-        if observations and not (self.namespace.origin is None and _observation_feature_available()):
-            raise CharacterServiceError('observation_unavailable')
         if not self.namespace.network_allowed:
             raise CharacterServiceError('not_configured')
-        if (not isinstance(request, dict) or set(request) != {'character_id', 'consent', 'snapshot_token'} or
+        if (not isinstance(request, dict) or
+                not {'character_id', 'consent', 'snapshot_token'} <= set(request) or
+                set(request) - {'character_id', 'consent', 'snapshot_token', 'consent_version'} or
                 type(request.get('consent')) is not bool):
             raise CharacterServiceError('invalid_request')
-        if rich and not request['consent']:
-            return self._revoke_rich_consent(request['character_id'])
-        if observations and not request['consent']:
-            return self._revoke_observation_consent(request['character_id'])
+        version = request.get('consent_version')
+        if version is not None and (rich or observations or request['consent'] is not True or
+                                    version != character_bundle_consent.VERSION):
+            raise CharacterServiceError('invalid_request')
+        # An older client's withdrawal applies to the whole participation;
+        # an independent grant cannot silently enable ranking participation.
+        if not request['consent']:
+            return self._revoke_bundle_consent(request['character_id'])
+        if rich or observations:
+            raise CharacterServiceError('sharing_managed_by_ranking')
         token = request.get('snapshot_token')
         if not isinstance(token, str) or not token.isascii() or len(token) > 128:
             raise CharacterServiceError('stale_snapshot')
@@ -717,8 +973,6 @@ class CharacterService:
                                 self._prepare_selected_scoped(db, ident)
                                 self._freeze_legacy_for_local_consent(db, ident)
                             character_consent.set_decision(db, ident, request['consent'], **self._scope)
-                            if not request['consent']:
-                                character_rich_consent.set_decision(db, ident, False, **self._scope)
                         db.commit()
                         if rich and self.namespace.origin is None and isinstance(getattr(self.ranking, '_STATUS', None), dict):
                             self.ranking._STATUS['enriched_sync_state'] = 'pending'
@@ -753,7 +1007,61 @@ class CharacterService:
                 except (OSError, sqlite3.Error, ValueError, AttributeError):
                     # The saved choice and any deletion request stay durable.
                     pass
+            self._schedule_bundle_reconcile(response['status'])
             return response
+
+    def _revoke_bundle_consent(self, ident):
+        """Record all withdrawals immediately, even during an active fight."""
+        with self._operation:
+            locks = (self.ranking._CHARACTER_SELECTION_LOCK, self.ranking._LOCK)
+            acquired = []
+            try:
+                for lock in locks:
+                    if not lock.acquire(timeout=5):
+                        raise CharacterServiceError('busy')
+                    acquired.append(lock)
+                selected = self._selected()
+                if not selected or selected.get('id') != ident:
+                    raise CharacterServiceError('character_selection_changed')
+                uri = self.database_path.resolve().as_uri() + '?mode=rw'
+                with closing(sqlite3.connect(uri, uri=True, timeout=10)) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    try:
+                        current = character_profiles.selected_on_connection(db)
+                        if not current or current['id'] != ident:
+                            raise CharacterServiceError('character_selection_changed')
+                        character_consent.set_decision(db, ident, False, **self._scope)
+                        character_rich_consent.set_decision(db, ident, False, **self._scope)
+                        if self.namespace.origin is None and runtime_paths.FROZEN and runtime_paths.STORE_BUILD:
+                            steam_observation_consent.set_publication_consent(db, self.namespace, ident, False)
+                        character_bundle_consent.withdraw(db, ident, **self._scope)
+                        db.commit()
+                    except BaseException:
+                        db.rollback()
+                        raise
+                response = {'success': True, 'status': self._status_locked()}
+            except (OSError, sqlite3.Error, ValueError, character_profiles.CharacterProfileError) as error:
+                if isinstance(error, CharacterServiceError):
+                    raise
+                raise CharacterServiceError('unavailable') from None
+            finally:
+                for lock in reversed(acquired):
+                    lock.release()
+        try:
+            from application import steam_observation_sync
+            steam_observation_sync.notify(1)
+        except (ImportError, AttributeError):
+            pass
+        try:
+            from application import steam_game_names
+            steam_game_names.wake_sync()
+        except (ImportError, AttributeError):
+            pass
+        try:
+            self.ranking.start_sync()
+        except (OSError, sqlite3.Error, ValueError, AttributeError):
+            pass
+        return response
 
     def _revoke_observation_consent(self, ident):
         """Record withdrawal immediately even while the game is being tracked."""
@@ -776,6 +1084,7 @@ class CharacterService:
                         if not current or current['id'] != ident:
                             raise CharacterServiceError('character_selection_changed')
                         steam_observation_consent.set_publication_consent(db, self.namespace, ident, False)
+                        character_bundle_consent.withdraw(db, ident, **self._scope)
                         db.commit()
                     except BaseException:
                         db.rollback()
@@ -815,6 +1124,7 @@ class CharacterService:
                         if not current or current['id'] != ident:
                             raise CharacterServiceError('character_selection_changed')
                         character_rich_consent.set_decision(db, ident, False, **self._scope)
+                        character_bundle_consent.withdraw(db, ident, **self._scope)
                         db.commit()
                         if self.namespace.origin is None and isinstance(getattr(self.ranking, '_STATUS', None), dict):
                             self.ranking._STATUS['enriched_sync_state'] = 'withdrawal_pending'
@@ -921,6 +1231,9 @@ class CharacterService:
                                     character_consent.set_decision(db, character_id, request['ranking_consent'], **self._scope)
                                     if not request['ranking_consent']:
                                         character_rich_consent.set_decision(db, character_id, False, **self._scope)
+                                        if self.namespace.origin is None and runtime_paths.FROZEN and runtime_paths.STORE_BUILD:
+                                            steam_observation_consent.set_publication_consent(db, self.namespace, character_id, False)
+                                        character_bundle_consent.withdraw(db, character_id, **self._scope)
 
                             ident = character_profiles.select(
                                 self.database_path, summary, request.get('slot_index'),

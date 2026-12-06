@@ -75,6 +75,19 @@ class SteamRoleEvidenceTests(unittest.TestCase):
         self.assertNotEqual(event, next_event)
         self.assertNotIn('peer_role', self.rows[next_event])
 
+    def test_persisted_host_revocation_is_not_copied_to_next_encounter(self):
+        self.begin()
+        state = self.history._known[self.peer['id']]
+        first_id = state['id']
+        state['steam']['_session_host_revoked'] = True
+        self.rows[first_id]['_session_host_revoked'] = True
+        self.history._fight_state(self.peer['id'], state, 'Defense', self.namespace)
+        replacement = self.history._known[self.peer['id']]
+        self.assertNotEqual(first_id, replacement['id'])
+        self.assertTrue(self.rows[first_id]['_session_host_revoked'])
+        self.assertNotIn('_session_host_revoked', replacement['steam'])
+        self.assertNotIn('_session_host_revoked', self.rows[replacement['id']])
+
     def test_shared_fight_only_marks_confirmed_invader_not_all_peers(self):
         self.begin()
         self.observe_invader()

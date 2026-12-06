@@ -95,6 +95,13 @@ class AutomaticLegacyServiceTests(unittest.TestCase):
                                                   CharacterSummary(1, 'Autre', 7, 'idus_knight', 200)))
         self.service = CharacterService(self.db, self.tracking, self.ranking, snapshot_module=self.snapshot,
                                         parse=lambda data: self.summary)
+        # These tests exercise save/legacy migration with a minimal ranking
+        # stub, not the long-lived sharing worker. The stub cannot complete a
+        # real bundle reconciliation and must not leave a daemon accessing the
+        # temporary database after this fixture is torn down.
+        schedule = patch.object(self.service, '_schedule_bundle_reconcile')
+        schedule.start()
+        self.addCleanup(schedule.stop)
 
     def test_unique_match_migrates_statistics_avatar_and_protocol_once(self):
         status = self.service.refresh()
@@ -131,6 +138,147 @@ class AutomaticLegacyServiceTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(leaderboard_characters.state(db)['phase'], 'pending')
 
+    def test_startup_retries_after_ranking_worker_finishes(self):
+        settings = self.root / 'settings.db'
+        with closing(sqlite3.connect(settings)) as db, db:
+            db.execute('CREATE TABLE online_leaderboard (id INTEGER PRIMARY KEY, enabled INTEGER, uuid TEXT, token BLOB, delete_pending INTEGER, server_url TEXT)')
+            db.execute("INSERT INTO online_leaderboard VALUES(1,1,'old-install',X'01',0,'https://old.invalid')")
+        self.ranking._database = lambda: settings
+        self.ranking._RUNNING = True
+        self.ranking._STATUS = {'state': 'character_consent_required'}
+        synchronized = threading.Event()
+        self.ranking.start_sync = synchronized.set
+        deferred = threading.Event()
+        associate = self.service._auto_associate_legacy
+
+        def observe_conflict(summary):
+            result = associate(summary)
+            if self.ranking._RUNNING:
+                deferred.set()
+            return result
+
+        with patch.object(self.service, '_auto_associate_legacy', side_effect=observe_conflict):
+            worker = self.service.startup()
+            try:
+                self.assertTrue(deferred.wait(5), 'the startup worker did not encounter the conflict')
+                self.assertIsNone(profiles.selected(self.db))
+            finally:
+                self.ranking._RUNNING = False
+            worker.join(8)
+        self.assertFalse(worker.is_alive())
+        status = self.service.status()
+        self.assertFalse(status['requires_selection'])
+        self.assertTrue(status['selected']['ranking_consent'])
+        self.assertTrue(synchronized.is_set())
+
+    def test_startup_retry_preserves_prior_refusal(self):
+        settings = self.root / 'settings.db'
+        with closing(sqlite3.connect(settings)) as db, db:
+            db.execute('CREATE TABLE online_leaderboard (id INTEGER PRIMARY KEY, enabled INTEGER, uuid TEXT, token BLOB, delete_pending INTEGER, server_url TEXT)')
+            db.execute("INSERT INTO online_leaderboard VALUES(1,0,'old-install',X'01',0,'https://old.invalid')")
+        self.ranking._database = lambda: settings
+        self.ranking._STATUS = {'state': 'character_consent_required'}
+        synchronized = threading.Event()
+        self.ranking.start_sync = synchronized.set
+        deferred = threading.Event()
+        associate = self.service._auto_associate_legacy
+
+        def observe_conflict(summary):
+            self.ranking._RUNNING = True
+            try:
+                return associate(summary)
+            finally:
+                deferred.set()
+
+        with patch.object(self.service, '_auto_associate_legacy', side_effect=observe_conflict):
+            worker = self.service.startup()
+            try:
+                self.assertTrue(deferred.wait(5), 'the startup worker did not encounter the conflict')
+                with closing(sqlite3.connect(settings)) as db, db:
+                    db.execute('UPDATE online_leaderboard SET enabled=1 WHERE id=1')
+            finally:
+                # Restore the normal method before releasing the conflict so
+                # the retry itself can complete.
+                self.service._auto_associate_legacy.side_effect = associate
+                self.ranking._RUNNING = False
+            worker.join(8)
+        self.assertFalse(worker.is_alive())
+        status = self.service.status()
+        self.assertFalse(status['requires_selection'])
+        self.assertIsNone(status['selected']['ranking_consent'])
+        self.assertFalse(synchronized.is_set())
+
+    def test_initial_lock_conflict_cannot_turn_later_global_opt_in_into_legacy_consent(self):
+        settings = self.root / 'settings.db'
+        with closing(sqlite3.connect(settings)) as db, db:
+            db.execute('CREATE TABLE online_leaderboard (id INTEGER PRIMARY KEY, enabled INTEGER, uuid TEXT, token BLOB, delete_pending INTEGER, server_url TEXT)')
+            db.execute("INSERT INTO online_leaderboard VALUES(1,0,'old-install',X'01',0,'https://old.invalid')")
+        self.ranking._database = lambda: settings
+        self.ranking._STATUS = {'state': 'character_consent_required'}
+        synchronized = threading.Event()
+        self.ranking.start_sync = synchronized.set
+        # The very first migration must defer before it can create its marker.
+        # The user then enables the global setting before the retry runs.
+        self.ranking._CHARACTER_SELECTION_LOCK.acquire()
+        try:
+            worker = self.service.startup()
+            with closing(sqlite3.connect(settings)) as db, db:
+                db.execute('UPDATE online_leaderboard SET enabled=1 WHERE id=1')
+        finally:
+            self.ranking._CHARACTER_SELECTION_LOCK.release()
+        worker.join(8)
+        self.assertFalse(worker.is_alive())
+        status = self.service.status()
+        self.assertFalse(status['requires_selection'])
+        self.assertIsNone(status['selected']['ranking_consent'])
+        self.assertFalse(synchronized.is_set())
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute('SELECT prior_global,applied FROM leaderboard_character_consent_migration WHERE id=1').fetchone(), (0, 1))
+
+    def test_unreadable_startup_preference_is_not_inferred_from_later_enabled_value(self):
+        settings = self.root / 'settings.db'
+        self.ranking._database = lambda: settings
+        # A missing settings file yields an unknown startup value, not consent.
+        worker = self.service.startup()
+        worker.join(8)
+        self.assertFalse(worker.is_alive())
+        with closing(sqlite3.connect(settings)) as db, db:
+            db.execute('CREATE TABLE online_leaderboard (id INTEGER PRIMARY KEY, enabled INTEGER, uuid TEXT, token BLOB, delete_pending INTEGER, server_url TEXT)')
+            db.execute("INSERT INTO online_leaderboard VALUES(1,1,'new-install',X'01',0,'https://old.invalid')")
+        self.service._migrate_legacy_consent()
+        selected = self.service.status()['selected']
+        self.assertIsNotNone(selected)
+        self.assertIsNone(selected['ranking_consent'])
+        # A fail-closed marker lets the user make a new explicit choice rather
+        # than permanently blocking global opt-in while preserving the refusal.
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute('SELECT prior_global,applied FROM leaderboard_character_consent_migration WHERE id=1').fetchone(), (0, 1))
+
+    def test_initial_lock_conflict_respects_global_opt_out_before_retry(self):
+        settings = self.root / 'settings.db'
+        with closing(sqlite3.connect(settings)) as db, db:
+            db.execute('CREATE TABLE online_leaderboard (id INTEGER PRIMARY KEY, enabled INTEGER, uuid TEXT, token BLOB, delete_pending INTEGER, server_url TEXT)')
+            db.execute("INSERT INTO online_leaderboard VALUES(1,1,'old-install',X'01',0,'https://old.invalid')")
+        self.ranking._database = lambda: settings
+        self.ranking._STATUS = {'state': 'character_consent_required'}
+        synchronized = threading.Event()
+        self.ranking.start_sync = synchronized.set
+        self.ranking._CHARACTER_SELECTION_LOCK.acquire()
+        try:
+            worker = self.service.startup()
+            with closing(sqlite3.connect(settings)) as db, db:
+                db.execute('UPDATE online_leaderboard SET enabled=0 WHERE id=1')
+        finally:
+            self.ranking._CHARACTER_SELECTION_LOCK.release()
+        worker.join(8)
+        self.assertFalse(worker.is_alive())
+        status = self.service.status()
+        self.assertFalse(status['requires_selection'])
+        self.assertIsNone(status['selected']['ranking_consent'])
+        self.assertFalse(synchronized.is_set())
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute('SELECT prior_global,applied FROM leaderboard_character_consent_migration WHERE id=1').fetchone(), (0, 1))
+
     def test_character_selection_requires_no_consent_but_publication_does(self):
         settings = self.root / 'settings.db'
         with closing(sqlite3.connect(settings)) as db, db:
@@ -162,6 +310,50 @@ class AutomaticLegacyServiceTests(unittest.TestCase):
         self.assertTrue(result['status']['selected']['ranking_consent'])
         change['consent'] = False
         self.assertFalse(self.service.set_consent(change)['status']['selected']['ranking_consent'])
+
+    def test_bundle_worker_observes_withdrawal_and_terminates(self):
+        settings = self.root / 'settings.db'
+        with closing(sqlite3.connect(settings)) as db, db:
+            db.execute('CREATE TABLE online_leaderboard (id INTEGER PRIMARY KEY, enabled INTEGER, uuid TEXT, token BLOB, delete_pending INTEGER, server_url TEXT)')
+            db.execute("INSERT INTO online_leaderboard VALUES(1,1,'old-install',X'01',0,'https://old.invalid')")
+        self.ranking._database = lambda: settings
+        status = self.service.refresh()
+        self.assertTrue(status['selected']['ranking_consent'])
+        started, release = threading.Event(), threading.Event()
+        original_reconcile = self.service._reconcile_bundle_once
+        real_thread = threading.Thread
+        workers = []
+        results = []
+
+        def reconcile_after_withdrawal():
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError('fixture did not release worker')
+            result = original_reconcile()
+            results.append(result)
+            return result
+
+        def make_worker(*args, **kwargs):
+            worker = real_thread(*args, **kwargs)
+            workers.append(worker)
+            return worker
+
+        try:
+            with patch.object(self.service, '_reconcile_bundle_once', side_effect=reconcile_after_withdrawal), \
+                    patch('application.character_service.threading.Thread', side_effect=make_worker):
+                CharacterService._schedule_bundle_reconcile(self.service, status)
+                self.assertTrue(started.wait(5))
+                self.service.set_consent({'character_id': status['selected']['id'], 'consent': False,
+                                          'snapshot_token': ''})
+                release.set()
+                workers[0].join(5)
+                self.assertFalse(workers[0].is_alive())
+                self.assertEqual(results, [True])
+                self.assertFalse(self.service._bundle_worker_active)
+        finally:
+            release.set()
+            for worker in workers:
+                worker.join(5)
 
     def test_duplicates_and_level_mismatch_do_not_assign_legacy(self):
         for chars in ((CharacterSummary(0, 'Fictif', 50, 'samurai', 100),

@@ -21,7 +21,8 @@ class Operation:
 
     def __await__(self):
         async def execute():
-            self.progress(self, SimpleNamespace(package_update_state=1, package_download_progress=.4))
+            self.progress(self, SimpleNamespace(package_update_state=1, package_download_progress=.4,
+                                                total_download_progress=.5))
             self.progress(self, SimpleNamespace(package_update_state=2, package_download_progress=.9))
             return SimpleNamespace(overall_state=self.result)
         return execute().__await__()
@@ -66,7 +67,7 @@ class StoreInstallTests(unittest.TestCase):
         self.assertEqual(asyncio.run(store_update._install_updates(ctx, package())), 'completed')
         self.marker.assert_called_once_with()
         self.assertEqual(ctx.submitted, [own])
-        self.assertEqual(store_update.get_install_status(), {'state': 'installing', 'progress': 90})
+        self.assertEqual(store_update.get_install_status(), {'state': 'installing', 'progress': None})
         for pkg in (package(signature=2), package(family='Other_family')):
             self.assertEqual(store_update._matching_package_updates(pkg, [own]), [])
 
@@ -82,13 +83,64 @@ class StoreInstallTests(unittest.TestCase):
 
     def test_progress_is_bounded_and_late_callbacks_cannot_reopen_completion(self):
         store_update._set_install_status('checking')
-        store_update._install_progress(SimpleNamespace(package_update_state=1, package_download_progress=1.5))
+        store_update._install_progress(SimpleNamespace(package_update_state=1, total_download_progress=1.5))
         self.assertEqual(store_update.get_install_status(), {'state': 'downloading', 'progress': 100})
         store_update._install_progress(SimpleNamespace(package_update_state=2, package_download_progress=float('nan')))
         self.assertEqual(store_update.get_install_status(), {'state': 'installing', 'progress': None})
         store_update._set_install_status('completed', 100)
         store_update._install_progress(SimpleNamespace(package_update_state=1, package_download_progress=.1))
         self.assertEqual(store_update.get_install_status(), {'state': 'completed', 'progress': 100})
+
+    def test_waiting_is_visible_before_store_request_reports_progress(self):
+        class WaitingContext(Context):
+            def request_download_and_install_store_package_updates_async(self, updates):
+                self.status_at_request = store_update.get_install_status()
+                self.active_at_request = store_update.install_active()
+                return super().request_download_and_install_store_package_updates_async(updates)
+
+        ctx = WaitingContext([SimpleNamespace(package=package())])
+        store_update._set_install_status('checking')
+        self.assertEqual(asyncio.run(store_update._install_updates(ctx, package())), 'completed')
+        self.assertEqual(ctx.status_at_request, {'state': 'waiting', 'progress': None})
+        self.assertTrue(ctx.active_at_request)
+
+    def test_checking_starts_before_store_lookup(self):
+        class CheckingContext(Context):
+            async def get_app_and_optional_store_package_updates_async(self):
+                self.status_at_lookup = store_update.get_install_status()
+                self.active_at_lookup = store_update.install_active()
+                return await super().get_app_and_optional_store_package_updates_async()
+
+        ctx = CheckingContext([SimpleNamespace(package=package())])
+        store_update._set_install_status('preparing')
+        self.assertEqual(asyncio.run(store_update._install_updates(ctx, package())), 'completed')
+        self.assertEqual(ctx.status_at_lookup, {'state': 'checking', 'progress': None})
+        self.assertTrue(ctx.active_at_lookup)
+
+    def test_pending_never_regresses_progress_or_reopens_terminal_state(self):
+        pending = SimpleNamespace(package_update_state=0)
+        for state, progress, expected in (
+            ('checking', None, ('waiting', None)),
+            ('waiting', None, ('waiting', None)),
+            ('downloading', 30, ('downloading', 30)),
+            ('installing', 90, ('installing', 90)),
+            ('completed', 100, ('completed', 100)),
+            ('canceled', None, ('canceled', None)),
+            ('unavailable', None, ('unavailable', None)),
+            ('error', None, ('error', None)),
+        ):
+            with self.subTest(state=state):
+                store_update._set_install_status(state, progress)
+                store_update._install_progress(pending, multiple=True)
+                self.assertEqual(store_update.get_install_status(),
+                                 {'state': expected[0], 'progress': expected[1]})
+
+    def test_waiting_prevents_concurrent_start(self):
+        store_update._set_install_status('waiting')
+        with patch.object(store_update, 'FROZEN', True), patch.object(store_update, '_run_store_install') as run:
+            self.assertTrue(store_update.install_active())
+            self.assertFalse(store_update.start_install())
+            run.assert_not_called()
 
     def test_multiple_packages_use_total_download_and_indeterminate_deployment(self):
         store_update._set_install_status('checking')
@@ -98,6 +150,17 @@ class StoreInstallTests(unittest.TestCase):
         self.assertEqual(store_update.get_install_status(), {'state': 'downloading', 'progress': 30})
         status.package_update_state = 2
         store_update._install_progress(status, multiple=True)
+        self.assertEqual(store_update.get_install_status(), {'state': 'installing', 'progress': None})
+
+    def test_single_package_uses_download_total_not_combined_percentage(self):
+        store_update._set_install_status('waiting')
+        status = SimpleNamespace(package_update_state=1, package_download_progress=.4,
+                                 total_download_progress=.5)
+        store_update._install_progress(status)
+        self.assertEqual(store_update.get_install_status(), {'state': 'downloading', 'progress': 50})
+        status.package_update_state = 2
+        status.package_download_progress = .9
+        store_update._install_progress(status)
         self.assertEqual(store_update.get_install_status(), {'state': 'installing', 'progress': None})
 
     def test_concurrent_clicks_start_one_worker_and_retry_after_failure(self):
@@ -111,7 +174,8 @@ class StoreInstallTests(unittest.TestCase):
             try:
                 self.assertTrue(entered.wait(2))
                 self.assertFalse(store_update.start_install())
-                self.assertEqual(store_update.get_install_status()['state'], 'checking')
+                self.assertEqual(store_update.get_install_status()['state'], 'preparing')
+                self.assertTrue(store_update.install_active())
             finally:
                 release.set()
             # Wait for the worker's final status without accessing user data.
@@ -151,6 +215,29 @@ class StoreInstallTests(unittest.TestCase):
                     break
                 threading.Event().wait(.01)
             self.assertEqual(store_update.get_install_status()['state'], 'error')
+            self.assertTrue(store_update.is_required())
+            self.clear_marker.assert_called_once_with()
+
+    def test_lookup_exception_reports_error_after_checking(self):
+        class FailingContext(Context):
+            async def get_app_and_optional_store_package_updates_async(self):
+                self.status_at_lookup = store_update.get_install_status()
+                raise OSError('Store lookup failed')
+
+        ctx = FailingContext([])
+        def install():
+            return asyncio.run(store_update._install_updates(ctx, package()))
+
+        with patch.object(store_update, 'FROZEN', True), \
+             patch.object(store_update, '_run_store_install', side_effect=install), \
+             patch.object(store_update, '_record_check_failure'):
+            self.assertTrue(store_update.start_install())
+            for _ in range(100):
+                if store_update.get_install_status()['state'] == 'error':
+                    break
+                threading.Event().wait(.01)
+            self.assertEqual(ctx.status_at_lookup, {'state': 'checking', 'progress': None})
+            self.assertEqual(store_update.get_install_status(), {'state': 'error', 'progress': None})
             self.assertTrue(store_update.is_required())
             self.clear_marker.assert_called_once_with()
 

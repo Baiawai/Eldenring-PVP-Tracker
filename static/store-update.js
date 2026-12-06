@@ -19,18 +19,23 @@
     function renderUpdate(status) {
         if (!directButton || !actions || !status) return;
         const state = status.state;
-        const active = ['checking', 'downloading', 'installing', 'disconnected'].includes(state);
+        const active = ['preparing', 'checking', 'waiting', 'downloading', 'installing', 'disconnected'].includes(state);
         updateActive = active || submitting;
         directButton.disabled = updateActive || state === 'completed' || state === 'unavailable';
         if (closeButton) closeButton.hidden = state !== 'completed';
         button.setAttribute('aria-disabled', updateActive ? 'true' : 'false');
         button.tabIndex = updateActive ? -1 : 0;
         if (state === 'error' || state === 'canceled') directButton.textContent = actions.dataset.retry;
-        if (state !== 'idle' && actions.dataset[state]) {
+        // A 0% callback does not tell us how long the Store needs to start.
+        // Keep the bar moving until there is measurable download progress.
+        const downloadStarting = state === 'downloading' && status.progress === 0;
+        const label = downloadStarting ? (actions.dataset.downloadWait || actions.dataset.downloading) :
+            (actions.dataset[state] || (['preparing', 'waiting'].includes(state) && actions.dataset.checking));
+        if (state !== 'idle' && label) {
             progressArea.hidden = false;
-            progressLabel.textContent = actions.dataset[state];
+            progressLabel.textContent = label;
             const percent = status.progress;
-            if (typeof percent === 'number' && Number.isFinite(percent) && percent >= 0 && percent <= 100) {
+            if (!downloadStarting && typeof percent === 'number' && Number.isFinite(percent) && percent >= 0 && percent <= 100) {
                 progressBar.value = percent;
                 progressValue.textContent = `${Math.round(percent)}%`;
             } else {
@@ -89,7 +94,7 @@
         directButton.addEventListener('click', async () => {
             if (directButton.disabled || exitRequested) return;
             submitting = true;
-            renderUpdate({state: 'checking', progress: null});
+            renderUpdate({state: 'preparing', progress: null});
             try {
                 const response = await fetch('/store-update-install', {method: 'POST', credentials: 'same-origin', signal: AbortSignal.timeout(5000)});
                 const result = await response.json();

@@ -9,9 +9,14 @@ from unittest.mock import patch
 
 from store import prepare_listing_csv as listing
 from store import prepare_release_notes_csv as release_notes
+from application.version import APP_VERSION
 
 
 class PrepareReleaseNotesCSVTests(unittest.TestCase):
+    def test_default_notes_match_current_application_version(self):
+        self.assertEqual(release_notes.NOTES.name, f'notes-de-version-{APP_VERSION}.md')
+        self.assertTrue(release_notes.NOTES.is_file())
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix='tracker-release-notes-')
         self.addCleanup(self.directory.cleanup)

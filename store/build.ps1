@@ -2,15 +2,22 @@ param(
     [string]$Identity,
     [string]$Publisher,
     [string]$PublisherDisplay,
-    [string]$Version = '1.0.13.0',
+    [string]$Version = '1.0.14.0',
     [string]$TesseractDir = '',
     [string]$MakeAppx = '',
     [string]$OutputDir = '',
     [string]$WorkDir = '',
-    [switch]$ExecutableOnly
+    [switch]$ExecutableOnly,
+    [switch]$Diagnostic
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+if ($Diagnostic -and (!$ExecutableOnly -or !$OutputDir -or !$WorkDir)) {
+    throw 'Diagnostic builds require -ExecutableOnly and separate explicit -OutputDir and -WorkDir.'
+}
+if ($Diagnostic -and ((Test-Path -LiteralPath $OutputDir) -or (Test-Path -LiteralPath $WorkDir))) {
+    throw 'Diagnostic build directories must not already exist.'
+}
 if (!$OutputDir) { $OutputDir = Join-Path $root 'dist\store' }
 if (!$WorkDir) { $WorkDir = Join-Path $root 'build\store' }
 if (!$TesseractDir) {
@@ -32,6 +39,7 @@ if (-not $ExecutableOnly -and (!$Identity -or !$Publisher -or !$PublisherDisplay
 if ($LASTEXITCODE -ne 0) { throw 'Python dependencies are inconsistent.' }
 $launcher = & (Join-Path $root 'application\game_launch_native\build-helper.ps1') -OutputDirectory (Join-Path $WorkDir 'game-launcher')
 $env:TRACKER_BUILD_CONSOLE = '0'
+$env:TRACKER_STORE_DIAGNOSTIC_BUILD = if ($Diagnostic) { '1' } else { '0' }
 & $python -m PyInstaller --noconfirm --clean --distpath $OutputDir --workpath $WorkDir (Join-Path $PSScriptRoot 'tracker.spec')
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed.' }
 $packageDir = Join-Path $OutputDir 'EldenRingTracker'

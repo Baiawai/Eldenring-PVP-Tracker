@@ -73,7 +73,7 @@ def check(browser, url, width):
         page.evaluate("launchLanguages('fra')")
         assert game_name.inner_text() == '<b>Nom en jeu</b>'
         page.evaluate("document.body.classList.add('hide-steam-name')")
-        assert game_name.is_hidden()
+        assert game_name.is_visible()
         assert not errors, errors
     finally:
         context.close()

@@ -93,8 +93,11 @@ class SteamCardGameNameTests(unittest.TestCase):
                         }''')
                         self.assertEqual(name.inner_text(), '<b>Nom en jeu</b>')
                         self.assertEqual(name.locator('b').count(), 0)
+                        # The overlay setting does not hide essential names on
+                        # the tracker card, including a cached false setting.
                         page.evaluate("document.dispatchEvent(new CustomEvent('tracker-overlay-options-change', {detail:{show_player_name:false}}))")
-                        self.assertTrue(name.is_hidden())
+                        self.assertTrue(name.is_visible())
+                        self.assertEqual(name.inner_text(), '<b>Nom en jeu</b>')
                     finally:
                         page.close()
             browser.close()

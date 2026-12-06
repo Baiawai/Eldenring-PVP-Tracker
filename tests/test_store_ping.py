@@ -1,6 +1,8 @@
 import importlib.util
 import io
+import json
 import sys
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -23,71 +25,38 @@ class StorePingTests(unittest.TestCase):
     def setUp(self):
         self.peers = load_peer_tracking()
 
-    def test_development_start_requests_elevation(self):
+    def test_start_requests_elevation_without_stopping_the_reader(self):
         p = self.peers
-        p._started = True
-        process = Mock()
-        process.poll.return_value = None
-        p._process = process
-        with patch.object(p, 'STORE_BUILD', False), patch.object(p, 'enabled', return_value=True):
-            self.assertTrue(p.request_auto_ping())
-            self.assertTrue(p._ask_elevation)
-            self.assertTrue(p._auto_ping_pending)
-            process.terminate.assert_called_once()
+        for store in (False, True):
+            with self.subTest(store=store):
+                process = Mock()
+                p._process = process
+                p._ask_elevation = p._auto_ping_pending = False
+                with patch.object(p, 'STORE_BUILD', store), patch.object(p, 'enabled', return_value=True), \
+                     patch.object(p, 'snapshot') as snapshot:
+                    self.assertTrue(p.request_auto_ping())
+                snapshot.assert_called_once()
+                process.terminate.assert_not_called()
+                self.assertTrue(p._ask_elevation)
+                self.assertTrue(p._auto_ping_pending)
 
-    def test_store_start_keeps_existing_helper_and_never_requests_elevation(self):
+    def test_store_manual_ping_can_retry_without_stopping_the_reader(self):
         p = self.peers
         process = Mock()
         p._process = process
         with patch.object(p, 'STORE_BUILD', True), patch.object(p, 'enabled', return_value=True), \
-             patch.object(p, 'snapshot') as snapshot:
-            self.assertTrue(p.request_auto_ping())
-        snapshot.assert_called_once()
-        process.terminate.assert_not_called()
-        self.assertFalse(p._ask_elevation)
-        self.assertFalse(p._auto_ping_pending)
-
-    def test_store_manual_ping_does_not_request_elevation(self):
-        p = self.peers
-        process = Mock()
-        p._process = process
-        with patch.object(p, 'STORE_BUILD', True), patch.object(p, 'enabled', return_value=True), \
-             patch.object(p.ctypes.windll.user32, 'FindWindowW', return_value=1), \
-             patch.object(p, 'snapshot') as snapshot:
+             patch.object(p.ctypes.windll.user32, 'FindWindowW', return_value=1):
             self.assertTrue(p.activate_ping())
-        snapshot.assert_called_once()
         process.terminate.assert_not_called()
-        self.assertFalse(p._ask_elevation)
+        self.assertTrue(p._ask_elevation)
 
-    def test_store_reader_uses_steam_ping_even_with_stale_elevation_request(self):
-        p = self.peers
-        p._ask_elevation = True
-        stream = io.StringIO('{"status":"active","ping_mode":"admin_required","peers":[{"id":"76561198000000001","name":"Test","ping":42}]}\n')
-        process = Mock()
-        process.stdout = stream
-        process.poll.return_value = 0
-        with patch.object(p, 'STORE_BUILD', True), patch.object(p, 'enabled', return_value=True), \
-             patch.object(p.ctypes.windll.user32, 'FindWindowW', return_value=1), \
-             patch.object(p, '_steam_path', return_value=Path('.')), \
-             patch.object(p, '_elevated_stream') as elevated, \
-             patch.object(p.subprocess, 'Popen', return_value=process) as ordinary, \
-             patch.object(p, 'country_code', return_value=None), \
-             patch.object(p.time, 'sleep', side_effect=StopIteration):
-            with self.assertRaises(StopIteration):
-                p._worker()
-        elevated.assert_not_called()
-        ordinary.assert_called_once()
-        self.assertEqual(p._snapshot['status'], 'active')
-        self.assertEqual(p._snapshot['ping_mode'], 'steam_only')
-        self.assertEqual(p._snapshot['peers'][0]['ping'], 42)
-
-    def test_store_status_is_consistently_steam_only(self):
+    def test_store_preserves_reported_ping_mode(self):
         p = self.peers
         with patch.object(p, 'STORE_BUILD', True):
             for status in ('starting', 'disabled', 'game_closed', 'waiting_log', 'active', 'helper_error'):
                 with self.subTest(status=status):
                     p._publish(status, ping_mode='admin_required')
-                    self.assertEqual(p._snapshot['ping_mode'], 'steam_only')
+                    self.assertEqual(p._snapshot['ping_mode'], 'admin_required')
 
     def test_log_activity_expires_even_if_helper_stops_emitting(self):
         p = self.peers
@@ -100,16 +69,24 @@ class StorePingTests(unittest.TestCase):
              patch.object(p.time, 'monotonic', return_value=100.0):
             self.assertEqual(p._diagnostic(), {'log': 'waiting', 'auto': 'requested'})
 
-    def test_frozen_smoke_exercises_ping_without_steam_or_admin(self):
+    def test_log_activation_diagnostic_contains_only_the_safe_detail(self):
+        p = self.peers
+        detail = {'stage': 'elevation', 'reason': 'failed', 'code': 740}
+        auto = types.SimpleNamespace(status=lambda: 'failed', diagnostic_detail=lambda: detail)
+        p._set_log_diagnostic('waiting')
+        with patch.dict(sys.modules, {'application.steam_log_auto': auto}):
+            self.assertEqual(p._diagnostic(), {'log': 'waiting', 'auto': 'failed', 'auto_detail': detail})
+
+    def test_frozen_smoke_exercises_automatic_request_without_launching_helper(self):
         p = self.peers
         with patch.object(p, 'STORE_BUILD', True):
-            self.assertTrue(store_smoke.ping_without_elevation(p))
+            self.assertTrue(store_smoke.ping_automatic_request(p))
             with patch.object(p, 'request_auto_ping', return_value=False):
-                self.assertFalse(store_smoke.ping_without_elevation(p))
+                self.assertFalse(store_smoke.ping_automatic_request(p))
             with patch.object(p, 'request_auto_ping', side_effect=AssertionError('unsafe')):
-                self.assertFalse(store_smoke.ping_without_elevation(p))
+                self.assertFalse(store_smoke.ping_automatic_request(p))
         with patch.object(p, 'STORE_BUILD', False):
-            self.assertFalse(store_smoke.ping_without_elevation(p))
+            self.assertFalse(store_smoke.ping_automatic_request(p))
 
     def test_manual_request_is_available_and_can_retry(self):
         p = self.peers
@@ -120,46 +97,271 @@ class StorePingTests(unittest.TestCase):
         self.assertTrue(p._ask_elevation)
         self.assertIsNone(p._last_elevation_failure)
 
-    def test_refusal_falls_back_to_steam_and_retains_denied_status(self):
+    def test_auto_cancel_during_uac_preserves_reader_and_cancels_pending_helper(self):
+        p = self.peers
+        process, job = Mock(), Mock()
+        p._process, p._upgrade_job = process, job
+        p._auto_ping_pending = True
+        p.cancel_auto_ping()
+        job.cancel.assert_called_once()
+        process.terminate.assert_not_called()
+        self.assertIsNone(p._upgrade_job)
+        self.assertFalse(p._auto_ping_pending)
+
+    def test_stop_does_not_cancel_an_already_active_ping_helper(self):
+        p = self.peers
+        job = Mock()
+        p._upgrade_job = job
+        p._auto_ping_pending = False
+        p.cancel_auto_ping()
+        job.cancel.assert_not_called()
+        self.assertIs(p._upgrade_job, job)
+
+    def test_game_close_cancels_auxiliary_helper(self):
+        p = self.peers
+        job = Mock()
+        p._upgrade_job = job
+        with patch.object(p, 'enabled', return_value=True), \
+             patch.object(p.ctypes.windll.user32, 'FindWindowW', return_value=0), \
+             patch.object(p.time, 'sleep', side_effect=StopIteration):
+            with self.assertRaises(StopIteration):
+                p._worker()
+        job.cancel.assert_called_once()
+        self.assertIsNone(p._upgrade_job)
+
+    def test_shell_elevation_initializes_com_and_releases_it_on_refusal(self):
+        p = self.peers
+        first, second = Mock(), Mock()
+        calls = []
+        denied = p.pywintypes.error(1223, 'ShellExecuteEx', 'cancelled')
+        with patch.object(p.win32pipe, 'CreateNamedPipe', side_effect=[first, second]), \
+             patch.object(p.pythoncom, 'CoInitializeEx', side_effect=lambda *_: calls.append('init')), \
+             patch.object(p.pythoncom, 'CoUninitialize', side_effect=lambda: calls.append('uninit')), \
+             patch.object(p.shell, 'ShellExecuteEx', side_effect=denied):
+            with self.assertRaises(p.pywintypes.error):
+                p._elevated_stream(Path('synthetic-log'))
+        self.assertEqual(calls, ['init', 'uninit'])
+        first.Close.assert_called_once()
+        second.Close.assert_called_once()
+
+    def test_second_pipe_failure_closes_first_without_requesting_uac(self):
+        p = self.peers
+        first = Mock()
+        with patch.object(p.win32pipe, 'CreateNamedPipe', side_effect=[first, OSError('synthetic')]), \
+             patch.object(p.shell, 'ShellExecuteEx') as shell:
+            with self.assertRaises(OSError):
+                p._elevated_stream(Path('synthetic-log'))
+        first.Close.assert_called_once()
+        shell.assert_not_called()
+
+    def test_cancel_before_uac_returns_disposes_the_late_helper(self):
+        p = self.peers
+        entered, release = threading.Event(), threading.Event()
+        resources = (Mock(), Mock(), Mock())
+        def delayed(*_):
+            entered.set()
+            self.assertTrue(release.wait(2))
+            return resources
+        with patch.object(p, '_elevated_stream', side_effect=delayed), \
+             patch.object(p, '_close_elevated_resources') as close:
+            job = p._ElevationAttempt(Path('.'), [])
+            job.start()
+            self.assertTrue(entered.wait(2))
+            job.cancel()
+            release.set()
+            job._thread.join(2)
+            self.assertFalse(job._thread.is_alive())
+            close.assert_called_once_with(resources)
+
+    def test_cancel_before_start_never_opens_uac(self):
+        p = self.peers
+        job = p._ElevationAttempt(Path('.'), [])
+        job.cancel()
+        with patch.object(p, '_elevated_stream') as elevated:
+            self.assertFalse(job.start())
+        elevated.assert_not_called()
+
+    def test_cancel_connected_upgrade_does_not_block_tracking_stop(self):
+        p = self.peers
+        entered, release, completed = threading.Event(), threading.Event(), threading.Event()
+        resources = (Mock(), Mock(), Mock())
+        def delayed_close(value):
+            self.assertEqual(value, resources)
+            entered.set()
+            release.wait(2)
+            completed.set()
+        job = p._ElevationAttempt(Path('.'), [])
+        job._resources = resources
+        with patch.object(p, '_close_elevated_resources', side_effect=delayed_close):
+            try:
+                job.cancel()
+                self.assertTrue(entered.wait(2))
+                self.assertFalse(completed.is_set())
+            finally:
+                release.set()
+            self.assertTrue(completed.wait(2))
+
+    def test_advanced_metrics_never_replace_peer_identity_or_host_evidence(self):
+        p = self.peers
+        job = p._ElevationAttempt(Path('.'), [])
+        normal = {'id': '76561198000000001', 'name': 'Host', 'lobby_owner': True, 'ping': 42}
+        job.merge([normal])
+        auxiliary = {'id': normal['id'], 'name': 'Ignored', 'lobby_owner': False,
+                     'ping': 10, 'average_ping': 11, 'jitter': 2}
+        job._observe({'status': 'active', 'ping_mode': 'active', 'peers': [auxiliary]})
+        result = job.merge([normal])[0]
+        self.assertEqual(result['name'], 'Host')
+        self.assertIs(result['lobby_owner'], True)
+        self.assertEqual((result['ping'], result['average_ping'], result['jitter']), (10, 11, 2))
+
+    def test_reconnected_id_does_not_receive_a_previous_sessions_samples(self):
+        p = self.peers
+        job = p._ElevationAttempt(Path('.'), [])
+        normal = {'id': '76561198000000001', 'ping': 42}
+        def observation(peers):
+            return {'status': 'active', 'ping_mode': 'active', 'peers': peers}
+        old = {'id': normal['id'], 'ping': 10, 'average_ping': 11}
+        job.merge([normal]); job._observe(observation([old]))
+        self.assertEqual(job.merge([normal])[0]['ping'], 10)
+        job.merge([]); job.merge([normal])  # Normal reader sees disconnect and reconnect.
+        job._observe(observation([old]))  # Auxiliary missed the brief disconnect.
+        self.assertEqual(job.merge([normal])[0]['ping'], 42)
+        job._observe(observation([]))  # Auxiliary confirms absence and resets samples.
+        job._observe(observation([{'id': normal['id'], 'ping': 20}]))
+        self.assertEqual(job.merge([normal])[0]['ping'], 20)
+
+    def test_stale_auxiliary_samples_fall_back_to_steam_ping(self):
+        p = self.peers
+        job = p._ElevationAttempt(Path('.'), [])
+        peer = {'id': '76561198000000001', 'ping': 42}
+        with patch.object(p.time, 'monotonic', return_value=100):
+            job.merge([peer])
+            job._observe({'status':'active', 'ping_mode':'active', 'peers':[{'id':peer['id'], 'ping':10}]})
+        with patch.object(p.time, 'monotonic', return_value=106):
+            self.assertEqual(job.merge([peer])[0]['ping'], 42)
+
+    def test_unavailable_advanced_monitor_does_not_replace_ordinary_reader(self):
+        p = self.peers
+        p._ask_elevation = p._auto_ping_pending = True
+        peer = {'id': '76561198000000001', 'name': 'Test', 'ping': 42}
+        normal = json.dumps({'status': 'active', 'ping_mode': 'admin_required', 'peers': [peer]}) + '\n'
+        unavailable = json.dumps({'status': 'active', 'ping_mode': 'unavailable', 'peers': [peer]}) + '\n'
+        process = Mock()
+        process.stdout = io.StringIO(normal * 3)
+        process.poll.return_value = 0
+        advanced = (io.StringIO(unavailable), Mock(), Mock())
+        with patch.object(p, 'enabled', return_value=True), \
+             patch.object(p.ctypes.windll.user32, 'FindWindowW', return_value=1), \
+             patch.object(p, '_steam_path', return_value=Path('.')), \
+             patch.object(p, '_elevated_stream', return_value=advanced), \
+             patch.object(p, '_close_elevated_resources') as close, \
+             patch.object(p._ElevationAttempt, 'start', lambda job: (job._run() or True)), \
+             patch.object(p.subprocess, 'Popen', return_value=process), \
+             patch.object(p, 'country_code', return_value=None), \
+             patch.object(p.time, 'sleep', side_effect=StopIteration):
+            with self.assertRaises(StopIteration):
+                p._worker()
+        close.assert_called_once_with(advanced)
+        process.terminate.assert_not_called()
+        self.assertEqual(p._snapshot['status'], 'active')
+        self.assertEqual(p._snapshot['ping_mode'], 'unavailable')
+        self.assertEqual(p._snapshot['peers'][0]['ping'], 42)
+
+    def test_refusal_keeps_active_peers_and_ordinary_reader(self):
         p = self.peers
         p._ask_elevation = True
         denied = p.pywintypes.error(1223, 'ShellExecuteEx', 'cancelled')
-        stream = io.StringIO('{"status":"active","ping_mode":"admin_required","peers":[]}\n')
+        line = '{"status":"active","ping_mode":"admin_required","peers":[{"id":"76561198000000001","name":"Test","ping":42}]}\n'
+        stream = io.StringIO(line * 3)
         process = Mock()
         process.stdout = stream
         process.poll.return_value = 0
+        published = []
+        p._observer = lambda status, peers, owner: published.append((status, [peer['id'] for peer in peers]))
         with patch.object(p, 'enabled', return_value=True), \
              patch.object(p.ctypes.windll.user32, 'FindWindowW', return_value=1), \
              patch.object(p, '_steam_path', return_value=Path('.')), \
              patch.object(p, '_elevated_stream', side_effect=denied) as elevated, \
+             patch.object(p._ElevationAttempt, 'start', lambda job: (job._run() or True)), \
              patch.object(p.subprocess, 'Popen', return_value=process) as fallback, \
-             patch.object(p.time, 'sleep', side_effect=[None, StopIteration]):
+             patch.object(p.time, 'sleep', side_effect=StopIteration):
             with self.assertRaises(StopIteration):
                 p._worker()
         elevated.assert_called_once()
         fallback.assert_called_once()
         self.assertEqual(p._snapshot['status'], 'active')
         self.assertEqual(p._snapshot['ping_mode'], 'denied')
+        self.assertTrue(all(status != 'helper_error' for status, _ in published))
+        self.assertTrue(all(ids == ['76561198000000001'] for status, ids in published if status == 'active'))
+        process.terminate.assert_not_called()
         self.assertFalse(p._ask_elevation)
 
-    def test_approved_helper_publishes_advanced_ping(self):
+    def test_blind_normal_reader_retires_auxiliary_samples(self):
         p = self.peers
-        p._ask_elevation = True
-        stream = io.StringIO('{"status":"active","ping_mode":"active","peers":[{"id":"76561198000000001","name":"Test","ping":42}]}\n')
-        handle, commands = Mock(), Mock()
+        peer = {'id': '76561198000000001', 'name': 'Test', 'ping': 42}
+        active = json.dumps({'status': 'active', 'ping_mode': 'admin_required', 'peers': [peer]}) + '\n'
+        malformed = json.dumps({'status': 'active', 'peers': 'invalid'}) + '\n'
+        process = Mock()
+        process.stdout = io.StringIO(active + malformed + active)
+        process.poll.return_value = 0
+        merged = []
+        class FakeAuxiliary:
+            _STALE_SECONDS = 5
+            def poll(self): return False, None, 100, 100, True
+            def merge(self, peers):
+                merged.append([item['id'] for item in peers])
+                return peers
+            def cancel(self): pass
+        p._upgrade_job = FakeAuxiliary()
         with patch.object(p, 'enabled', return_value=True), \
              patch.object(p.ctypes.windll.user32, 'FindWindowW', return_value=1), \
              patch.object(p, '_steam_path', return_value=Path('.')), \
-             patch.object(p, '_elevated_stream', return_value=(stream, handle, commands)), \
+             patch.object(p.subprocess, 'Popen', return_value=process), \
              patch.object(p, 'country_code', return_value=None), \
+             patch.object(p.time, 'monotonic', return_value=100), \
+             patch.object(p.time, 'sleep', side_effect=StopIteration):
+            with self.assertRaises(StopIteration):
+                p._worker()
+        self.assertEqual(merged[:3], [[peer['id']], [], [peer['id']]])
+
+    def test_approved_auxiliary_adds_ping_without_changing_lobby_owner(self):
+        p = self.peers
+        p._ask_elevation = True
+        peer = {'id': '76561198000000001', 'name': 'Test', 'ping': 42}
+        normal = json.dumps({'status': 'active', 'ping_mode': 'admin_required', 'peers': [peer],
+                             'lobby_owner_observed': True, 'lobby_owner_seen_at': 200,
+                             'lobby_owner_is_local': False, 'lobby_owner_revision': 17}) + '\n'
+        process = Mock()
+        process.stdout = io.StringIO(normal * 2)
+        process.poll.return_value = 0
+        class LiveAuxiliary:
+            _STALE_SECONDS = 5
+            def __init__(self, path, seeds): pass
+            def start(self): return True
+            def poll(self): return False, None, 100, 100, True
+            def merge(self, peers): return [dict(item, ping=15, average_ping=16) for item in peers]
+            def cancel(self): pass
+        published = []
+        p._observer = lambda status, peers, owner: published.append((status, [item['id'] for item in peers], owner))
+        with patch.object(p, 'enabled', return_value=True), \
+             patch.object(p.ctypes.windll.user32, 'FindWindowW', return_value=1), \
+             patch.object(p, '_steam_path', return_value=Path('.')), \
+             patch.object(p, '_ElevationAttempt', LiveAuxiliary), \
+             patch.object(p.subprocess, 'Popen', return_value=process), \
+             patch.object(p, 'country_code', return_value=None), \
+             patch.object(p.time, 'monotonic', return_value=100), \
+             patch.object(p.time, 'time', return_value=200), \
              patch.object(p.time, 'sleep', side_effect=StopIteration):
             with self.assertRaises(StopIteration):
                 p._worker()
         self.assertEqual(p._snapshot['status'], 'active')
         self.assertEqual(p._snapshot['ping_mode'], 'active')
-        self.assertEqual(p._snapshot['peers'][0]['ping'], 42)
-        commands.Close.assert_called_once()
-        handle.Close.assert_called_once()
+        self.assertEqual(p._snapshot['peers'][0]['ping'], 15)
+        self.assertEqual(p._snapshot['lobby_owner_revision'], 17)
+        self.assertTrue(all(status != 'helper_error' for status, _, _ in published))
+        self.assertTrue(all(ids == [peer['id']] and owner['revision'] == 17
+                            for status, ids, owner in published if status == 'active'))
+        process.terminate.assert_not_called()
 
 
 if __name__ == '__main__':

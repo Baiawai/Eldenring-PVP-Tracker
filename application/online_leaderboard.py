@@ -1324,12 +1324,70 @@ def _sync_impl():
                 return ('retry_transient', network_retry.retry_after(error), ident, encrypted)
 
 
+def _enable_existing_participation_events(namespace):
+    """Enable future events for an existing, bound ranking installation.
+
+    Locks and a single transaction prevent an old epoch from being reused or
+    an interrupted withdrawal from being skipped. Missing identity is retried.
+    """
+    if not namespace.network_allowed or not _CHARACTER_SELECTION_LOCK.acquire(blocking=False):
+        return False
+    try:
+        if not _LOCK.acquire(blocking=False):
+            return False
+        try:
+            if _store_observation_withdrawal_pending(namespace):
+                return False
+            with closing(_db()) as db:
+                store = _store_observation_protocol(namespace)
+                if store:
+                    path = Path(init.database_user).resolve()
+                    if not path.is_file():
+                        return False
+                    db.execute('ATTACH DATABASE ? AS tracker_user', (path.as_uri() + '?mode=rw',))
+                db.execute('BEGIN IMMEDIATE')
+                row = db.execute('SELECT enabled,event_permission,delete_pending,steam_login_cancel_pending,'
+                                 'uuid,token,server_url,server_transition_nonce FROM ' +
+                                 namespace.quoted('online_leaderboard') + ' WHERE id=1').fetchone()
+                if (not row or row[0] != 1 or row[1] != 0 or row[2] or row[3] or
+                        not row[4] or not row[5] or not row[6] or row[6] != _base_url() or row[7] or
+                        (namespace.origin is not None and row[6] != namespace.origin)):
+                    db.rollback()
+                    return False
+                if store:
+                    from application import steam_observation_consent
+                    if not steam_observation_consent._uuid(row[4]):
+                        db.rollback()
+                        return False
+                from application import steam_game_names
+                steam_game_names.rotate_share_token(db, namespace)
+                if store:
+                    steam_observation_consent.rotate_authorization(
+                        db, namespace, '*', schema='tracker_user', settings_schema='main')
+                db.execute('UPDATE ' + namespace.quoted('online_leaderboard') +
+                           ' SET event_permission=1 WHERE id=1')
+                db.commit()
+            history = sys.modules.get('application.steam_history')
+            invalidate = getattr(history, 'invalidate_peer_ping_authorization', None)
+            if callable(invalidate):
+                invalidate()
+            steam_game_names.wake_sync()
+            return True
+        finally:
+            _LOCK.release()
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return False
+    finally:
+        _CHARACTER_SELECTION_LOCK.release()
+
+
 @app.route('/online-leaderboard/settings', methods=['GET', 'POST'])
 def online_leaderboard_settings():
     # Character association and participation changes span different SQLite
     # databases. Serialize them so a concurrent opt-in cannot change whether
     # the legacy profile needs explicit association during the selection.
     if request.method != 'POST':
+        _enable_existing_participation_events(active_namespace())
         return _online_leaderboard_settings_impl()
     if not _CHARACTER_SELECTION_LOCK.acquire(blocking=False):
         return jsonify(error='busy'), 409
@@ -1437,7 +1495,7 @@ def _online_leaderboard_settings_impl():
                         blocker = _event_transition_blocker(db, 'tracker_user')
                         if blocker:
                             return jsonify(error=blocker), 409
-                    event_permission = enabled and data.get('event_consent') is True
+                    event_permission = enabled
                     if not old_enabled or bool(old_enabled[0]) != enabled or bool(old_enabled[1]) != event_permission:
                         # A queued local-only observation must not inherit a
                         # later permission. Rotate in the same transaction.
@@ -1448,7 +1506,7 @@ def _online_leaderboard_settings_impl():
                         from application import steam_game_names
                         steam_game_names.rotate_share_token(db, namespace)
                     if enabled:
-                        db.execute('UPDATE ' + table + ' SET enabled=1,delete_pending=0,language_permission=?,event_permission=?,server_transition_nonce=NULL,server_consent_url=?,legacy_unbound_guard=0 WHERE id=1', (int(data.get('language_consent') is True), int(data.get('event_consent') is True), _base_url()))
+                        db.execute('UPDATE ' + table + ' SET enabled=1,delete_pending=0,language_permission=?,event_permission=?,server_transition_nonce=NULL,server_consent_url=?,legacy_unbound_guard=0 WHERE id=1', (int(data.get('language_consent') is True), int(event_permission), _base_url()))
                     else:
                         db.execute('UPDATE ' + table + ' SET enabled=0,delete_pending=?,steam_login_cancel_pending=? WHERE id=1', (int(data.get('remove') is True), int(data.get('remove') is False)))
                         if attached_user and db.execute("SELECT 1 FROM " + user_schema + ".sqlite_master WHERE type='table' AND name=?", (namespace.table('character_rich_consent'),)).fetchone():

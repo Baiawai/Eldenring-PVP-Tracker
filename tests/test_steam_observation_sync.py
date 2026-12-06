@@ -76,6 +76,26 @@ class SteamObservationSyncTests(unittest.TestCase):
             self.assertEqual(self.module.conflict_count(other), 0)
             self.assertIsNone(self.module.conflict_count(('https://example.com', installation)))
 
+    def test_conflict_count_excludes_only_proven_purged_history(self):
+        installation = str(uuid.uuid4())
+        context = ('http://127.0.0.1:8000', installation)
+        history = Path(self.temp.name) / 'capture.db'
+        state = Path(self.temp.name) / 'steam-observation-sync.db'
+        with closing(sqlite3.connect(history)) as db, db:
+            db.execute('CREATE TABLE detection_history(id INTEGER,kind TEXT)')
+            db.execute('CREATE TABLE history_archive_events(original_id INTEGER,kind TEXT)')
+            db.execute("INSERT INTO detection_history VALUES(1,'steam_encounter')")
+            db.execute("INSERT INTO history_archive_events VALUES(2,'steam_encounter')")
+        with closing(sqlite3.connect(state)) as db, db:
+            db.execute('CREATE TABLE observation_conflict(origin TEXT,event_id INTEGER,digest TEXT,retry_at REAL)')
+            db.executemany('INSERT INTO observation_conflict VALUES(?,?,?,?)',
+                           [(self.module._origin_key(*context), ident, 'digest', 1) for ident in (1, 2, 3)])
+        with patch.object(self.module, 'data_dir', return_value=Path(self.temp.name)), \
+             patch.object(self.init, 'database_capture', str(history), create=True):
+            self.assertEqual(self.module.conflict_count(context), 2)
+        with closing(sqlite3.connect(state)) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM observation_conflict').fetchone()[0], 3)
+
     def _prepare_local_provenance(self):
         ns = LeaderboardNamespace.development('http://127.0.0.1:8000')
         installation = str(uuid.uuid4())

@@ -21,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from application.version import APP_VERSION
+
 DATABASES = ('database_user.db', 'database_capture.db', 'database_multi.db',
              'database_setting.db', 'usage_metrics.db')
 
@@ -271,7 +273,7 @@ def migrate_case(workspace, case):
 
 
 def frozen_case(workspace, executable):
-    """Start only the candidate's explicit no-listener/no-monitor smoke mode."""
+    """Start only the diagnostic build's no-listener/no-monitor smoke mode."""
     workspace, executable = Path(workspace).resolve(), Path(executable).resolve(strict=True)
     if workspace not in executable.parents or executable.name != 'EldenRingTracker.exe':
         raise ValueError('Use the candidate built inside this private workspace')
@@ -285,10 +287,14 @@ def frozen_case(workspace, executable):
     environment = dict(os.environ, APPDATA=str(folder / 'roaming'), LOCALAPPDATA=str(folder / 'local'))
     environment.pop('ELDEN_TRACKER_LOCAL_TEST', None)
     result = folder / 'result.json'
-    subprocess.run([str(executable), '--distribution-smoke-test', str(result)], env=environment,
-                   timeout=60, check=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    try:
+        subprocess.run([str(executable), '--distribution-smoke-test', str(result)], env=environment,
+                       timeout=60, check=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError('Use an executable built with -Diagnostic -ExecutableOnly.') from error
     report = json.loads(result.read_text(encoding='utf-8'))
-    assert report['application_version'] == '1.0.12.0' and report['status'] == 200
+    if report.get('application_version') != APP_VERSION or report.get('status') != 200:
+        raise RuntimeError('Diagnostic build version or interface status does not match the current release')
     assert report['interface'] and all(value for value in report.values() if isinstance(value, bool))
     checked = {}
     inventory = json.loads((workspace / 'reports/baseline-inventory.json').read_text(encoding='utf-8'))

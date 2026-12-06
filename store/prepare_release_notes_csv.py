@@ -14,8 +14,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from store.prepare_listing_csv import CANONICAL_TO_DRAFT, LOCALES, _csv_bytes, _load_drafts
+from application.version import APP_VERSION
 
-NOTES = ROOT / 'store' / 'notes-de-version-1.0.12.0.md'
+NOTES = ROOT / 'store' / f'notes-de-version-{APP_VERSION}.md'
 
 
 def prepare_release_notes(source, destination, *, notes=NOTES):
@@ -82,7 +83,7 @@ def main():
     parser.add_argument('source', help='Original UTF-8 Partner Center export')
     parser.add_argument('destination', help='New CSV to review; must not exist')
     parser.add_argument('--notes', type=Path, default=NOTES,
-                        help='Localized notes file; defaults to the 1.0.12.0 notes')
+                        help='Localized notes file; defaults to the current application version')
     args = parser.parse_args()
     result = prepare_release_notes(args.source, args.destination, notes=args.notes)
     print('Updated existing language columns: ' + ', '.join(result['updated_columns']))

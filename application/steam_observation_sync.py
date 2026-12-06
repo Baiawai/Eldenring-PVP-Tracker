@@ -147,7 +147,8 @@ def conflict_count(context):
         with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=.2)) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='observation_conflict'").fetchone():
                 return 0
-            return db.execute('SELECT COUNT(*) FROM observation_conflict WHERE origin=?', (origin,)).fetchone()[0]
+            return steam_observation_export.visible_conflict_count(
+                db, getattr(init, 'database_capture', None), origin)
     except (OSError, sqlite3.Error, ValueError, TypeError, IndexError):
         return None
 

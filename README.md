@@ -1,6 +1,6 @@
 # Elden Ring PvP Tracker
 
-Elden Ring PvP Tracker est une application Windows locale qui suit les combats PvP à partir des notifications affichées dans le jeu. Son interface s'ouvre dans le navigateur et les données sont conservées sur le PC. Version en préparation : **1.0.13.0**.
+Elden Ring PvP Tracker est une application Windows locale qui suit les combats PvP à partir des notifications affichées dans le jeu. Son interface s'ouvre dans le navigateur et les données sont conservées sur le PC. Version en préparation : **1.0.14.0**.
 
 ## Fonctionnalités
 
@@ -70,7 +70,7 @@ Dans **Configuration → Overlay en jeu**, l'overlay facultatif affiche le statu
 
 Cette section permet de choisir la position dans l’un des quatre coins de l’écran du jeu, la largeur de l'overlay, la transparence et la couleur du fond, la transparence, la couleur et la taille du texte, l'arrondi et la couleur des bordures, ainsi que les informations à afficher. Le contour extérieur peut aussi être masqué. Elle permet aussi de régler les avatars, les dimensions et l'espacement des cartes et les couleurs du ping. La transparence du fond et celle du texte sont indépendantes. Avec le style « Avec bandeau », les victoires sont vertes et les états normaux du suivi sont dorés, comme dans le suivi principal ; le style « Minimaliste » conserve la couleur de texte configurée. Les réglages sont conservés localement et appliqués pendant le fonctionnement du tracker. Les avatars des joueurs détectés sont récupérés par Steamworks, mis en cache en mémoire et remplacés par une silhouette s'ils sont indisponibles. La durée de connexion commence à la première observation par le tracker ; elle repart si la détection est interrompue. Lorsque leur affichage est activé, la qualité de connexion et le nombre de rencontres indiquent si les données sont indisponibles.
 
-Les options « Informations des joueurs » s'appliquent aux cartes de l'overlay et de l'application, à l'exception du rôle, dont le libellé concerne uniquement l'application. Les préférences d'affichage propres à l'application continuent également de s'appliquer. Dans l'overlay, le rôle reconnu est indiqué par la couleur de la carte : allié, hôte et duelliste dorés, chasseur bleu, envahisseur rouge et allié adverse pourpre. L'association utilise les notifications confirmées et, lorsque leurs noms correspondent, un seul joueur Steam de ce nom. Lorsqu’un seul joueur Steam est détecté, le tracker peut aussi l’associer à un allié invoqué, à l’envahisseur d’une défense ou à l’hôte du monde envahi, même si son nom Steam diffère du nom en jeu. Le nom en jeu est présenté séparément : il apparaît seul dans l’overlay et avec le signe ≈ dans l’application. Cette association reste probable et limitée à la session ; elle ne modifie ni les identifiants Steam ni les noms de personnage. Si les joueurs présents sont déjà identifiés comme alliés en défense, le seul nouveau joueur Steam peut être associé à la notification confirmant l’arrivée d’un envahisseur. Une notification confirmée qui précède le profil Steam peut attendre celui-ci jusqu’à dix secondes ; ce délai n’est pas une attente obligatoire avant identification. Une connexion nouvellement observée dispose de sa propre fenêtre de rapprochement de 60 secondes. Les associations établies sont conservées tant que leur contexte reste valide. En défense, un chasseur n’est associé qu’après l’identification d’un envahisseur encore présent ; pour déduire son identité sans correspondance de nom, un seul nouveau joueur Steam distinct doit être apparu depuis cette identification, avant la notification confirmant l’arrivée du chasseur. Une invocation en cours ne confirme pas son arrivée. En duel d'arène, l'unique participant Steam observé et encore connecté est présenté comme duelliste si aucun autre pair n'a rendu la rencontre ambiguë. Les cartes dont le rôle est inconnu gardent leur couleur neutre. Le libellé du rôle dans l’application peut être masqué dans les réglages ; la couleur reste visible dans l’overlay. La ligne facultative avec le drapeau et le nom du pays indique le pays estimé à partir de l'adresse réseau si elle est disponible, et non la langue du joueur ; elle peut manquer ou être inexacte, notamment en cas de relais ou de VPN.
+Les options « Informations des joueurs » s'appliquent aux cartes de l'overlay et de l'application, à l'exception du rôle, dont le libellé concerne uniquement l'application, et du nom, du pays et du ping, dont les options concernent uniquement l'overlay. Dans l'application, ces trois informations restent affichées lorsqu'elles sont disponibles. Dans l'overlay, le rôle reconnu est indiqué par la couleur de la carte : allié, hôte et duelliste dorés, chasseur bleu, envahisseur rouge et allié adverse pourpre. L'association utilise les notifications confirmées et, lorsque leurs noms correspondent, un seul joueur Steam de ce nom. Lorsqu’un seul joueur Steam est détecté, le tracker peut aussi l’associer à un allié invoqué, à l’envahisseur d’une défense ou à l’hôte du monde envahi, même si son nom Steam diffère du nom en jeu. Le nom en jeu est présenté séparément : il apparaît seul dans l’overlay et avec le signe ≈ dans l’application. Cette association reste probable et limitée à la session ; elle ne modifie ni les identifiants Steam ni les noms de personnage. Si les joueurs présents sont déjà identifiés comme alliés en défense, le seul nouveau joueur Steam peut être associé à la notification confirmant l’arrivée d’un envahisseur. Une notification confirmée qui précède le profil Steam peut attendre celui-ci jusqu’à dix secondes ; ce délai n’est pas une attente obligatoire avant identification. Une connexion nouvellement observée dispose de sa propre fenêtre de rapprochement de 60 secondes. Les associations établies sont conservées tant que leur contexte reste valide. En défense, un chasseur n’est associé qu’après l’identification d’un envahisseur encore présent ; pour déduire son identité sans correspondance de nom, un seul nouveau joueur Steam distinct doit être apparu depuis cette identification, avant la notification confirmant l’arrivée du chasseur. Une invocation en cours ne confirme pas son arrivée. En duel d'arène, l'unique participant Steam observé et encore connecté est présenté comme duelliste si aucun autre pair n'a rendu la rencontre ambiguë. Les cartes dont le rôle est inconnu gardent leur couleur neutre. Le libellé du rôle dans l’application peut être masqué dans les réglages ; la couleur reste visible dans l’overlay. La ligne facultative avec le drapeau et le nom du pays indique le pays estimé à partir de l'adresse réseau si elle est disponible, et non la langue du joueur ; elle peut manquer ou être inexacte, notamment en cas de relais ou de VPN.
 
 Dans Joueurs, le pseudo d’un profil Steam valide ouvre directement son profil dans un nouvel onglet. Sa fiche propose aussi les boutons « Profil Steam » et « Page du joueur », qui ouvrent chacun un nouvel onglet. La page du joueur utilise le site configuré pour cette installation et peut ne pas exister si le profil n’y est pas connu. Dans Joueurs, les avatars Steam observés sont conservés chiffrés localement avec l'historique. Le cache accueille au minimum 2 048 profils et sa capacité augmente si nécessaire pour conserver les profils de l'historique actif présents lors de la récupération initiale, ainsi que les avatars déjà en cache. Si cette capacité est ensuite atteinte, les images les plus anciennes sont retirées sans supprimer les rencontres. Une silhouette apparaît lorsqu'un avatar manque. L'archivage conserve les avatars associés ; la purge ou la rétention retire les images qui ne sont plus liées à aucun événement actif ou archivé.
 
@@ -136,7 +136,7 @@ Après accord, les statistiques locales existantes sont reprises une fois pour c
 
 Si l'accès à une ancienne installation est perdu, active la participation puis utilise **Récupérer une installation** dans cette même section. Confirme à nouveau le compte Steam avec le code affiché et choisis l'installation publiée à récupérer. Son ancien jeton sera révoqué, son score sera conservé et les combats en attente seront envoyés à la prochaine synchronisation.
 
-Dans la version de développement, la mesure avancée du ping peut demander une autorisation administrateur Windows. La version Store utilise le ping Steam disponible sans élévation pour le ping. Le ping Steam est utilisé lorsqu'il est disponible ; certaines connexions ne fournissent aucune mesure. Une adresse affichée peut être celle d'un relais et sa géolocalisation est indicative.
+Au démarrage du suivi, les versions de développement et Store demandent automatiquement la mesure avancée du ping, qui peut nécessiter une autorisation administrateur Windows. Le lecteur Steam courant reste actif pendant la demande ; après refus ou échec, il continue à utiliser le ping Steam lorsqu'il est disponible. Certaines connexions ne fournissent aucune mesure. Une adresse affichée peut être celle d'un relais et sa géolocalisation est indicative.
 
 ### Historique et archives
 
@@ -178,7 +178,7 @@ Les statistiques d'utilisation sont enregistrées localement dans `usage_metrics
 
 ## Version Microsoft Store
 
-La construction et les vérifications du package sont décrites dans [store/README.md](store/README.md). L'ancien classement distant reste désactivé. Dans le code Store en préparation, le nouveau classement utilise exclusivement `https://eldenringpvp.com`, même si un ancien fichier de configuration contient une autre adresse ; la participation nécessite un consentement et une connexion Steam vérifiée. Les profils du classement s'affichent dans l'application après acceptation des conditions. Les packages Store existants et le tag GitHub `v1.0.3.0` peuvent différer de ce code : vérifier le contenu du package soumis avant d'en décrire les fonctionnalités. La version Store utilise le ping Steam disponible sans demander d’élévation pour la mesure du ping. Les données et l'installation du package doivent être testées séparément de la version de développement.
+La construction et les vérifications du package sont décrites dans [store/README.md](store/README.md). L'ancien classement distant reste désactivé. Dans le code Store en préparation, le nouveau classement utilise exclusivement `https://eldenringpvp.com`, même si un ancien fichier de configuration contient une autre adresse ; la participation nécessite un consentement et une connexion Steam vérifiée. Les profils du classement s'affichent dans l'application après acceptation des conditions. Les packages Store existants et le tag GitHub `v1.0.3.0` peuvent différer de ce code : vérifier le contenu du package soumis avant d'en décrire les fonctionnalités. La mesure avancée du ping peut demander une autorisation administrateur, avec repli sur le ping Steam en cas de refus. Les données et l'installation du package doivent être testées séparément de la version de développement.
 
 ## Structure du projet
 
@@ -294,15 +294,16 @@ Pour reproduire sans ouvrir l’application, modifier ses statistiques ou transm
 Le rapport doit être créé hors du dépôt. Il ne contient ni image ni texte reconnu. `--top` et `--bottom` permettent de mesurer une zone proportionnelle de l’image ; `--exe CHEMIN_EXE` teste le lecteur d’une compilation. Les modifications Python nécessitent une relance du tracker hors combat ; un rafraîchissement du navigateur seul ne charge pas ce moteur.
 
 
-## Préparation de la version 1.0.13.0
+## Préparation de la version 1.0.14.0
 
 La version de l’application, les métadonnées Windows et la valeur par défaut
-du build Store sont `1.0.13.0`. Les [notes GitHub du correctif](release/github-notes-1.0.13.0.md)
-et les [notes Store](store/notes-de-version-1.0.13.0.md) couvrent les 30 langues.
-Les [notes de la version précédente](release/github-notes-1.0.12.0.md)
+du build Store sont `1.0.14.0`. Les brouillons des [notes GitHub](release/github-notes-1.0.14.0.md)
+et des [notes Store](store/notes-de-version-1.0.14.0.md) couvrent les 30 langues ;
+ils doivent être relus et vérifiés sur le package avant publication.
+Les [notes de la version précédente](release/github-notes-1.0.13.0.md)
 et sa [recette de migration](store/upgrade-rehearsal-1.0.12.0.txt) documentent
-les scénarios vérifiés pour la 1.0.12.0 ; ils ne constituent pas une recette de
-la version corrective 1.0.13.0.
+les versions antérieures ; ils ne constituent pas une recette de
+la version corrective 1.0.14.0.
 
 Le dépôt public ne contient pas le contrat des chemins du serveur. Un checkout
 public fonctionne hors ligne ; les tests utilisent des routes fictives. Pour
@@ -316,7 +317,7 @@ restent appliqués. Voir [la politique de publication](SECURITY.md).
 Avant un commit ou une distribution :
 
 ```powershell
-.\.venv\Scripts\python.exe store/check_release_version.py --version 1.0.13.0
+.\.venv\Scripts\python.exe store/check_release_version.py --version 1.0.14.0
 .\.venv\Scripts\python.exe store/check_publication.py
 # Seulement sur le poste autorisé qui prépare le package officiel :
 .\.venv\Scripts\python.exe store/check_publication.py --require-contract

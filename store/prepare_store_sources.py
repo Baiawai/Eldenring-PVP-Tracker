@@ -12,9 +12,9 @@ def _replace_once(source, old, new, label):
     return source.replace(old, new, 1)
 
 
-def prepare(root, destination, *, scoped_observations=False):
-    if type(scoped_observations) is not bool:
-        raise ValueError('invalid scoped observation preparation')
+def prepare(root, destination, *, scoped_observations=False, diagnostic=False):
+    if type(scoped_observations) is not bool or type(diagnostic) is not bool:
+        raise ValueError('invalid Store source preparation')
     root, destination = Path(root).resolve(), Path(destination).resolve()
     if destination.exists() and any(destination.iterdir()):
         raise ValueError('Store source destination must be empty')
@@ -25,6 +25,8 @@ def prepare(root, destination, *, scoped_observations=False):
     omitted = {'local_test.py', 'steam_observation_sync.py', 'steam_observation_export.py',
                'steam_game_launch.py', 'steam_launch_command.py', 'steam_launch_options.py',
                'steam_launch_txf.py', 'steam_launch_wrapper.py'}
+    if not diagnostic:
+        omitted.add('store_smoke.py')
     if scoped_observations:
         omitted.remove('steam_observation_export.py')
     for path in (root / 'application').glob('*.py'):
@@ -147,6 +149,19 @@ def _base_url():
         (package / target).write_text(content, encoding='utf-8', newline='\n')
 
     entry = (root / 'ELDENRING_Tracker.py').read_text(encoding='utf-8')
+    if not diagnostic:
+        # Reject the diagnostic-only argument before any worker, singleton or
+        # data initialization. Old diagnostic tools must not launch the app.
+        entry = _replace_once(entry, 'import atexit\nimport sys\nimport os\n', '''import atexit
+import sys
+import os
+
+if __name__ == '__main__' and '--distribution-smoke-test' in sys.argv:
+    raise SystemExit('Distribution diagnostics are not available in this build.')
+''', 'diagnostic argument guard')
+        begin = entry.index('# Packaging smoke test:')
+        end = entry.index('# Vérifier si le port 5000 est déjà utilisé', begin)
+        entry = entry[:begin] + entry[end:]
     start = entry.index("_LOCAL_TEST = os.environ.get('ELDEN_TRACKER_LOCAL_TEST')")
     end = entry.index('# Give visual feedback', start)
     entry = entry[:start] + '''_LOCAL_TEST = False
@@ -203,6 +218,7 @@ if __name__ == '__main__':
                 else:
                     result['other_origin_blocked'] = False
 """
-    entry = _replace_once(entry, original, replacement, 'Store routing smoke test')
+    if diagnostic:
+        entry = _replace_once(entry, original, replacement, 'Store routing smoke test')
     (destination / 'ELDENRING_Tracker.py').write_text(entry, encoding='utf-8', newline='\n')
     return destination

@@ -1,5 +1,10 @@
 (function () {
     'use strict';
+    // Older cached templates may still contain the former P2P controls.
+    ['steam_show_name', 'steam_show_country', 'steam_show_ping'].forEach(id => {
+        document.getElementById(id)?.closest('.form_single')?.remove();
+    });
+    document.body.classList.remove('hide-steam-name', 'hide-steam-country', 'hide-steam-ping');
     const motion = document.getElementById('display_reduce_motion');
     const ornament = document.getElementById('display_arabesques');
     const value = document.getElementById('display_arabesques_value');
@@ -28,24 +33,4 @@
     apply();
     // Remove the obsolete setting from cached HTML as well.
     document.getElementById('steam_hide_ip')?.closest('.form_single')?.remove();
-    const network = {
-        showName: document.getElementById('steam_show_name'),
-        showCountry: document.getElementById('steam_show_country'),
-        showPing: document.getElementById('steam_show_ping')
-    };
-    if (Object.values(network).some(node => !node)) return;
-    const networkKey = 'trackerSteamDisplayPreferences';
-    let savedNetwork = {};
-    try { savedNetwork = JSON.parse(localStorage.getItem(networkKey) || '{}') || {}; } catch (_) {}
-    network.showName.checked = savedNetwork.showName !== false;
-    network.showCountry.checked = savedNetwork.showCountry !== false;
-    network.showPing.checked = savedNetwork.showPing !== false;
-    function applyNetwork() {
-        document.body.classList.toggle('hide-steam-name', !network.showName.checked);
-        document.body.classList.toggle('hide-steam-country', !network.showCountry.checked);
-        document.body.classList.toggle('hide-steam-ping', !network.showPing.checked);
-        try { localStorage.setItem(networkKey, JSON.stringify(Object.fromEntries(Object.entries(network).map(([name, node]) => [name, node.checked])))); } catch (_) {}
-    }
-    Object.values(network).forEach(node => node.addEventListener('change', applyNetwork));
-    applyNetwork();
 })();

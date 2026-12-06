@@ -10,8 +10,25 @@
     // Keep an older cached page's manual command in sync with this script.
     const steamCommand = document.getElementById('steam_command');
     if (steamCommand) steamCommand.textContent = 'log_ipc "BeginAuthSession,EndAuthSession,LeaveLobby,SendClanChatMessage,GetLobbyOwner"';
-    const storeBuild = document.body.dataset.storeBuild === 'true';
-    if (storeBuild) { pingButton.hidden = true; pingHelp.hidden = true; }
+    // Construct this row dynamically so a cached template also gets the
+    // explicit retry. The server still enforces the cooldown and permissions.
+    const autoSetting = document.getElementById('steam_log_auto');
+    const diagnostic = document.createElement('div');
+    diagnostic.className = 'form_single steam-log-diagnostic';
+    diagnostic.hidden = true;
+    diagnostic.style.display = 'none';
+    const diagnosticLabel = document.createElement('span'); diagnosticLabel.className = 'form_single_left';
+    const diagnosticRight = document.createElement('div'); diagnosticRight.className = 'form_single_right';
+    const diagnosticState = document.createElement('span'); diagnosticState.setAttribute('role', 'status');
+    diagnosticState.setAttribute('aria-live', 'polite');
+    const retry = document.createElement('button'); retry.type = 'button'; retry.className = 'steam-log-retry';
+    const retryHelp = document.createElement('p');
+    const retryStatus = document.createElement('span'); retryStatus.setAttribute('role', 'status');
+    retryStatus.setAttribute('aria-live', 'polite');
+    diagnosticRight.append(diagnosticState, retry, retryHelp, retryStatus);
+    diagnostic.append(diagnosticLabel, diagnosticRight);
+    const autoRow = autoSetting && autoSetting.closest('.form_single');
+    if (autoRow) autoRow.insertAdjacentElement('afterend', diagnostic);
     let state = null;
     let pingPending = false;
     let playerOptions = Object.assign({}, window.trackerOverlayOptions || {});
@@ -26,11 +43,23 @@
         waiting:['steam_diag_log_waiting', 'Aucune mise à jour récente du fichier observée.'],
         receiving:['steam_diag_log_receiving', 'Une mise à jour récente du fichier a été observée.']
     };
+    const autoDiagnostics = {
+        unknown:['steam_diag_auto_unknown', 'Pas encore vérifiée.'],
+        disabled:['steam_diag_auto_disabled', 'Désactivée.'],
+        paused:['steam_diag_auto_paused', 'En pause : la détection des joueurs est désactivée.'],
+        waiting_steam:['steam_diag_auto_waiting_steam', 'En attente de Steam.'],
+        requesting:['steam_diag_auto_requesting', 'Demande en cours.'],
+        requested:['steam_diag_auto_requested', 'Demande envoyée à Steam ; son résultat n’est pas confirmé.'],
+        refused:['steam_diag_auto_refused', 'Autorisation Windows refusée.'],
+        failed:['steam_diag_auto_failed', 'La demande à Steam n’a pas pu être confirmée.']
+    };
     function diagnosticText(options, value) {
         const item = Object.prototype.hasOwnProperty.call(options, value) ? options[value] : options.unknown;
         return item ? tr(item[0], item[1]) : '';
     }
     function visible(key) {
+        // Old cached settings or events cannot hide the essential player data.
+        if (['show_player_name', 'show_country', 'show_ping'].includes(key)) return true;
         return typeof playerOptions[key] === 'boolean' ? playerOptions[key] : optionDefaults[key] !== false;
     }
     function formatDuration(value) {
@@ -200,6 +229,17 @@
     function render() {
         if (!state) return;
         const peers = Array.isArray(state.peers) ? state.peers : [];
+        const auto = state.diagnostic && state.diagnostic.auto;
+        const log = state.diagnostic && state.diagnostic.log;
+        const needsRetry = state.enabled && ['failed', 'refused', 'requested', 'requesting'].includes(auto) &&
+            ['waiting', 'missing', 'unreadable'].includes(log);
+        diagnostic.hidden = !needsRetry;
+        diagnostic.style.display = needsRetry ? '' : 'none';
+        diagnosticLabel.textContent = tr('steam_diag_auto_label', 'Activation automatique');
+        diagnosticState.textContent = diagnosticText(autoDiagnostics, auto);
+        retry.textContent = tr('steam_diag_retry', 'Redemander l’activation');
+        retryHelp.textContent = tr('steam_diag_retry_help', 'Ce bouton renvoie la commande à Steam, ce qui peut réinitialiser le journal. Utilisez-le seulement si nécessaire.');
+        retry.disabled = retryPending || auto === 'requesting';
         settingsStatus.textContent = state.status === 'active' ? tr('detection_enabled', 'Détection activée') : message(state.status);
         enabled.value = state.enabled ? 'true' : 'false';
         if (['active', 'steam_only', 'unavailable', 'denied'].includes(state.ping_mode)) pingPending = false;
@@ -211,7 +251,7 @@
             requesting: tr('steam_ping_requesting', 'Confirmez la demande administrateur Windows.'),
             admin_required: tr('steam_ping_required', 'Mesure avancée désactivée.')
         };
-        const pingMode = storeBuild ? 'steam_only' : state.ping_mode;
+        const pingMode = state.ping_mode;
         const pingMessage = pingPending ? pingMessages.requesting : (pingMessages[pingMode] || pingMessages.admin_required);
         const p2pReady = state.status === 'active' && ['active', 'steam_only'].includes(pingMode) && !pingPending;
         status.textContent = state.status !== 'active' ? message(state.status) :
@@ -237,6 +277,7 @@
         });
     }
     let refreshing = false;
+    let retryPending = false;
     async function refresh() {
         if (refreshing) return;
         refreshing = true;
@@ -255,6 +296,28 @@
             state = await r.json(); render();
         } catch (_) { settingsStatus.textContent = message('helper_error'); }
         finally { enabled.disabled = false; }
+    });
+    retry.addEventListener('click', async function() {
+        if (retryPending) return;
+        retryPending = true; retry.disabled = true;
+        retryStatus.textContent = '';
+        try {
+            const response = await fetch('/steam-log-auto/retry', {method:'POST'});
+            if (!response.ok) throw new Error('request');
+            const result = await response.json();
+            const messages = {
+                queued:['steam_diag_retry_queued', 'Une nouvelle demande a été programmée.'],
+                cooldown:['steam_diag_retry_cooldown', 'Patientez avant de réessayer.'],
+                disabled:['steam_diag_retry_disabled', 'Activez la détection des joueurs et l’activation automatique.'],
+                waiting_steam:['steam_diag_retry_waiting_steam', 'Démarrez Steam avant de réessayer.'],
+                unavailable:['steam_diag_retry_unavailable', 'Impossible de vérifier la session Steam pour le moment.']
+            };
+            const item = messages[result.state] || ['steam_diag_retry_error', 'Impossible de démarrer cette demande.'];
+            retryStatus.textContent = tr(item[0], item[1]);
+            await refresh();
+        } catch (_) {
+            retryStatus.textContent = tr('steam_diag_retry_error', 'Impossible de démarrer cette demande.');
+        } finally { retryPending = false; if (state) render(); }
     });
     pingButton.addEventListener('click', async function() {
         pingButton.disabled = true;

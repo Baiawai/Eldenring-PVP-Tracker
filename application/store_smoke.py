@@ -3,8 +3,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 
-def ping_without_elevation(peer_tracking):
-    """Exercise Store ping entry points without launching Steam or a helper."""
+def ping_automatic_request(peer_tracking):
+    """Verify Store ping queues elevation without launching a real helper."""
     if not peer_tracking.STORE_BUILD:
         return False
     cache = SimpleNamespace(update=lambda peers: peers)
@@ -20,14 +20,17 @@ def ping_without_elevation(peer_tracking):
              patch.object(peer_tracking, '_snapshot', {}), \
              patch.object(peer_tracking, '_ask_elevation', False), \
              patch.object(peer_tracking, '_auto_ping_pending', False), \
+             patch.object(peer_tracking, '_upgrade_job', None), \
              patch.object(peer_tracking, '_process', None):
             automatic = peer_tracking.request_auto_ping()
             manual = peer_tracking.activate_ping()
             peer_tracking._publish('active', [{'id': '76561198000000001', 'ping': 42}], 'admin_required')
-            return (automatic is True and manual is True and snapshot.call_count == 2
+            requested = (automatic is True and manual is True and snapshot.call_count == 1
                     and not elevated.called and not process.called and not shell.called
-                    and not peer_tracking._ask_elevation and not peer_tracking._auto_ping_pending
-                    and peer_tracking._snapshot['ping_mode'] == 'steam_only'
+                    and peer_tracking._ask_elevation and peer_tracking._auto_ping_pending
+                    and peer_tracking._snapshot['ping_mode'] == 'admin_required'
                     and peer_tracking._snapshot['peers'][0]['ping'] == 42)
+            peer_tracking.cancel_auto_ping()
+            return requested and not peer_tracking._ask_elevation and not peer_tracking._auto_ping_pending
     except (AssertionError, AttributeError, KeyError, TypeError):
         return False

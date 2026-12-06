@@ -468,7 +468,7 @@ if getattr(sys, 'frozen', False) and len(sys.argv) == 3 and sys.argv[1] == '--di
         response = client.get('/')
         result = {'status': response.status_code, 'application_version': APP_VERSION,
                   'version_matches_interface': APP_VERSION.encode('utf-8') in response.data,
-                  'steam_ping_store_no_elevation': store_smoke.ping_without_elevation(peer_tracking),
+                  'steam_ping_store_auto': store_smoke.ping_automatic_request(peer_tracking),
                   'tesseract': os.path.isfile(path_to_tesseract),
                   'interface': b'id="game_language"' in response.data and response.status_code == 200,
                   'store_mode': b'data-store-build="true"' in response.data,

@@ -24,31 +24,16 @@
   const characterChange = characterRow.querySelector('.online-character-change');
   const characterDialog = document.createElement('dialog'); characterDialog.className = 'online-character-dialog';
   characterDialog.setAttribute('aria-labelledby', 'online_character_dialog_title');
-  characterDialog.innerHTML = '<h2 id="online_character_dialog_title"></h2><p class="online-character-name"></p><p data-character-help></p><p data-character-stop></p><p class="online-character-error" role="status" aria-live="polite"></p><div class="online-dialog-actions"><button type="button" data-character-close></button><button type="button" data-character-no></button><button type="button" data-character-yes></button></div>';
+  characterDialog.innerHTML = '<h2 id="online_character_dialog_title"></h2><p class="online-character-name"></p><p data-character-help></p><p data-character-rich></p><p data-character-observations></p><p data-character-scope></p><p data-character-stop></p><p class="online-character-error" role="status" aria-live="polite"></p><div class="online-dialog-actions"><button type="button" data-character-close></button><button type="button" data-character-no></button><button type="button" data-character-yes></button></div>';
   document.body.appendChild(characterDialog);
   const characterName = characterDialog.querySelector('.online-character-name');
   const characterError = characterDialog.querySelector('.online-character-error');
   const characterClose = characterDialog.querySelector('[data-character-close]');
   const characterNo = characterDialog.querySelector('[data-character-no]');
   const characterYes = characterDialog.querySelector('[data-character-yes]');
-  const richRow = document.createElement('div'); richRow.className = 'form_single online-character-row';
-  richRow.innerHTML = '<span class="form_single_left" data-online="rich_data_label"></span><div class="form_single_right"><span class="online-character-state" role="status" aria-live="polite"></span><button type="button" class="online-character-change" data-online="online_character_configure"></button></div>';
-  const richState = richRow.querySelector('.online-character-state');
-  const richChange = richRow.querySelector('button');
-  const richDialog = document.createElement('dialog'); richDialog.className = 'online-character-dialog';
-  richDialog.setAttribute('aria-labelledby', 'rich_character_dialog_title');
-  richDialog.innerHTML = '<h2 id="rich_character_dialog_title"></h2><p class="online-character-name"></p><p data-rich-help></p><p data-rich-stop></p><p class="online-character-error" role="status" aria-live="polite"></p><div class="online-dialog-actions"><button type="button" data-rich-close></button><button type="button" data-rich-no></button><button type="button" data-rich-yes></button></div>';
-  document.body.appendChild(richDialog); section.appendChild(richRow);
-  let richBusy = false;
-  const observationRow = document.createElement('div'); observationRow.className = 'form_single online-character-row';
-  observationRow.innerHTML = '<span class="form_single_left" data-online="observation_data_label"></span><div class="form_single_right"><span class="online-character-state" role="status" aria-live="polite"></span><button type="button" class="online-character-change" data-online="online_character_configure"></button></div>';
-  const observationState = observationRow.querySelector('.online-character-state');
-  const observationChange = observationRow.querySelector('button');
-  const observationDialog = document.createElement('dialog'); observationDialog.className = 'online-character-dialog';
-  observationDialog.setAttribute('aria-labelledby', 'observation_dialog_title');
-  observationDialog.innerHTML = '<h2 id="observation_dialog_title"></h2><p class="online-character-name"></p><p data-observation-help></p><p data-observation-scope></p><p data-observation-stop></p><p class="online-character-error" role="status" aria-live="polite"></p><div class="online-dialog-actions"><button type="button" data-observation-close></button><button type="button" data-observation-no></button><button type="button" data-observation-yes></button></div>';
-  document.body.appendChild(observationDialog); section.appendChild(observationRow);
-  let observationBusy = false;
+  const sharingNotice = document.createElement('p');
+  sharingNotice.className = 'online-sharing-notice'; sharingNotice.setAttribute('role', 'status');
+  sharingNotice.setAttribute('aria-live', 'polite'); sharingNotice.hidden = true; section.appendChild(sharingNotice);
   let migrationPending = false;
   let characterSnapshot = null, characterBusy = false, characterRequest = 0, lastParticipationSettings = null;
   const characterBlocked = () => !!characterSnapshot && (characterSnapshot.tracking_active === true || characterSnapshot.active_combat === true || characterSnapshot.change_blocked === true);
@@ -57,8 +42,10 @@
     const decision = selected && selected.ranking_consent;
     const decisionText = decision === true ? t('character_tracker_yes', 'Oui') : decision === false ? t('character_tracker_no', 'Non') : t('character_select_ranking_required', 'Choisissez Oui ou Non pour ce personnage.');
     characterState.textContent = selected ? ((selected.name || '') + ' : ' + decisionText) : t('character_selection_required', 'Choisissez un personnage avant de continuer.');
-    characterChange.disabled = characterBusy || !selected || !characterSnapshot.snapshot_token || characterSnapshot.state !== 'ready' || characterBlocked();
-    characterChange.title = characterBlocked() ? t('online_character_busy', 'Arrêtez le suivi et attendez la fin des opérations avant de modifier ce choix.') : '';
+    // Withdrawal remains available while tracking or without a fresh save;
+    // granting consent still requires an idle tracker and a valid snapshot.
+    characterChange.disabled = characterBusy || !selected;
+    characterChange.title = '';
     check.disabled = characterChange.disabled;
     check.checked = decision === true;
     check.title = characterChange.title;
@@ -66,55 +53,28 @@
     characterDialog.querySelector('h2').textContent = t('character_select_ranking_question', 'Autorisez-vous ce personnage à participer au classement ?');
     characterName.textContent = selected && selected.name || '';
     characterDialog.querySelector('[data-character-help]').textContent = t('character_select_ranking_help', 'Si vous acceptez, son nom, son niveau, son avatar, ses statistiques existantes et ses futurs combats pourront être publiés après activation générale et connexion Steam.');
-    characterDialog.querySelector('[data-character-stop]').textContent = t('character_select_ranking_stop', 'Refuser arrête les futurs envois ; une fiche déjà publiée peut rester en ligne.');
+    characterDialog.querySelector('[data-character-rich]').textContent = t('rich_data_details', 'Avec votre accord, le serveur reçoit pour ce personnage sa classe de départ, son niveau, l’identifiant de son arme et son temps de jeu, ainsi que la version et le type de compilation du tracker. Ces informations pourront servir aux futures fonctionnalités du site.');
+    characterDialog.querySelector('[data-character-observations]').textContent = t('observation_data_details', 'Avec votre accord pour ce personnage, le site pourra publier les SteamID et pseudos des joueurs rencontrés, leurs rôles, événements et résultats, l’hôte, la date, la durée et le ping moyen disponibles. Leurs noms en jeu et pays estimés disponibles peuvent aussi être publiés.');
+    characterDialog.querySelector('[data-character-scope]').textContent = t('observation_data_future_only', 'Seules les nouvelles rencontres observées après votre accord pourront être envoyées. Les rencontres antérieures ne seront pas envoyées rétroactivement.');
+    characterDialog.querySelector('[data-character-stop]').textContent = t('character_select_ranking_stop', 'Refuser arrête les futurs envois ; une fiche déjà publiée peut rester en ligne.') + ' ' + t('rich_data_withdraw', 'Vous pouvez retirer votre accord ; une demande de suppression sera réessayée si le serveur est indisponible.') + ' ' + t('observation_data_withdraw', 'Vous pouvez retirer votre accord à tout moment. Les nouveaux envois cessent ; le retrait reste en attente jusqu’à confirmation. Les observations liées à cet accord, à ce personnage et à cette installation sont supprimées après confirmation. Les signalements indépendants et les anciennes données non attribuables peuvent rester.');
     characterClose.textContent = t('character_select_close', 'Fermer');
     characterNo.textContent = t('character_select_ranking_no', 'Non, garder local');
     characterYes.textContent = t('character_select_ranking_yes', 'Oui, autoriser');
     characterClose.disabled = characterBusy;
-    characterNo.disabled = characterYes.disabled = characterBusy || !selected || characterBlocked();
+    characterNo.disabled = characterBusy || !selected;
+    characterYes.disabled = characterBusy || !selected || !characterSnapshot.snapshot_token || characterSnapshot.state !== 'ready' || characterBlocked();
+    characterYes.title = characterBlocked() ? t('online_character_busy', 'Arrêtez le suivi et attendez la fin des opérations avant de modifier ce choix.') : '';
     characterNo.setAttribute('aria-pressed', String(decision === false));
     characterYes.setAttribute('aria-pressed', String(decision === true));
     const rich = selected && selected.rich_consent || {};
-    const richSync = lastParticipationSettings && lastParticipationSettings.enriched_sync_state;
-    let richStatus = t('rich_data_authorized', 'Autorisé — synchronisation selon la disponibilité du serveur');
-    if (richSync === 'synced') richStatus = t('rich_data_last_ack', 'Dernier envoi confirmé');
-    else if (richSync === 'pending') richStatus = t('rich_data_queued', 'En attente de synchronisation');
-    else if (richSync === 'server_update_required') richStatus = t('rich_data_update', 'Le serveur doit être mis à jour pour synchroniser ces données.');
-    else if (richSync === 'offline') richStatus = t('online_offline', 'Synchronisation indisponible. Vos statistiques restent enregistrées localement.');
-    richState.textContent = !selected ? t('character_selection_required', 'Choisissez un personnage avant de continuer.') :
-      rich.delete_pending ? t('rich_data_pending', 'Suppression en attente de confirmation par le serveur.') :
-      (rich.allowed ? richStatus : t('character_tracker_no', 'Non'));
-    richChange.disabled = richBusy || !selected;
-    richDialog.querySelector('h2').textContent = t('rich_data_label', 'Partager les détails du personnage');
-    richDialog.querySelector('.online-character-name').textContent = selected && selected.name || '';
-    richDialog.querySelector('[data-rich-help]').textContent = t('rich_data_details', 'Avec votre accord, le serveur reçoit pour ce personnage sa classe de départ, son niveau, l’identifiant de son arme et son temps de jeu, ainsi que la version et le type de compilation du tracker. Ces informations pourront servir aux futures fonctionnalités du site.');
-    richDialog.querySelector('[data-rich-stop]').textContent = rich.delete_pending ? t('rich_data_pending', 'Suppression en attente de confirmation par le serveur.') : t('rich_data_withdraw', 'Vous pouvez retirer votre accord ; une demande de suppression sera réessayée si le serveur est indisponible.');
-    richDialog.querySelector('[data-rich-close]').textContent = t('character_select_close', 'Fermer');
-    richDialog.querySelector('[data-rich-no]').textContent = t('character_select_ranking_no', 'Non, garder local');
-    richDialog.querySelector('[data-rich-yes]').textContent = t('character_select_ranking_yes', 'Oui, autoriser');
-    richDialog.querySelector('[data-rich-close]').disabled = richBusy;
-    richDialog.querySelector('[data-rich-no]').disabled = richBusy || !selected || rich.delete_pending === true;
-    richDialog.querySelector('[data-rich-yes]').disabled = richBusy || !selected || characterBlocked() || rich.delete_pending === true || selected.ranking_consent !== true || !characterSnapshot.snapshot_token || characterSnapshot.state !== 'ready';
-    const observation = selected && selected.observation_consent;
-    observationState.textContent = !selected ? t('character_selection_required', 'Choisissez un personnage avant de continuer.') :
-      observation && observation.reconnect_required === true ? t('observation_data_reconnect', 'Retrait en attente : reconnectez l’ancienne installation ou l’ancien compte. La suppression ne peut pas être garantie.') :
-      !observation || observation.available !== true ? t('observation_data_unavailable', 'Ce réglage est indisponible pour le moment.') :
-      observation.delete_pending ? t('observation_data_pending', 'Retrait en attente de confirmation par le serveur.') :
-      observation.allowed ? t('observation_data_allowed', 'Autorisé — envoi selon disponibilité du service') : t('character_tracker_no', 'Non');
-    observationChange.disabled = observationBusy || !selected || !observation || observation.available !== true;
-    observationDialog.querySelector('h2').textContent = t('observation_data_label', 'Partager les rencontres Steam');
-    observationDialog.querySelector('.online-character-name').textContent = selected && selected.name || '';
-    observationDialog.querySelector('[data-observation-help]').textContent = t('observation_data_details', 'Avec votre accord pour ce personnage, le site pourra publier les SteamID et pseudos des joueurs rencontrés, leurs rôles, événements et résultats, l’hôte, la date, la durée et le ping moyen disponibles. Leurs noms en jeu et pays estimés disponibles peuvent aussi être publiés.');
-    observationDialog.querySelector('[data-observation-scope]').textContent = t('observation_data_future_only', 'Seules les nouvelles rencontres observées après votre accord pourront être envoyées. Les rencontres antérieures ne seront pas envoyées rétroactivement.');
-    observationDialog.querySelector('[data-observation-stop]').textContent = observation && observation.reconnect_required === true ? t('observation_data_reconnect', 'Retrait en attente : reconnectez l’ancienne installation ou l’ancien compte. La suppression ne peut pas être garantie.') : observation && observation.delete_pending ? t('observation_data_pending', 'Retrait en attente de confirmation par le serveur.') : t('observation_data_withdraw', 'Vous pouvez retirer votre accord à tout moment. Les nouveaux envois cessent ; le retrait reste en attente jusqu’à confirmation. Les observations liées à cet accord, à ce personnage et à cette installation sont supprimées après confirmation. Les signalements indépendants et les anciennes données non attribuables peuvent rester.');
-    observationDialog.querySelector('[data-observation-close]').textContent = t('character_select_close', 'Fermer');
-    observationDialog.querySelector('[data-observation-no]').textContent = t('character_select_ranking_no', 'Non, garder local');
-    observationDialog.querySelector('[data-observation-yes]').textContent = t('character_select_ranking_yes', 'Oui, autoriser');
-    observationDialog.querySelector('[data-observation-close]').disabled = observationBusy;
-    observationDialog.querySelector('[data-observation-no]').disabled = observationBusy || !selected || !observation || observation.available !== true || observation.delete_pending === true;
-    observationDialog.querySelector('[data-observation-yes]').disabled = observationBusy || !selected || !observation || observation.available !== true || characterBlocked() || observation.delete_pending === true || selected.ranking_consent !== true || !characterSnapshot.snapshot_token || characterSnapshot.state !== 'ready';
-    observationDialog.querySelector('[data-observation-no]').setAttribute('aria-pressed', String(!!observation && observation.allowed === false));
-    observationDialog.querySelector('[data-observation-yes]').setAttribute('aria-pressed', String(!!observation && observation.allowed === true));
+    const observation = selected && selected.observation_consent || {};
+    let notice = '';
+    if (observation.reconnect_required === true) notice = t('observation_data_reconnect', 'Retrait en attente : reconnectez l’ancienne installation ou l’ancien compte. La suppression ne peut pas être garantie.');
+    else if (observation.delete_pending === true) notice = t('observation_data_pending', 'Retrait en attente de confirmation par le serveur.');
+    else if (rich.delete_pending === true) notice = t('rich_data_pending', 'Suppression en attente de confirmation par le serveur.');
+    else if (selected && selected.ranking_bundle_reconnect_required === true) notice = t('observation_identity_in_use', 'Pour changer d’installation, désactivez la participation au classement des personnages concernés sur l’ancienne installation et attendez la confirmation.');
+    else if (selected && selected.ranking_bundle_pending === true) notice = t('rich_data_queued', 'En attente de synchronisation');
+    sharingNotice.textContent = notice; sharingNotice.hidden = !notice;
   }
   async function refreshCharacterControls() {
     const request = ++characterRequest;
@@ -125,7 +85,10 @@
       if (request !== characterRequest) return;
       characterSnapshot = value;
     } catch (_) { if (request === characterRequest) characterSnapshot = null; }
-    if (request === characterRequest) renderCharacterControls();
+    if (request === characterRequest) {
+      renderCharacterControls();
+      if (lastParticipationSettings) updateParticipationNotice(lastParticipationSettings);
+    }
   }
   characterChange.addEventListener('click', async () => {
     await refreshCharacterControls();
@@ -137,10 +100,11 @@
   characterDialog.addEventListener('cancel', event => { if (characterBusy) event.preventDefault(); });
   async function saveCharacterConsent(consent) {
     const snapshot = characterSnapshot, selected = snapshot && snapshot.selected;
-    if (characterBusy || !selected || characterBlocked()) return;
+    if (characterBusy || !selected || (consent && (characterBlocked() || !snapshot.snapshot_token || snapshot.state !== 'ready'))) return;
     characterBusy = true; characterError.textContent = ''; renderCharacterControls();
     try {
-      const response = await fetch('/characters/consent', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({character_id:selected.id, consent:consent, snapshot_token:snapshot.snapshot_token})});
+      const payload = {character_id:selected.id, consent:consent, snapshot_token:snapshot.snapshot_token || ''};
+      const response = await fetch('/characters/consent', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
       const value = await response.json();
       if (!response.ok) { const failure = new Error('request'); failure.code = value.error; throw failure; }
       characterSnapshot = value.status;
@@ -151,6 +115,8 @@
       else if (consent && enabled) sync();
     } catch (error) {
       const message = error.code === 'busy' ? ['online_character_busy', 'Arrêtez le suivi et attendez la fin des opérations avant de modifier ce choix.'] :
+        ['observation_deletion_pending', 'observation_withdrawal_pending'].includes(error.code) ? ['observation_data_pending', 'Retrait en attente de confirmation par le serveur.'] :
+        error.code === 'rich_deletion_pending' ? ['rich_data_pending', 'Suppression en attente de confirmation par le serveur.'] :
         ['stale_snapshot', 'character_selection_changed', 'confirmation_required'].includes(error.code) ? ['character_select_stale', 'La sauvegarde a changé. Actualisez les personnages avant de sélectionner.'] :
         ['character_select_select_error', 'Impossible d’enregistrer ce choix. Réessayez.'];
       characterError.textContent = t(message[0], message[1]);
@@ -158,62 +124,6 @@
   }
   characterNo.addEventListener('click', () => saveCharacterConsent(false));
   characterYes.addEventListener('click', () => saveCharacterConsent(true));
-  richChange.addEventListener('click', async () => {
-    await refreshCharacterControls();
-    if (richChange.disabled || richDialog.open) return;
-    richDialog.querySelector('.online-character-error').textContent = '';
-    richDialog.showModal();
-  });
-  richDialog.querySelector('[data-rich-close]').addEventListener('click', () => { if (!richBusy) richDialog.close(); });
-  richDialog.addEventListener('cancel', event => { if (richBusy) event.preventDefault(); });
-  async function saveRichConsent(consent) {
-    const snapshot = characterSnapshot, selected = snapshot && snapshot.selected;
-    if (richBusy || !selected || (consent && characterBlocked())) return;
-    richBusy = true; const errorNode = richDialog.querySelector('.online-character-error'); errorNode.textContent = ''; renderCharacterControls();
-    try {
-      const response = await fetch('/characters/rich-consent', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({character_id:selected.id, consent, snapshot_token:snapshot.snapshot_token || ''})});
-      const value = await response.json();
-      if (!response.ok) { const error = Error('request'); error.code = value.error; throw error; }
-      characterSnapshot = value.status;
-      window.trackerSelectedCharacter = value.status && value.status.selected || null;
-      window.dispatchEvent(new CustomEvent('tracker-character-selection', {detail:window.trackerSelectedCharacter}));
-      richDialog.close(); sync();
-    } catch (error) {
-      errorNode.textContent = error.code === 'rich_deletion_pending' ? t('rich_data_pending', 'Suppression en attente de confirmation par le serveur.') :
-        error.code === 'rich_account_required' || error.code === 'character_consent_required' ? t('rich_data_required', 'Activez le classement pour ce personnage et connectez Steam avant de partager ses détails.') :
-        t('character_select_select_error', 'Impossible d’enregistrer ce choix. Réessayez.');
-    } finally { richBusy = false; renderCharacterControls(); }
-  }
-  richDialog.querySelector('[data-rich-no]').addEventListener('click', () => saveRichConsent(false));
-  richDialog.querySelector('[data-rich-yes]').addEventListener('click', () => saveRichConsent(true));
-  observationChange.addEventListener('click', async () => {
-    await refreshCharacterControls();
-    if (observationChange.disabled || observationDialog.open) return;
-    observationDialog.querySelector('.online-character-error').textContent = '';
-    observationDialog.showModal();
-  });
-  observationDialog.querySelector('[data-observation-close]').addEventListener('click', () => { if (!observationBusy) observationDialog.close(); });
-  observationDialog.addEventListener('cancel', event => { if (observationBusy) event.preventDefault(); });
-  async function saveObservationConsent(consent) {
-    const snapshot = characterSnapshot, selected = snapshot && snapshot.selected;
-    if (observationBusy || !selected || !selected.observation_consent || selected.observation_consent.available !== true || (consent && characterBlocked())) return;
-    observationBusy = true; const errorNode = observationDialog.querySelector('.online-character-error'); errorNode.textContent = ''; renderCharacterControls();
-    try {
-      const response = await fetch('/characters/observation-consent', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({character_id:selected.id, consent, snapshot_token:snapshot.snapshot_token || ''})});
-      const value = await response.json();
-      if (!response.ok) { const error = Error('request'); error.code = value.error; throw error; }
-      characterSnapshot = value.status;
-      window.trackerSelectedCharacter = value.status && value.status.selected || null;
-      window.dispatchEvent(new CustomEvent('tracker-character-selection', {detail:window.trackerSelectedCharacter}));
-      observationDialog.close(); sync();
-    } catch (error) {
-      errorNode.textContent = ['observation_deletion_pending', 'observation_withdrawal_pending'].includes(error.code) ? t('observation_data_pending', 'Retrait en attente de confirmation par le serveur.') :
-        error.code === 'observation_account_required' || error.code === 'character_consent_required' ? t('observation_data_required', 'Activez le classement pour ce personnage et connectez Steam avant d’autoriser ce partage.') :
-        t('character_select_select_error', 'Impossible d’enregistrer ce choix. Réessayez.');
-    } finally { observationBusy = false; renderCharacterControls(); }
-  }
-  observationDialog.querySelector('[data-observation-no]').addEventListener('click', () => saveObservationConsent(false));
-  observationDialog.querySelector('[data-observation-yes]').addEventListener('click', () => saveObservationConsent(true));
   const eventReview = document.createElement('div'); eventReview.className = 'form_single online-event-review'; eventReview.hidden = true;
   eventReview.innerHTML = '<span class="form_single_left" data-online="online_conditions_label">Conditions du classement</span><div class="form_single_right"><button type="button" data-online="online_conditions_review">Consulter</button></div>';
   section.appendChild(eventReview);
@@ -310,6 +220,7 @@
     tab.click();
     const current = await settings();
     if (current && current.enabled === false && !participationNotice.hidden && !document.querySelector('dialog[open]')) showDialog(false);
+    else if (current && current.enabled === true && !participationNotice.hidden && !document.querySelector('dialog[open]')) characterChange.click();
   }
   participationNotice.addEventListener('click', openParticipationNotice);
   participationNotice.addEventListener('keydown', event => {
@@ -347,7 +258,7 @@
     fresh_consent_required:['online_server_consent_required','Acceptez de nouveau les conditions pour utiliser le classement public.'],
     invalid_statistics:['online_invalid_stats','Les statistiques ne peuvent pas être synchronisées.'],
     event_conflict:['online_event_conflict','Des événements ne peuvent pas être synchronisés. Les données restent locales ; contactez le support.'],
-    event_consent_required:['online_event_consent_required','Acceptez les nouvelles conditions pour reprendre la synchronisation du classement.'],
+    event_consent_required:['rich_data_queued','En attente de synchronisation'],
     server_update_required:['online_server_update_required','Le serveur du classement doit être mis à jour pour recevoir les combats.'],
     baseline_wait:['online_baseline_wait','Les statistiques seront reprises à la fin du combat en cours.'],
     baseline_conflict:['online_baseline_conflict','Les statistiques du serveur sont plus élevées que les statistiques locales. Les données sont conservées ; contactez le support.'],
@@ -365,7 +276,7 @@
     steam_cancel_pending:['online_delete_pending','Demande en attente : une nouvelle tentative sera effectuée au prochain démarrage.'],
     steam_remove_pending:['online_steam_remove_pending','Retrait du lien vers le profil Steam en attente de la prochaine synchronisation réussie.'],
     observation_withdrawal_pending:['observation_data_pending','Retrait en attente de confirmation par le serveur.'],
-    observation_identity_in_use:['observation_identity_in_use','Pour changer d’installation, retirez d’abord l’accord de partage des rencontres pour les personnages concernés et attendez la confirmation du retrait.'],
+    observation_identity_in_use:['observation_identity_in_use','Pour changer d’installation, désactivez la participation au classement des personnages concernés sur l’ancienne installation et attendez la confirmation.'],
     steam_login_required:['online_steam_login_required','Connectez votre compte Steam pour participer au classement.'],
     restart_required:['online_restart_required','Redémarrez le tracker pour activer ce réglage.'],
     deleted:['online_deleted','Données retirées du classement.'], disabled:['online_disabled','Participation désactivée.']
@@ -497,7 +408,7 @@
       invalid_code: ['online_steam_code_invalid', 'Code invalide ou expiré. Vérifiez-le ou recommencez la connexion.'],
       steam_account_history_conflict: ['steam_account_history_conflict', 'Ce compte Steam ne correspond pas à celui lié aux rencontres. Les rencontres sont conservées. Utilisez le compte précédent ou contactez l’assistance.'],
       observation_withdrawal_pending: ['observation_data_pending', 'Retrait en attente de confirmation par le serveur.'],
-      observation_identity_in_use: ['observation_identity_in_use', 'Pour changer d’installation, retirez d’abord l’accord de partage des rencontres pour les personnages concernés et attendez la confirmation du retrait.'],
+      observation_identity_in_use: ['observation_identity_in_use', 'Pour changer d’installation, désactivez la participation au classement des personnages concernés sur l’ancienne installation et attendez la confirmation.'],
       recovery_choose: ['online_recovery_choose', 'Choisissez une ancienne installation. Son ancien accès sera désactivé ; son score déjà publié sera conservé.'],
       recovery_empty: ['online_recovery_empty', 'Aucune autre installation publiée n’a été trouvée pour ce compte Steam.'],
       recovery_done: ['online_recovery_done', 'Installation récupérée. Les événements en attente seront envoyés à la prochaine synchronisation.']
@@ -649,7 +560,7 @@
   }
   async function settings(showCompleted = true) {
     const generation = ++settingsGeneration;
-    try { const s = await call('settings'); if (generation !== settingsGeneration) return null; observationConflictNotice.hidden = !(Number.isInteger(s.steam_observation_conflicts) && s.steam_observation_conflicts > 0); updateParticipationNotice(s); updateServerCooldown(s); transitionNonce = typeof s.transition_nonce === 'string' ? s.transition_nonce : ''; serverMove.hidden = s.migration_available !== true; serverConsentReview.hidden = s.server_consent_required !== true || s.transition_blocked === true; enabled = s.enabled; setRankingParticipation(enabled === true && s.server_consent_required !== true && s.event_consent_pending !== true); eventReview.hidden = s.server_consent_required === true || !(enabled && s.event_consent_pending); supportsObservation = s.steam_status_observe === true; if (typeof s.language_shared === 'boolean') languageAllowed = s.language_shared; pending = s.state === 'delete_pending'; steamCheck.checked = s.steam_consent === true; renderCharacterControls(); if (enabled && s.configured !== false && supportsObservation && s.server_consent_required !== true) refreshSteamConnection(); else { ++steamCheckGeneration; if (!enabled) steamConnection = 'disconnected'; else if (s.configured === false || s.server_consent_required === true) steamConnection = 'unavailable'; else if (s.state === 'success') steamConnection = 'connected'; else if (steamConnection === 'checking') steamConnection = 'unavailable'; renderSteamConnection(); } show(s.partial_identity === true ? 'partial_identity' : (s.transition_blocked === true ? 'server_transition_blocked' : (s.migration_available === true ? 'server_move_required' : (s.server_consent_required === true ? 'fresh_consent_required' : (enabled && s.configured === false ? 'not_configured' : (s.steam_remove_pending && s.state !== 'syncing' ? 'steam_remove_pending' : (!showCompleted && s.state === 'success' ? '' : s.state))))))); return s; } catch (_) { return null; }
+    try { const s = await call('settings'); if (generation !== settingsGeneration) return null; if (Number.isInteger(s.steam_observation_conflicts) && s.steam_observation_conflicts >= 0) observationConflictNotice.hidden = s.steam_observation_conflicts === 0; updateParticipationNotice(s); updateServerCooldown(s); transitionNonce = typeof s.transition_nonce === 'string' ? s.transition_nonce : ''; serverMove.hidden = s.migration_available !== true; serverConsentReview.hidden = s.server_consent_required !== true || s.transition_blocked === true; enabled = s.enabled; setRankingParticipation(enabled === true && s.server_consent_required !== true); eventReview.hidden = true; supportsObservation = s.steam_status_observe === true; if (typeof s.language_shared === 'boolean') languageAllowed = s.language_shared; pending = s.state === 'delete_pending'; steamCheck.checked = s.steam_consent === true; renderCharacterControls(); if (enabled && s.configured !== false && supportsObservation && s.server_consent_required !== true) refreshSteamConnection(); else { ++steamCheckGeneration; if (!enabled) steamConnection = 'disconnected'; else if (s.configured === false || s.server_consent_required === true) steamConnection = 'unavailable'; else if (s.state === 'success') steamConnection = 'connected'; else if (steamConnection === 'checking') steamConnection = 'unavailable'; renderSteamConnection(); } show(s.partial_identity === true ? 'partial_identity' : (s.transition_blocked === true ? 'server_transition_blocked' : (s.migration_available === true ? 'server_move_required' : (s.server_consent_required === true ? 'fresh_consent_required' : (enabled && s.configured === false ? 'not_configured' : (s.steam_remove_pending && s.state !== 'syncing' ? 'steam_remove_pending' : (!showCompleted && s.state === 'success' ? '' : s.state))))))); return s; } catch (_) { return null; }
   }
   async function watchSync(s) {
     show(s.state);
@@ -717,6 +628,7 @@
     if (!disabling) document.getElementById('online_dialog_text').textContent += ' ' + t('online_steam_login_required', 'Connectez votre compte Steam pour participer au classement.') + ' ' + t('online_steam_identity_consent', 'Le serveur conserve votre identifiant Steam vérifié. La publication du lien vers votre profil Steam est facultative.');
     if (!disabling) document.getElementById('online_dialog_text').textContent += ' ' + t('online_event_notice', 'Les débuts et résultats des combats, leur mode et leur date sont envoyés au serveur pour calculer le classement. Les anciens scores déjà publiés ne sont pas vérifiés. Les événements sont conservés jusqu’au retrait du profil.');
     if (!disabling) document.getElementById('online_dialog_text').textContent += ' ' + t('online_event_new_only', 'Les statistiques locales existantes seront aussi envoyées au classement. Les nouveaux combats seront ensuite synchronisés.');
+    if (!disabling) document.getElementById('online_dialog_text').textContent += ' ' + t('rich_data_details', 'Avec votre accord, le serveur reçoit pour ce personnage sa classe de départ, son niveau, l’identifiant de son arme et son temps de jeu, ainsi que la version et le type de compilation du tracker. Ces informations pourront servir aux futures fonctionnalités du site.') + ' ' + t('observation_data_details', 'Avec votre accord pour ce personnage, le site pourra publier les SteamID et pseudos des joueurs rencontrés, leurs rôles, événements et résultats, l’hôte, la date, la durée et le ping moyen disponibles. Leurs noms en jeu et pays estimés disponibles peuvent aussi être publiés.') + ' ' + t('observation_data_future_only', 'Seules les nouvelles rencontres observées après votre accord pourront être envoyées. Les rencontres antérieures ne seront pas envoyées rétroactivement.');
     if (!disabling) document.getElementById('online_dialog_text').textContent += ' ' + t('online_player_content_risk', 'Les pseudonymes et avatars sont fournis par les joueurs. Malgré une modération manuelle, des contenus choquants ou inappropriés peuvent apparaître. La nudité et la violence explicite sont interdites ; signale tout contenu sur Discord.');
     document.getElementById('online_cancel').textContent = t('online_cancel','Annuler');
     document.getElementById('online_keep').textContent = t('online_keep','Conserver les données');
@@ -800,7 +712,7 @@
     try {
       const s = await call('settings', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({enabled:false, remove:false})});
       updateParticipationNotice(s);
-      enabled = s.enabled; setRankingParticipation(enabled === true && s.server_consent_required !== true && s.event_consent_pending !== true); ++steamCheckGeneration; steamConnection = 'disconnected'; renderSteamConnection();
+      enabled = s.enabled; setRankingParticipation(enabled === true && s.server_consent_required !== true); ++steamCheckGeneration; steamConnection = 'disconnected'; renderSteamConnection();
       renderCharacterControls(); show(s.state);
     } catch (_) { show('offline'); }
   }
@@ -820,7 +732,7 @@
         await settings();
         return;
       }
-      updateParticipationNotice(s); transitionNonce = typeof s.transition_nonce === 'string' ? s.transition_nonce : ''; serverConsentReview.hidden = s.server_consent_required !== true; enabled = s.enabled; setRankingParticipation(enabled === true && s.server_consent_required !== true && s.event_consent_pending !== true); eventReview.hidden = s.server_consent_required === true || !(enabled && s.event_consent_pending); if (turnOn) languageAllowed = true; else if (typeof s.language_shared === 'boolean') languageAllowed = s.language_shared; pending = s.state === 'delete_pending'; steamCheck.checked = s.steam_consent === true; renderSteamConnection(); renderCharacterControls(); show(s.state);
+      updateParticipationNotice(s); transitionNonce = typeof s.transition_nonce === 'string' ? s.transition_nonce : ''; serverConsentReview.hidden = s.server_consent_required !== true; enabled = s.enabled; setRankingParticipation(enabled === true && s.server_consent_required !== true); eventReview.hidden = true; if (turnOn) languageAllowed = true; else if (typeof s.language_shared === 'boolean') languageAllowed = s.language_shared; pending = s.state === 'delete_pending'; steamCheck.checked = s.steam_consent === true; renderSteamConnection(); renderCharacterControls(); show(s.state);
       if (turnOn) connectSteam(popup); else if (remove) sync();
     } catch (error) { if (popup) popup.close(); if (['pending_events', 'active_match', 'pending_operations', 'invalid_data', 'tracking_running'].includes(error.message)) { dialog.close(); noticeAllowed = true; show('server_transition_blocked'); } else if (['character_consent_initialization_required', 'observation_withdrawal_pending', 'observation_identity_in_use'].includes(error.message)) { dialog.close(); noticeAllowed = true; show(error.message); } else if (error.message === 'fresh_consent_required') { dialog.close(); await settings(); } else if (turnOn && generation === loginGeneration) steamStep(error.message === 'not_configured' ? 'not_configured' : 'offline'); else show(pending ? 'delete_pending' : 'offline'); }
   }
@@ -1245,7 +1157,7 @@
   }).catch(() => {});
   const initialSettings = settings(false);
   initialSettings.then(s => {
-    if (s && (s.language_consent_pending || s.event_consent_pending)) setTimeout(() => { if (enabled && !document.querySelector('dialog[open]')) showDialog(false, true); }, 1000);
+    if (s && s.language_consent_pending) setTimeout(() => { if (enabled && !document.querySelector('dialog[open]')) showDialog(false, true); }, 1000);
     if (s && s.state === 'syncing' && !busy) {
       busy = true;
       watchSync(s).catch(() => show('offline')).finally(() => { busy = false; });

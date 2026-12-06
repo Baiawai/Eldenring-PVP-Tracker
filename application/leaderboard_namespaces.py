@@ -39,6 +39,7 @@ USER_TABLES = frozenset({
     'leaderboard_baseline_state',
     'leaderboard_baseline_events',
     'leaderboard_character_consent',
+    'leaderboard_character_bundle',
     'leaderboard_character_consent_migration',
     'leaderboard_character_withdrawn_events',
     'leaderboard_character_submitted_matches',

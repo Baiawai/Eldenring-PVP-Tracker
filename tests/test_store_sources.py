@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class StoreSourceTests(unittest.TestCase):
     def test_store_entry_binds_production_namespace_before_data_initialization(self):
         with tempfile.TemporaryDirectory(prefix='store-source-test-') as tmp:
-            staged = prepare(ROOT, Path(tmp) / 'source')
+            staged = prepare(ROOT, Path(tmp) / 'source', diagnostic=True)
             entry = (staged / 'ELDENRING_Tracker.py').read_text(encoding='utf-8')
             prefix = entry[:entry.index('# Give visual feedback')]
             namespace = {'__name__': '__main__'}
@@ -39,6 +39,7 @@ class StoreSourceTests(unittest.TestCase):
             self.assertFalse((modules / 'tools').exists())
             self.assertFalse((modules / 'steam_game_launch.py').exists())
             self.assertFalse((modules / 'steam_launch_wrapper.py').exists())
+            self.assertFalse((modules / 'store_smoke.py').exists())
             banned = ('127.0.0.1:8000', 'localhost:8000', 'elden-tracker-test.localhost',
                       'ELDEN_TRACKER_LOCAL_TEST', 'leaderboard-config.json', 'local-test-isolated.marker',
                       'local-test-steam-history-opt-in.json', 'local-test-steam-min-id.txt')
@@ -50,6 +51,34 @@ class StoreSourceTests(unittest.TestCase):
             entry = (staged / 'ELDENRING_Tracker.py').read_text(encoding='utf-8')
             self.assertIn('http://localhost:5000/', entry)
             self.assertIn('http://elden-tracker.localhost:5000/', entry)
+            self.assertNotIn('from unittest.mock import patch', entry)
+            self.assertNotIn('store_smoke', entry)
+
+    def test_release_rejects_smoke_argument_before_startup_and_data_access(self):
+        with tempfile.TemporaryDirectory(prefix='store-source-test-') as tmp:
+            staged = prepare(ROOT, Path(tmp) / 'source', scoped_observations=True)
+            entry = (staged / 'ELDENRING_Tracker.py').read_text(encoding='utf-8')
+            # The entire entry is compiled, but the early exit occurs before
+            # namespace activation, worker dispatch, database access or ports.
+            with patch.object(sys, 'argv', ['tracker.exe', '--distribution-smoke-test', 'result.json']), \
+                 patch('application.leaderboard_namespaces.activate') as activate:
+                with self.assertRaisesRegex(SystemExit, 'not available'):
+                    exec(compile(entry, '<store-release>', 'exec'), {'__name__': '__main__'})
+            activate.assert_not_called()
+
+    def test_diagnostic_source_keeps_isolated_smoke_checks_only_when_requested(self):
+        with tempfile.TemporaryDirectory(prefix='store-source-test-') as tmp:
+            staged = prepare(ROOT, Path(tmp) / 'source', scoped_observations=True, diagnostic=True)
+            entry = (staged / 'ELDENRING_Tracker.py').read_text(encoding='utf-8')
+            self.assertTrue((staged / 'application' / 'store_smoke.py').is_file())
+            self.assertIn("sys.argv[1] == '--distribution-smoke-test'", entry)
+            self.assertIn('store_smoke.ping_automatic_request', entry)
+            self.assertNotIn('Distribution diagnostics are not available in this build.', entry)
+
+    def test_invalid_diagnostic_flag_is_rejected(self):
+        with tempfile.TemporaryDirectory(prefix='store-source-test-') as tmp:
+            with self.assertRaisesRegex(ValueError, 'invalid Store source preparation'):
+                prepare(ROOT, Path(tmp) / 'source', diagnostic='yes')
 
     def test_refuses_nonempty_destination_without_modifying_it(self):
         with tempfile.TemporaryDirectory(prefix='store-source-test-') as tmp:

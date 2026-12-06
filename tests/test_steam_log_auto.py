@@ -39,7 +39,7 @@ class SteamLogAutoTests(unittest.TestCase):
         process = Mock(returncode=0)
         with patch.object(p.subprocess, 'Popen', return_value=process) as popen:
             self.assertTrue(p.activate(Path('steam.exe')))
-        self.assertEqual(popen.call_args.args[0], ['steam.exe', '-console', '+log_ipc', p.COMMAND_FILTER])
+        self.assertEqual(popen.call_args.args[0], ['steam.exe', '-silent', '-noconsole', '+log_ipc', p.COMMAND_FILTER])
         self.assertNotIn('shell', popen.call_args.kwargs)
         process.wait.assert_called_once_with(timeout=15)
 
@@ -47,15 +47,42 @@ class SteamLogAutoTests(unittest.TestCase):
         p = self.module
         handle = Mock()
         with patch.object(p.subprocess, 'Popen', side_effect=ctypes.WinError(740)), \
+             patch.object(p.pythoncom, 'CoInitializeEx') as initialize, \
+             patch.object(p.pythoncom, 'CoUninitialize') as uninitialize, \
              patch.object(p.shell, 'ShellExecuteEx', return_value={'hProcess': handle}) as launch, \
              patch.object(p.win32event, 'WaitForSingleObject', return_value=p.win32event.WAIT_OBJECT_0), \
              patch.object(p.win32process, 'GetExitCodeProcess', return_value=0):
             self.assertIs(p.activate(Path('steam.exe')), True)
         self.assertEqual(launch.call_args.kwargs['lpVerb'], 'runas')
         self.assertEqual(launch.call_args.kwargs['lpParameters'],
-                         p.subprocess.list2cmdline(['-console', '+log_ipc', p.COMMAND_FILTER]))
+                         p.subprocess.list2cmdline(['-silent', '-noconsole', '+log_ipc', p.COMMAND_FILTER]))
         self.assertEqual(launch.call_args.kwargs['nShow'], p.win32con.SW_HIDE)
+        initialize.assert_called_once_with(p.pythoncom.COINIT_APARTMENTTHREADED | p.pythoncom.COINIT_DISABLE_OLE1DDE)
+        uninitialize.assert_called_once_with()
         handle.Close.assert_called_once()
+
+    def test_com_failure_does_not_launch_or_uninitialize_an_uninitialized_apartment(self):
+        p = self.module
+        error = p.pywintypes.com_error(-2147417850, 'not for diagnostics', None, None)
+        with patch.object(p.pythoncom, 'CoInitializeEx', side_effect=error), \
+             patch.object(p.pythoncom, 'CoUninitialize') as uninitialize, \
+             patch.object(p.shell, 'ShellExecuteEx') as launch:
+            self.assertFalse(p._activate_elevated(Path('steam.exe')))
+        launch.assert_not_called()
+        uninitialize.assert_not_called()
+        self.assertEqual(p.diagnostic_detail(), {'stage': 'com', 'reason': 'failed', 'code': 2147549446})
+
+    def test_shell_activation_runs_in_a_com_apartment_and_uninitializes_afterward(self):
+        p = self.module
+        order = []
+        handle = Mock()
+        with patch.object(p.pythoncom, 'CoInitializeEx', side_effect=lambda flags: order.append('initialize')), \
+             patch.object(p.pythoncom, 'CoUninitialize', side_effect=lambda: order.append('uninitialize')), \
+             patch.object(p.shell, 'ShellExecuteEx', side_effect=lambda **kwargs: order.append('launch') or {'hProcess':handle}), \
+             patch.object(p.win32event, 'WaitForSingleObject', return_value=p.win32event.WAIT_OBJECT_0), \
+             patch.object(p.win32process, 'GetExitCodeProcess', return_value=0):
+            self.assertTrue(p._activate_elevated(Path('steam.exe')))
+        self.assertEqual(order, ['initialize', 'launch', 'uninitialize'])
 
     def test_refused_elevation_does_not_prompt_again_for_same_session(self):
         p = self.module
@@ -121,6 +148,23 @@ class SteamLogAutoTests(unittest.TestCase):
             self.assertFalse(p._activate_elevated(Path('steam.exe')))
         get_exit.assert_not_called()
         handle.Close.assert_called_once()
+        self.assertEqual(p.diagnostic_detail(), {'stage': 'elevation', 'reason': 'timeout', 'code': None})
+
+    def test_failed_launch_records_only_a_numeric_error_not_the_executable_path(self):
+        p = self.module
+        error = FileNotFoundError(2, 'private path must not appear', 'C:/private/steam.exe')
+        with patch.object(p.subprocess, 'Popen', side_effect=error), \
+             patch.object(p.logging, 'getLogger') as logger:
+            self.assertIs(p.activate(Path('C:/private/steam.exe')), p._NOT_STARTED)
+        self.assertEqual(p.diagnostic_detail(), {'stage': 'launch', 'reason': 'failed', 'code': 2})
+        self.assertNotIn('private', str(logger.mock_calls))
+
+    def test_nonzero_process_exit_records_the_numeric_exit_status(self):
+        p = self.module
+        process = Mock(returncode=17)
+        with patch.object(p.subprocess, 'Popen', return_value=process):
+            self.assertFalse(p.activate(Path('steam.exe')))
+        self.assertEqual(p.diagnostic_detail(), {'stage': 'process', 'reason': 'exit_nonzero', 'code': 17})
 
     def test_only_failure_before_process_creation_is_definitely_not_started(self):
         p = self.module
@@ -156,6 +200,17 @@ class SteamLogAutoTests(unittest.TestCase):
                 p._worker(lambda: True)
         session.assert_not_called()
         activate.assert_not_called()
+
+    def test_running_steam_is_required_before_silent_request(self):
+        p = self.module
+        with patch.object(p, 'get_enabled', return_value=True), \
+             patch.object(p, 'steam_session', return_value=None), \
+             patch.object(p, 'activate') as activate, \
+             patch.object(p._wake, 'wait', side_effect=StopIteration):
+            with self.assertRaises(StopIteration):
+                p._worker(lambda: True)
+        activate.assert_not_called()
+        self.assertEqual(p.status(), 'waiting_steam')
 
     def test_explicit_retry_is_coalesced_and_respects_cooldown(self):
         p = self.module

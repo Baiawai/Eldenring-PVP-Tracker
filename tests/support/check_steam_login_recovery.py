@@ -35,11 +35,15 @@ with tempfile.TemporaryDirectory(prefix='tracker-steam-login-test-', ignore_clea
             browser = playwright.chromium.launch(executable_path=str(CHROME), headless=True)
             context = browser.new_context()
             context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url + '/') else route.abort())
-            state = {'login': 0, 'status': 0, 'conflicts': 2, 'partial_identity': False}
-            context.route('**/online-leaderboard/settings', lambda route: route.fulfill(json={
-                'enabled': True, 'configured': True, 'state': 'steam_login_required',
-                'steam_status_observe': True, 'steam_consent': False,
-                'steam_observation_conflicts': state['conflicts'], 'partial_identity': state['partial_identity']}))
+            state = {'login': 0, 'status': 0, 'conflicts': 2, 'partial_identity': False, 'settings': 0}
+            def settings(route):
+                state['settings'] += 1
+                route.fulfill(json={
+                    'enabled': True, 'configured': True, 'state': 'steam_login_required',
+                    'steam_status_observe': True, 'steam_consent': False,
+                    'steam_observation_conflicts': state['conflicts'], 'partial_identity': state['partial_identity']})
+            context.route('**/online-leaderboard/settings', settings)
+            context.route('**/online-leaderboard/sync', lambda route: route.fulfill(json={'state':'success'}))
             def status(route):
                 state['status'] += 1
                 if state['login']:
@@ -74,6 +78,18 @@ with tempfile.TemporaryDirectory(prefix='tracker-steam-login-test-', ignore_clea
             assert bounds['x'] >= 0 and bounds['x'] + bounds['width'] <= 321, bounds
             assert notice.evaluate('(node) => node.scrollWidth <= node.clientWidth + 1')
             page.set_viewport_size({'width': 700, 'height': 850})
+            # A temporary inability to read the conflict count is not evidence
+            # that an earlier warning has been resolved. Keep the last known
+            # state when a fresh settings response contains null.
+            state['conflicts'] = None
+            previous_requests = state['settings']
+            page.evaluate("() => { localStorage.removeItem('tracker.leaderboard.last-sync-at'); document.querySelector('#menu_button_multi').click(); }")
+            for _ in range(100):
+                if state['settings'] > previous_requests:
+                    break
+                page.wait_for_timeout(100)
+            assert state['settings'] > previous_requests, state
+            assert not notice.evaluate('(node) => node.hidden')
             state['conflicts'] = 0
             page.reload(wait_until='load')
             page.wait_for_function("() => document.querySelector('#online_enabled') && document.querySelector('#online_steam_state').dataset.state === 'unavailable'", timeout=20000)

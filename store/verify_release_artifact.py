@@ -15,6 +15,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from application.version import APP_VERSION
+from store.static_assets import EXCLUDED_STATIC_ASSETS
+from store.local_data_assets import EXCLUDED_LOCAL_DATA
 
 NS = {'m': 'http://schemas.microsoft.com/appx/manifest/foundation/windows10',
       'desktop': 'http://schemas.microsoft.com/appx/manifest/desktop/windows10'}
@@ -57,7 +59,7 @@ DEVELOPMENT_ENDPOINTS = (
 )
 DEVELOPMENT_MODULES = frozenset((
     'application.local_test', 'application.steam_observation_sync',
-    'application.tools',
+    'application.tools', 'application.store_smoke',
 ))
 STORE_OBSERVATION_MODULES = frozenset((
     'application.store_observation_policy', 'application.steam_observation_export',
@@ -121,6 +123,12 @@ def verify(path, expected_identity=None, expected_publisher=None):
         missing = sorted(set(REQUIRED) - names)
         if missing:
             raise ValueError('Missing required package files: ' + ', '.join(missing))
+        excluded_static = {'_internal/static/' + name.casefold() for name in EXCLUDED_STATIC_ASSETS}
+        if any(name.casefold() in excluded_static for name in names):
+            raise ValueError('Unused development static asset in Store package')
+        excluded_local_data = {'_internal/application/' + name.casefold() for name in EXCLUDED_LOCAL_DATA}
+        if any(name.casefold() in excluded_local_data for name in names):
+            raise ValueError('Development-only locale or GeoIP data in Store package')
         private = []
         for name in names:
             lower = name.lower()

@@ -60,6 +60,42 @@ class ReleaseVersionTests(unittest.TestCase):
             self.assertFalse(output.exists())
             self.assertFalse(work.exists())
 
+    def test_diagnostic_build_requires_isolated_explicit_directories_and_no_msix(self):
+        build = ROOT / 'store' / 'build.ps1'
+        for arguments in (['-Diagnostic'], ['-Diagnostic', '-ExecutableOnly']):
+            with self.subTest(arguments=arguments):
+                result = subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass',
+                                         '-File', str(build), *arguments], cwd=ROOT,
+                                        capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Diagnostic builds require', result.stderr)
+        with tempfile.TemporaryDirectory() as directory:
+            output, work = Path(directory) / 'output', Path(directory) / 'work'
+            result = subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass',
+                                     '-File', str(build), '-Diagnostic', '-OutputDir', str(output),
+                                     '-WorkDir', str(work)], cwd=ROOT, capture_output=True,
+                                    text=True, timeout=30)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Diagnostic builds require', result.stderr)
+            self.assertFalse(output.exists())
+            self.assertFalse(work.exists())
+
+    def test_diagnostic_build_refuses_existing_directories(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'output'
+            output.mkdir()
+            marker = output / 'preserve.txt'
+            marker.write_text('keep', encoding='utf-8')
+            work = Path(directory) / 'work'
+            result = subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass',
+                                     '-File', str(ROOT / 'store' / 'build.ps1'), '-Diagnostic',
+                                     '-ExecutableOnly', '-OutputDir', str(output), '-WorkDir', str(work)],
+                                    cwd=ROOT, capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Diagnostic build directories must not already exist', result.stderr)
+            self.assertEqual(marker.read_text(encoding='utf-8'), 'keep')
+            self.assertFalse(work.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

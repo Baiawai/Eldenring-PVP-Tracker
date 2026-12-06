@@ -30,6 +30,18 @@ def check(browser, url, store):
     context.route('**/steam-peers', lambda route: route.fulfill(json={
         'status': 'active', 'enabled': True, 'ping_mode': ping['mode'], 'peers': []}))
     context.route('**/steam-ping', lambda route: route.fulfill(json={'request': 'success'}))
+    context.route('**/characters/status', lambda route: route.fulfill(json={
+        'state': 'ready', 'selected': {'id': '5a2f5355-3ff2-4b20-85a6-3f12742384c1', 'name': 'Fictif'},
+        'characters': [], 'requires_selection': False, 'legacy_association_required': False,
+        'tracking_active': False, 'change_blocked': False}))
+    context.route('**/character-data-scope-status', lambda route: route.fulfill(json={'supported': False}))
+    def init(route):
+        response = route.fetch()
+        body = response.json()
+        if response.ok and 'character_id' in body:
+            body['character_id'] = '5a2f5355-3ff2-4b20-85a6-3f12742384c1'
+        route.fulfill(response=response, json=body)
+    context.route('**/init?**', init)
     page = context.new_page()
     try:
         page.goto(url, wait_until='load')
@@ -39,21 +51,15 @@ def check(browser, url, store):
         button = page.locator('#steam_ping_activate')
         help_text = page.locator('#steam_ping_help')
         status = page.locator('#steam_ping_status')
-        if store:
-            assert button.is_hidden()
-            assert help_text.get_attribute('hidden') is not None
-            page.wait_for_function("() => document.querySelector('#steam_ping_status').textContent.includes('Steam')")
-            assert 'administrateur' not in status.text_content().lower()
-            # A stale page can dispatch an old manual action even though the
-            # Store button is hidden. The next steam_only update must clear
-            # the pending admin prompt without waiting for the 30 s timeout.
-            ping['mode'] = 'steam_only'
-            button.evaluate("node => node.dispatchEvent(new MouseEvent('click', {bubbles:true}))")
-            page.wait_for_function("() => document.querySelector('#steam_ping_status').textContent === window.uiT('steam_ping_requesting', 'Confirme la demande administrateur Windows.')")
-            page.wait_for_function("() => document.querySelector('#steam_ping_status').textContent === window.uiT('steam_ping_steam_only', 'Le ping Steam est affiché lorsqu’il est disponible.')", timeout=10000)
-        else:
-            assert button.is_visible()
-            assert help_text.get_attribute('hidden') is None
+        assert button.is_visible()
+        assert help_text.get_attribute('hidden') is None
+        button.click()
+        page.wait_for_function("() => document.querySelector('#steam_ping_status').textContent === window.uiT('steam_ping_requesting', 'Confirme la demande administrateur Windows.')")
+        # If elevation is denied the UI keeps a retry control and reports the
+        # fallback rather than hiding the status in the Store build.
+        ping['mode'] = 'denied'
+        page.wait_for_function("() => document.querySelector('#steam_ping_status').textContent === window.uiT('steam_ping_denied', 'Autorisation administrateur refusée ou mesure indisponible.')", timeout=10000)
+        assert button.is_visible()
         print('Store ping UI:' if store else 'Development ping UI:', 'passed')
     finally:
         context.close()

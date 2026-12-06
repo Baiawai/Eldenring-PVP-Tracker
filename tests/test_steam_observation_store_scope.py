@@ -75,8 +75,28 @@ class StoreObservationScopeTests(unittest.TestCase):
         self.assertEqual(captured['character_id'], self.owner)
         self.assertIsNone(steam_observation_store_scope.capture_on_connection(self.db, self.ns, settings_schema='bad;schema'))
 
+    def test_bundle_consent_never_transfers_to_another_installation(self):
+        # A standalone legacy consent has no bundle row and remains valid.
+        self.assertIsNotNone(steam_observation_store_scope.capture_on_connection(self.db, self.ns))
+        self.db.execute('CREATE TABLE leaderboard_character_bundle '
+                        '(character_id TEXT PRIMARY KEY, version TEXT, server TEXT, installation TEXT)')
+        self.db.execute('INSERT INTO leaderboard_character_bundle VALUES (?,?,?,?)',
+                        (self.owner, 'ranking-bundle-v1', 'https://eldenringpvp.com', None))
+        self.assertIsNone(steam_observation_store_scope.capture_on_connection(self.db, self.ns))
+        self.db.execute('UPDATE leaderboard_character_bundle SET installation=?', (str(uuid.uuid4()),))
+        self.assertIsNone(steam_observation_store_scope.capture_on_connection(self.db, self.ns))
+        self.db.execute('UPDATE leaderboard_character_bundle SET installation=?', (self.installation,))
+        self.assertIsNotNone(steam_observation_store_scope.capture_on_connection(self.db, self.ns))
+        self.db.execute("UPDATE leaderboard_character_bundle SET version='unknown'")
+        self.assertIsNone(steam_observation_store_scope.capture_on_connection(self.db, self.ns))
+
     def test_temporary_database_failure_is_retryable_without_inventing_consent(self):
         with patch('application.character_data_scope.current_character_on_connection',
+                   side_effect=sqlite3.OperationalError('database is locked')):
+            self.assertIsNone(steam_observation_store_scope.capture_on_connection(self.db, self.ns))
+            with self.assertRaises(sqlite3.OperationalError):
+                steam_observation_store_scope.capture_on_connection(self.db, self.ns, retry_database_errors=True)
+        with patch('application.character_bundle_consent.allows_identity',
                    side_effect=sqlite3.OperationalError('database is locked')):
             self.assertIsNone(steam_observation_store_scope.capture_on_connection(self.db, self.ns))
             with self.assertRaises(sqlite3.OperationalError):

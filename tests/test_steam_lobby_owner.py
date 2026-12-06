@@ -201,7 +201,7 @@ class LobbyOwnerTransportTests(unittest.TestCase):
             'BeginAuthSession', 'EndAuthSession', 'LeaveLobby',
             'SendClanChatMessage', 'GetLobbyOwner'})
 
-    def test_helper_snapshot_transports_boolean_for_store_without_elevation(self):
+    def test_helper_snapshot_transports_boolean_for_store_before_elevation(self):
         tracking = load_peer_tracking()
         stream = io.StringIO('{"status":"active","ping_mode":"admin_required",'
                              '"lobby_owner_observed":true,"lobby_owner_seen_at":200,"peers":['
@@ -218,7 +218,7 @@ class LobbyOwnerTransportTests(unittest.TestCase):
              patch.object(tracking.time, 'sleep', side_effect=StopIteration):
             with self.assertRaises(StopIteration):
                 tracking._worker()
-        self.assertEqual(tracking._snapshot['ping_mode'], 'steam_only')
+        self.assertEqual(tracking._snapshot['ping_mode'], 'admin_required')
         self.assertIs(tracking._snapshot['lobby_owner_observed'], True)
         self.assertEqual(tracking._snapshot['lobby_owner_seen_at'], 200)
         self.assertEqual([peer['lobby_owner'] for peer in tracking._snapshot['peers']], [True, False])

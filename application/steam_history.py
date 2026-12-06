@@ -1659,6 +1659,8 @@ def _fight_state(sid, state, mode, namespace=None, *, preserve_first_seen=False)
         item = {key:value for key,value in state['steam'].items()
                 if key not in ('outcome', 'tracker_outcome', 'tracker_outcome_scope', 'match_date', 'match_at_utc', 'result_scope', 'peer_role', 'peer_role_basis', '_peer_role_scope', 'session_host', 'session_host_basis', 'session_host_peer_id', '_session_host_peer_event_id', '_session_host_scope', 'session_duration_seconds', '_session_duration_scope', 'average_ping_ms', '_average_ping_scope', 'participant_results', '_participant_results_scope', 'invasion_participant_results', '_invasion_participant_results_scope', 'pvp_events', '_pvp_events_scope', '_pvp_event_subject_refs', '_pvp_event_host_refs', 'local_pvp_events', '_local_pvp_events_scope', '_local_pvp_event_subject_refs', '_local_pvp_event_host_refs', '_pvp_managed', '_pvp_outcome_event_id')}
         item.pop('_average_ping_sample_count', None)
+        # A revocation belongs to the old encounter, not to this peer forever.
+        item.pop('_session_host_revoked', None)
         item.pop('game_names', None)
         item.pop('game_names_scope', None)
         item.pop('_shared_game_names', None)

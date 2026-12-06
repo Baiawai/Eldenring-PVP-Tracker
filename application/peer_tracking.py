@@ -22,6 +22,7 @@ import win32event
 import win32file
 import win32pipe
 import pywintypes
+import pythoncom
 from win32com.shell import shell, shellcon
 from contextlib import closing
 from pathlib import Path
@@ -40,7 +41,7 @@ _started = False
 _process = None
 _command_writer = None
 _command_lock = threading.Lock()
-_snapshot = {'status': 'starting', 'ping_mode': 'steam_only' if STORE_BUILD else 'admin_required', 'peers': []}
+_snapshot = {'status': 'starting', 'ping_mode': 'admin_required', 'peers': []}
 _last_snapshot_at = None
 _SNAPSHOT_TIMEOUT_SECONDS = 30.0
 _WATCHDOG_INTERVAL_SECONDS = 1.0
@@ -49,6 +50,7 @@ _first_peer_wait_until = None
 _first_peer_observed_at = None
 _ask_elevation = False
 _auto_ping_pending = False
+_upgrade_job = None
 _last_elevation_failure = None
 _seed_ids = []
 _observer = None
@@ -296,7 +298,11 @@ def _diagnostic():
         if log == 'receiving' and (_log_receiving_until is None or time.monotonic() >= _log_receiving_until):
             log = 'waiting'
     auto = sys.modules.get('application.steam_log_auto')
-    return {'log': log, 'auto': auto.status() if auto is not None else 'unknown'}
+    result = {'log': log, 'auto': auto.status() if auto is not None else 'unknown'}
+    detail = getattr(auto, 'diagnostic_detail', None)
+    if callable(detail):
+        result['auto_detail'] = detail()
+    return result
 
 def _valid_active_peer_list(peers):
     """Reject malformed raw snapshots before sanitizing can turn them empty."""
@@ -319,7 +325,7 @@ def enabled():
     return bool(row[0]) if row else True
 
 def set_enabled(value):
-    global _ask_elevation, _auto_ping_pending
+    global _ask_elevation, _auto_ping_pending, _upgrade_job
     with closing(sqlite3.connect(database_setting, timeout=10)) as db:
         db.execute('CREATE TABLE IF NOT EXISTS steam_peers_setting (id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL)')
         db.execute('INSERT OR REPLACE INTO steam_peers_setting(id,enabled) VALUES(1,?)', (int(value),))
@@ -328,6 +334,9 @@ def set_enabled(value):
         with _lock:
             _ask_elevation = False
             _auto_ping_pending = False
+            job, _upgrade_job = _upgrade_job, None
+        if job is not None:
+            job.cancel()
 
 def _steam_path():
     try:
@@ -375,8 +384,6 @@ def _publish_locked(status, peers, ping_mode, lobby_owner_observed,
                     lobby_owner_departed_revision, lobby_owner_departed_at,
                     lobby_owner_expired_revision, lobby_owner_expired_at):
     global _snapshot, _last_snapshot_at, _first_peer_wait_until, _first_peer_observed_at
-    if STORE_BUILD:
-        ping_mode = 'steam_only'
     owner_observed = status == 'active' and lobby_owner_observed is True
     owner_seen_at = _owner_seen_time(lobby_owner_seen_at) if owner_observed else None
     owner_is_local = (lobby_owner_is_local if owner_seen_at is not None and
@@ -484,22 +491,13 @@ def activate_ping():
     global _ask_elevation, _auto_ping_pending, _seed_ids, _last_elevation_failure
     if not enabled() or not ctypes.windll.user32.FindWindowW(None, 'ELDEN RING™'):
         return False
-    if STORE_BUILD:
-        snapshot()
-        return True
     with _lock:
-        if _snapshot.get('ping_mode') in ('active', 'requesting') or _ask_elevation:
+        if _snapshot.get('ping_mode') in ('active', 'requesting') or _ask_elevation or _upgrade_job is not None:
             return True
         _ask_elevation = True
         _auto_ping_pending = False
         _last_elevation_failure = None
         _seed_ids = [p['id'] for p in _snapshot.get('peers', []) if p.get('id', '').isdigit()][:16]
-        process = _process
-    if process and process.poll() is None:
-        try:
-            process.terminate()
-        except OSError:
-            pass
     return True
 
 
@@ -509,30 +507,26 @@ def request_auto_ping():
     if not enabled():
         return False
     snapshot()  # Start the supervisor even if the page has not requested its status.
-    if STORE_BUILD:
-        return True
     with _lock:
-        if _snapshot.get('ping_mode') in ('active', 'requesting') or _ask_elevation:
+        if _snapshot.get('ping_mode') in ('active', 'requesting') or _ask_elevation or _upgrade_job is not None:
             return True
         _ask_elevation = True
         _auto_ping_pending = True
         _last_elevation_failure = None
         _seed_ids = [p['id'] for p in _snapshot.get('peers', []) if p.get('id', '').isdigit()][:16]
-        process = _process
-    if process and process.poll() is None:
-        try:
-            process.terminate()
-        except OSError:
-            pass
     return True
 
 
 def cancel_auto_ping():
-    global _ask_elevation, _auto_ping_pending
+    global _ask_elevation, _auto_ping_pending, _upgrade_job
+    job = None
     with _lock:
         if _auto_ping_pending:
             _ask_elevation = False
             _auto_ping_pending = False
+            job, _upgrade_job = _upgrade_job, None
+    if job is not None:
+        job.cancel()
 
 
 def open_profile(steam_id, allow_historical=False):
@@ -560,13 +554,23 @@ def _elevated_stream(log_path, seeds=()):
             win32pipe.PIPE_TYPE_BYTE | win32pipe.PIPE_READMODE_BYTE | win32pipe.PIPE_NOWAIT | 8,
             1, 65536, 65536, 0, None)
     handle = make_pipe(name)
-    command_handle = make_pipe(name + '-cmd')
+    try:
+        command_handle = make_pipe(name + '-cmd')
+    except Exception:
+        handle.Close()
+        raise
     process_handle = None
     try:
         parameters = subprocess.list2cmdline([str(log_path), str(os.getpid()), name, ','.join(seeds)])
-        launched = shell.ShellExecuteEx(fMask=shellcon.SEE_MASK_NOCLOSEPROCESS,
-            lpVerb='runas', lpFile=str(HELPER), lpParameters=parameters,
-            lpDirectory=str(HELPER.parent), nShow=win32con.SW_HIDE)
+        # This request runs on a Python-created worker thread. ShellExecuteEx
+        # may invoke COM shell extensions, so initialize the thread's own STA.
+        pythoncom.CoInitializeEx(pythoncom.COINIT_APARTMENTTHREADED | pythoncom.COINIT_DISABLE_OLE1DDE)
+        try:
+            launched = shell.ShellExecuteEx(fMask=shellcon.SEE_MASK_NOCLOSEPROCESS,
+                lpVerb='runas', lpFile=str(HELPER), lpParameters=parameters,
+                lpDirectory=str(HELPER.parent), nShow=win32con.SW_HIDE)
+        finally:
+            pythoncom.CoUninitialize()
         process_handle = launched['hProcess']
         deadline = time.monotonic() + 20
         for pipe_handle in (handle, command_handle):
@@ -595,8 +599,148 @@ def _elevated_stream(log_path, seeds=()):
         raise
 
 
+def _close_elevated_resources(resources):
+    """Stop an unused elevated helper and close only handles owned by us."""
+    if resources is None:
+        return
+    stream, process, commands = resources
+    try:
+        win32process.TerminateProcess(process, 0)
+    except (OSError, pywintypes.error, TypeError):
+        pass
+    for handle in (commands, stream, process):
+        try:
+            handle.Close() if hasattr(handle, 'Close') else handle.close()
+        except (OSError, pywintypes.error, ValueError):
+            pass
+
+
+class _ElevationAttempt:
+    """Read only ping metrics; the ordinary reader owns all peer evidence."""
+    _STALE_SECONDS = 5.0
+
+    def __init__(self, path, seeds):
+        self._path, self._seeds = path, seeds
+        self._lock = threading.Lock()
+        self._resources = None
+        self._failure = None
+        self._finished = False
+        self._cancelled = False
+        self._connected_at = None
+        self._last_line_at = None
+        self._active = False
+        self._current_ids = set()
+        self._retired_ids = set()
+        self._metrics = {}
+        self._thread = threading.Thread(target=self._run, name='steam-ping-elevation', daemon=True)
+
+    def start(self):
+        with self._lock:
+            if self._cancelled:
+                return False
+            self._thread.start()
+        return True
+
+    def _run(self):
+        resources = None
+        registered = False
+        try:
+            with self._lock:
+                if self._cancelled:
+                    return
+            resources = _elevated_stream(self._path, self._seeds)
+            with self._lock:
+                if self._cancelled:
+                    return
+                self._resources = resources
+                registered = True
+                self._connected_at = time.monotonic()
+            for line in resources[0]:
+                try:
+                    message = json.loads(line)
+                except (ValueError, TypeError):
+                    continue
+                if not self._observe(message):
+                    return
+            raise OSError('Elevated ping helper stopped')
+        except Exception as error:
+            with self._lock:
+                if not self._cancelled:
+                    self._failure = 'denied' if getattr(error, 'winerror', None) == 1223 else 'unavailable'
+                    self._finished = True
+        finally:
+            with self._lock:
+                if resources is not None and self._resources is resources:
+                    self._resources = None
+                elif resources is not None and registered and self._cancelled:
+                    # cancel() already owns and closed the connected handles.
+                    resources = None
+            if resources is not None:
+                _close_elevated_resources(resources)
+
+    def _observe(self, message):
+        if (isinstance(message, dict) and message.get('status') == 'active' and
+                message.get('ping_mode') == 'unavailable'):
+            raise OSError('Advanced ping is unavailable')
+        if not isinstance(message, dict):
+            return True
+        with self._lock:
+            if self._cancelled:
+                return False
+            self._last_line_at = time.monotonic()
+            if message.get('status') != 'active' or message.get('ping_mode') != 'active' or not _valid_active_peer_list(message.get('peers')):
+                self._active = False
+                self._metrics.clear()
+                return True
+            self._active = True
+            peers = message['peers'][:16]
+            observed = {str(peer['id']) for peer in peers}
+            # A reconnect must not inherit samples until the auxiliary reader
+            # has independently observed absence and discarded its samples.
+            self._retired_ids.intersection_update(observed)
+            self._metrics = {str(peer['id']): (self._last_line_at, {
+                name: peer.get(name) for name in ('ping', 'average_ping', 'jitter')})
+                for peer in peers if str(peer['id']) in self._current_ids and
+                str(peer['id']) not in self._retired_ids}
+            return True
+
+    def poll(self):
+        with self._lock:
+            return self._finished, self._failure, self._connected_at, self._last_line_at, self._active
+
+    def merge(self, peers):
+        """Merge fresh samples for current presences, never identities/roles."""
+        now = time.monotonic()
+        with self._lock:
+            ids = {str(peer['id']) for peer in peers}
+            self._retired_ids.update(self._current_ids - ids)
+            self._current_ids = ids
+            self._metrics = {ident: sample for ident, sample in self._metrics.items() if ident in ids}
+            result = []
+            for peer in peers:
+                item = dict(peer)
+                sample = self._metrics.get(str(item['id']))
+                if sample and 0 <= now - sample[0] <= self._STALE_SECONDS:
+                    for name, value in sample[1].items():
+                        if (not isinstance(value, bool) and isinstance(value, (int, float)) and
+                                math.isfinite(value) and 0 <= value <= 60000):
+                            item[name] = value
+                result.append(item)
+            return result
+
+    def cancel(self):
+        with self._lock:
+            self._cancelled = True
+            resources, self._resources = self._resources, None
+        if resources is not None:
+            # A pipe read can be blocked while Windows is closing the helper.
+            # Never make the user's Stop action wait for that cleanup.
+            threading.Thread(target=_close_elevated_resources, args=(resources,),
+                             name='steam-ping-cleanup', daemon=True).start()
+
+
 def _worker():
-    global _process, _ask_elevation, _auto_ping_pending, _command_writer, _last_elevation_failure
+    global _process, _ask_elevation, _auto_ping_pending, _command_writer, _last_elevation_failure, _upgrade_job
     log_probe = LogProbe()
     while True:
         if not enabled():
@@ -606,6 +750,12 @@ def _worker():
             time.sleep(2)
             continue
         if not ctypes.windll.user32.FindWindowW(None, 'ELDEN RING™'):
+            with _lock:
+                job, _upgrade_job = _upgrade_job, None
+                if job is not None and _auto_ping_pending:
+                    _ask_elevation = True
+            if job is not None:
+                job.cancel()
             log_probe.reset()
             _set_log_diagnostic('unknown')
             _publish('game_closed')
@@ -618,38 +768,26 @@ def _worker():
             _publish('steam_unavailable')
             time.sleep(5)
             continue
-        with _lock:
-            elevated = _ask_elevation and not STORE_BUILD
-            seeds = list(_seed_ids)
-            _ask_elevation = False
-            _auto_ping_pending = False
         # A newly started helper must observe fresh file activity itself;
         # evidence from a previous reader session is not proof for this one.
         log_probe.reset()
         _set_log_diagnostic('unknown')
-        _publish('starting', ping_mode='requesting' if elevated else (_last_elevation_failure or 'admin_required'))
+        _publish('starting', ping_mode=_last_elevation_failure or 'admin_required')
         stream = None
-        elevated_process = None
-        write_handle = None
         try:
             log = steam / 'logs' / 'ipc_SteamClient.log'
-            if elevated:
-                stream, elevated_process, write_handle = _elevated_stream(log, seeds)
-                with _command_lock:
-                    _command_writer = lambda value: win32file.WriteFile(write_handle, (value + "\n").encode('ascii'))
-            else:
-                _process = subprocess.Popen([str(HELPER), str(log), str(os.getpid())],
-                    cwd=str(HELPER.parent), stdout=subprocess.PIPE, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                    text=True, encoding='utf-8-sig', errors='replace',
-                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-                stream = _process.stdout
-                with _command_lock:
-                    def write_stdin(value):
-                        _process.stdin.write(value + "\n")
-                        _process.stdin.flush()
-                    _command_writer = write_stdin
+            _process = subprocess.Popen([str(HELPER), str(log), str(os.getpid())],
+                cwd=str(HELPER.parent), stdout=subprocess.PIPE, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, encoding='utf-8-sig', errors='replace',
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            stream = _process.stdout
+            with _command_lock:
+                def write_stdin(value):
+                    _process.stdin.write(value + "\n")
+                    _process.stdin.flush()
+                _command_writer = write_stdin
             for line in stream:
-                if not enabled() or (_ask_elevation and not STORE_BUILD):
+                if not enabled():
                     break
                 _observe_log(log_probe, log)
                 try:
@@ -662,6 +800,10 @@ def _worker():
                         # A malformed response is not evidence that the game
                         # has no peers. In particular it must not unlock an
                         # in-progress defense as though an empty poll arrived.
+                        with _lock:
+                            job = _upgrade_job
+                        if job is not None:
+                            job.merge([])
                         _publish('helper_error')
                         continue
                     if not isinstance(peers, list):
@@ -673,9 +815,55 @@ def _worker():
                              'lobby_owner':p.get('lobby_owner') is True}
                             for p in peers if isinstance(p, dict)][:16]
                     ping_mode = str(data.get('ping_mode', 'admin_required'))
-                    if elevated and ping_mode == 'active':
-                        _last_elevation_failure = None
-                    elif not elevated and _last_elevation_failure and ping_mode == 'admin_required':
+                    with _lock:
+                        if _ask_elevation and _upgrade_job is None:
+                            _ask_elevation = False
+                            seeds = [p['id'] for p in safe if p['id'].isdigit()][:16]
+                            job = _ElevationAttempt(log, seeds)
+                            _upgrade_job = job
+                            start_job = True
+                        else:
+                            job, start_job = _upgrade_job, False
+                    if start_job:
+                        try:
+                            if not job.start():
+                                job = None
+                        except RuntimeError:
+                            with _lock:
+                                if _upgrade_job is job:
+                                    _upgrade_job = None
+                                    _auto_ping_pending = False
+                                    _last_elevation_failure = 'unavailable'
+                            job.cancel()
+                            job = None
+                    if job is not None:
+                        finished, failure, connected_at, last_line_at, advanced = job.poll()
+                        reference = last_line_at if last_line_at is not None else connected_at
+                        if not finished and reference is not None and time.monotonic() - reference > 30:
+                            finished, failure = True, 'unavailable'
+                        if finished:
+                            with _lock:
+                                owns = _upgrade_job is job
+                                if owns:
+                                    _upgrade_job = None
+                                    _auto_ping_pending = False
+                                    _last_elevation_failure = failure or 'unavailable'
+                            job.cancel()
+                            ping_mode = _last_elevation_failure or 'admin_required'
+                        else:
+                            if data.get('status') == 'active':
+                                safe = job.merge(safe)
+                            else:
+                                job.merge([])
+                            if advanced and last_line_at is not None and 0 <= time.monotonic() - last_line_at <= job._STALE_SECONDS:
+                                _last_elevation_failure = None
+                                with _lock:
+                                    if _upgrade_job is job:
+                                        _auto_ping_pending = False
+                                ping_mode = 'active'
+                            else:
+                                ping_mode = 'requesting' if not advanced else 'unavailable'
+                    elif _last_elevation_failure and ping_mode == 'admin_required':
                         ping_mode = _last_elevation_failure
                     _publish(str(data.get('status', 'helper_error')), safe, ping_mode,
                              lobby_owner_observed=data.get('lobby_owner_observed') is True,
@@ -687,28 +875,30 @@ def _worker():
                              lobby_owner_expired_revision=data.get('lobby_owner_expired_revision'),
                              lobby_owner_expired_at=data.get('lobby_owner_expired_at'))
                 except (ValueError, TypeError):
+                    with _lock:
+                        job = _upgrade_job
+                    if job is not None:
+                        job.merge([])
                     _publish('helper_error')
             if _process:
                 _process.wait(timeout=3)
         except (OSError, subprocess.TimeoutExpired, pywintypes.error) as error:
             if _process and _process.poll() is None:
                 _process.kill()
-            if elevated:
-                _last_elevation_failure = 'denied' if getattr(error, 'winerror', None) == 1223 else 'unavailable'
             _observe_log(log_probe, steam / 'logs' / 'ipc_SteamClient.log')
             _publish('helper_error', ping_mode=_last_elevation_failure or 'admin_required')
         finally:
+            with _lock:
+                job = _upgrade_job
+            if job is not None:
+                job.merge([])
             with _command_lock:
                 _command_writer = None
-                if write_handle:
-                    write_handle.Close()
             _clear_historical_avatar_requests()
             if stream:
                 stream.close()
-            if elevated_process:
-                elevated_process.Close()
             _process = None
-        time.sleep(1 if _ask_elevation else 4)
+        time.sleep(4)
 
 def snapshot():
     global _started

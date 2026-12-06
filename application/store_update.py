@@ -32,6 +32,7 @@ _LAST_DIAGNOSTIC = 0.0
 _LOGGER = logging.getLogger(__name__)
 _INSTALL_LOCK = threading.Lock()
 _INSTALL_STATUS = {'state': 'idle', 'progress': None}
+_INSTALL_ACTIVE_STATES = ('preparing', 'checking', 'waiting', 'downloading', 'installing')
 
 
 def _record_check_failure(stage, error):
@@ -208,7 +209,7 @@ def get_install_status():
 
 def install_active():
     with _INSTALL_LOCK:
-        return _INSTALL_STATUS['state'] in ('checking', 'downloading', 'installing')
+        return _INSTALL_STATUS['state'] in _INSTALL_ACTIVE_STATES
 
 
 def _set_install_status(state, progress=None):
@@ -222,25 +223,36 @@ def _install_progress(status, multiple=False):
         state = int(status.package_update_state)
     except (AttributeError, TypeError, ValueError):
         return
-    if state in (1, 2):
+    if state == 0:
+        # A package may report Pending after another has begun downloading.
+        # Never let that callback replace a more advanced or terminal state.
+        with _INSTALL_LOCK:
+            if _INSTALL_STATUS['state'] in ('checking', 'waiting'):
+                _INSTALL_STATUS.update(state='waiting', progress=None)
+    elif state in (1, 2):
         try:
-            # The per-package figure includes deployment, but is not a total
-            # when Store returns several packages. Its total figure describes
-            # downloads only, so leave multi-package deployment indeterminate.
-            if multiple and state == 2:
+            # The per-package figure combines download and deployment (80/20).
+            # The total covers downloads only; Store provides no overall
+            # installation percentage, even when there is just one package.
+            if state == 2:
                 value = float('nan')
             else:
-                value = float(status.total_download_progress if multiple else status.package_download_progress)
+                value = float(status.total_download_progress)
             progress = max(0, min(100, round(value * 100))) if math.isfinite(value) else None
         except (AttributeError, TypeError, ValueError, OverflowError):
             progress = None
         with _INSTALL_LOCK:
-            if _INSTALL_STATUS['state'] in ('checking', 'downloading', 'installing'):
+            if _INSTALL_STATUS['state'] in _INSTALL_ACTIVE_STATES:
                 _INSTALL_STATUS.update(state='downloading' if state == 1 else 'installing', progress=progress)
     # Completion is determined by the overall result, not one package status.
 
 
 async def _install_updates(context, package):
+    # Store initialization is complete; the following request can take time
+    # and may return Store-cached information rather than a live network result.
+    with _INSTALL_LOCK:
+        if _INSTALL_STATUS['state'] == 'preparing':
+            _INSTALL_STATUS.update(state='checking', progress=None)
     updates = await asyncio.wait_for(
         context.get_app_and_optional_store_package_updates_async(), timeout=30)
     matches = _matching_package_updates(package, updates)
@@ -248,6 +260,11 @@ async def _install_updates(context, package):
         return 'unavailable'
     from application import store_update_confirmation
     store_update_confirmation.mark_requested()
+    # The Store may take time to start reporting progress or ask for consent.
+    # The request is about to be made, but we cannot know what causes a wait.
+    with _INSTALL_LOCK:
+        if _INSTALL_STATUS['state'] == 'checking':
+            _INSTALL_STATUS.update(state='waiting', progress=None)
     operation = context.request_download_and_install_store_package_updates_async(matches)
     # Keep a Python reference to the delegate for the lifetime of the native
     # operation, even if the projection's event registration changes.
@@ -329,9 +346,9 @@ def start_install():
     if not FROZEN or not is_required():
         return False
     with _INSTALL_LOCK:
-        if _INSTALL_STATUS['state'] in ('checking', 'downloading', 'installing', 'completed'):
+        if _INSTALL_STATUS['state'] in (*_INSTALL_ACTIVE_STATES, 'completed'):
             return False
-        _INSTALL_STATUS.update(state='checking', progress=None)
+        _INSTALL_STATUS.update(state='preparing', progress=None)
 
     def worker():
         from application import store_update_confirmation
@@ -571,8 +588,11 @@ def gate_response(request, selected_language, all_packs):
             direct_action=text.get('store_update_direct_action', 'Mettre à jour' if french else 'Update now'),
             direct_instruction=text.get('store_update_direct_instruction', 'Windows peut demander deux confirmations, puis fermer le tracker. Il peut se relancer automatiquement ; sinon, ouvrez-le depuis le menu Démarrer.' if french else 'Windows may ask for two confirmations, then close the tracker. It may restart automatically; otherwise, open it from the Start menu.'),
             direct_disconnected=text.get('store_update_direct_disconnected', 'La connexion au tracker est interrompue. L’installation est peut-être en cours. Windows peut le relancer automatiquement ; sinon, ouvrez-le depuis le menu Démarrer.' if french else 'Connection to the tracker was lost. Installation may still be in progress. Windows may restart it automatically; otherwise, open it from the Start menu.'),
+            direct_preparing=text.get('store_update_direct_preparing', 'Préparation de la mise à jour…' if french else 'Preparing the update…'),
             direct_checking=text.get('store_update_direct_checking', 'Recherche de la mise à jour…' if french else 'Checking for the update…'),
+            direct_waiting=text.get('store_update_direct_waiting', 'En attente de Microsoft Store… Si une fenêtre de confirmation apparaît, acceptez-la pour continuer.' if french else 'Waiting for Microsoft Store… If a confirmation window appears, accept it to continue.'),
             direct_downloading=text.get('store_update_direct_downloading', 'Téléchargement…' if french else 'Downloading…'),
+            direct_download_wait=text.get('store_update_direct_download_wait', 'Microsoft Store démarre le téléchargement… Cela peut prendre quelques instants.' if french else 'Microsoft Store is starting the download… This may take a few moments.'),
             direct_installing=text.get('store_update_direct_installing', 'Installation…' if french else 'Installing…'),
             direct_completed=text.get('store_update_direct_completed', 'Mise à jour terminée. Fermez le tracker, puis relancez-le depuis le menu Démarrer.' if french else 'Update completed. Close the tracker, then reopen it from the Start menu.'),
             direct_close=text.get('store_update_direct_close', 'Fermer le tracker' if french else 'Close the tracker'),

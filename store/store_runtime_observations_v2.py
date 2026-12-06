@@ -122,7 +122,8 @@ def conflict_count(context):
         with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=.2)) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='observation_conflict'").fetchone():
                 return 0
-            return db.execute('SELECT COUNT(*) FROM observation_conflict WHERE origin=?', (key,)).fetchone()[0]
+            from application import init
+            return export.visible_conflict_count(db, getattr(init, 'database_capture', None), key)
     except (OSError, sqlite3.Error, ValueError, TypeError):
         return None
 
@@ -139,7 +140,7 @@ def _settings_context():
 
 
 def _context():
-    from application import init, online_leaderboard as online
+    from application import character_bundle_consent, init, online_leaderboard as online
     state = _settings_context()
     if not state or not state[1] or state[2] or not online._event_permission():
         return None
@@ -158,7 +159,9 @@ def _context():
                     (selected[1] == 'associated' and selected[2] != protocol[3])):
                 return None
             owners = {row[0] for row in db.execute('SELECT character_id FROM leaderboard_character_consent WHERE allowed=1')
-                      if consent.publication_allowed(db, LeaderboardNamespace.production(), row[0])}
+                      if consent.publication_allowed(db, LeaderboardNamespace.production(), row[0]) and
+                      character_bundle_consent.allows_identity(db, row[0], _ORIGIN, installation,
+                                                               namespace=LeaderboardNamespace.production())}
             if proof['character_id'] not in owners:
                 return None
             return _ORIGIN, installation, protocol[3], frozenset(owners)
