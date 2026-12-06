@@ -46,6 +46,21 @@ class InterfaceTranslationTests(unittest.TestCase):
                                     ('faq_a_17', 'settings_tab_p2p'), ('faq_a_18', 'online_title')):
                     self.assertIn(modern[tab].casefold(), modern[answer].casefold(), answer)
 
+    def test_faq_discloses_bundled_sharing_and_automatic_store_ping(self):
+        catalog = json.loads((ROOT / 'application/locales/faq.json').read_text(encoding='utf-8'))['languages']
+        packs = json.loads((ROOT / 'application/locales/ui_packs.json').read_text(encoding='utf-8'))
+        self.assertIn('détails du personnage et des rencontres Steam', catalog['fra']['faq_a_14'])
+        self.assertIn('lien vers le profil Steam reste facultatif', catalog['fra']['faq_a_14'])
+        self.assertIn('automatiquement', catalog['fra']['faq_a_09'])
+        self.assertIn('versions Store et de développement', catalog['fra']['faq_a_09'])
+        self.assertIn('character details and Steam encounters', catalog['eng']['faq_a_14'])
+        self.assertIn('profile link remains optional', catalog['eng']['faq_a_14'])
+        self.assertIn('automatically', catalog['eng']['faq_a_09'])
+        for language, pack in packs.items():
+            with self.subTest(language=language):
+                for key in ('faq_a_09', 'faq_a_14'):
+                    self.assertEqual(pack['modern'][key], catalog[language][key])
+
     def test_overlay_customization_labels_exist_in_all_languages(self):
         packs = json.loads((ROOT / 'application/locales/ui_packs.json').read_text(encoding='utf-8'))
         keys = ('overlay_custom_transparency', 'overlay_custom_background_color', 'overlay_custom_text_color',
@@ -254,12 +269,13 @@ class InterfaceTranslationTests(unittest.TestCase):
         for language, pack in packs.items():
             with self.subTest(language=language):
                 self.assertIn('Steam', pack['modern']['faq_a_09'])
-        self.assertIn('only in the development version', packs['eng']['modern']['faq_a_09'])
-        self.assertIn('the Store version uses Steam ping', packs['eng']['modern']['faq_a_09'])
+        self.assertIn('automatically when tracking starts in both the Store and development versions',
+                      packs['eng']['modern']['faq_a_09'])
+        self.assertIn('If declined or unavailable, the tracker uses Steam ping', packs['eng']['modern']['faq_a_09'])
         template = (ROOT / 'templates/index.html').read_text(encoding='utf-8')
         fallback = (ROOT / 'static/ui-i18n.js').read_text(encoding='utf-8')
-        self.assertIn('uniquement dans la version de développement', template)
-        self.assertIn('la version Store utilise le ping Steam', fallback)
+        self.assertIn('demandée automatiquement au démarrage du suivi dans les versions Store et de développement', template)
+        self.assertIn('demandée automatiquement au démarrage du suivi dans les versions Store et de développement', fallback)
 
     def test_overlay_encounter_count_is_translated(self):
         packs = json.loads((ROOT / 'application/locales/ui_packs.json').read_text(encoding='utf-8'))
