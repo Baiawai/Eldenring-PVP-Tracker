@@ -20,7 +20,28 @@ def check(browser, url, width):
         state = {'state': 'ready', 'selected': selected, 'snapshot_token': 'test-token',
                  'characters': [], 'tracking_active': False, 'change_blocked': False}
         calls = []
-        context.route('**/characters/status', lambda route: route.fulfill(json=state))
+        stop_calls = []
+        stop_failure = {'enabled': False}
+        release = {'remaining': 0, 'transient_seen': 0}
+
+        def character_status(route):
+            if release['remaining']:
+                release['remaining'] -= 1
+                release['transient_seen'] += 1
+                if not release['remaining']:
+                    state.update(change_blocked=False, snapshot_token='test-token')
+            route.fulfill(json=state)
+        context.route('**/characters/status', character_status)
+
+        def stop(route):
+            stop_calls.append(route.request.method)
+            if stop_failure['enabled']:
+                route.fulfill(status=500, json={'request': 'error'})
+                return
+            state.update(tracking_active=False, active_combat=False, change_blocked=True, snapshot_token='')
+            release['remaining'] = 3  # The worker releases its lock asynchronously.
+            route.fulfill(json={'request': 'success'})
+        context.route('**/stop', stop)
 
         def save(route):
             body = route.request.post_data_json
@@ -58,23 +79,50 @@ def check(browser, url, width):
         dialog.wait_for(state='hidden')
         assert calls[-1]['consent'] is False
         page.wait_for_function("() => !document.querySelector('#online_enabled').checked")
-        # A player may withdraw an existing grant during combat, including
-        # when the snapshot has expired. Granting it again must remain blocked.
+        # Opening the consent dialog stops active tracking and waits for the
+        # released character status before allowing a decision.
         selected['ranking_consent'] = True
         state.update(tracking_active=True, active_combat=True, change_blocked=True, snapshot_token='')
         page.evaluate("() => window.dispatchEvent(new CustomEvent('tracker-character-selection', {detail:null}))")
         page.wait_for_function("() => document.querySelector('#online_enabled').checked && !document.querySelector('#online_enabled').disabled")
         toggle.click()
         dialog.wait_for(state='visible')
-        assert dialog.locator('[data-character-yes]').is_disabled()
+        page.wait_for_function("() => !document.querySelector('[data-character-yes]').disabled")
+        assert stop_calls == ['POST'], stop_calls
+        assert release['transient_seen'] >= 3, release
+        assert dialog.locator('[data-character-yes]').is_enabled()
         assert dialog.locator('[data-character-no]').is_enabled()
+        assert dialog.locator('.online-character-error').inner_text() == 'Le suivi a été arrêté.'
         dialog.locator('[data-character-no]').click()
         dialog.wait_for(state='hidden')
-        assert calls[-1] == {'character_id': selected['id'], 'consent': False, 'snapshot_token': ''}
+        assert calls[-1] == {'character_id': selected['id'], 'consent': False, 'snapshot_token': 'test-token'}
         page.wait_for_function("() => !document.querySelector('#online_enabled').checked")
+        # Failure must not pretend tracking stopped or grant consent, and the
+        # user can still close the dialog or refuse participation.
+        stop_failure['enabled'] = True
+        state.update(tracking_active=True, active_combat=True, change_blocked=True, snapshot_token='')
+        page.evaluate("() => window.dispatchEvent(new CustomEvent('tracker-character-selection', {detail:null}))")
+        toggle.click()
+        dialog.wait_for(state='visible')
+        page.wait_for_function("() => document.querySelector('.online-character-error').textContent.trim().length > 0")
+        assert stop_calls == ['POST', 'POST'], stop_calls
+        assert dialog.locator('[data-character-yes]').is_disabled()
+        assert dialog.locator('[data-character-no]').is_enabled()
+        assert dialog.locator('.online-character-error').inner_text().strip()
+        assert len(calls) == 3, calls
+        dialog.locator('[data-character-close]').click()
+        stop_failure['enabled'] = False
         state['tracking_active'] = False
         state['active_combat'] = False
         state['change_blocked'] = False
+        state['snapshot_token'] = ''
+        page.evaluate("() => window.dispatchEvent(new CustomEvent('tracker-character-selection', {detail:null}))")
+        toggle.click()
+        dialog.wait_for(state='visible')
+        assert dialog.locator('[data-character-yes]').is_disabled()
+        assert dialog.locator('[data-character-no]').is_enabled()
+        assert stop_calls == ['POST', 'POST'], stop_calls
+        dialog.locator('[data-character-close]').click()
         state['snapshot_token'] = 'test-token'
         selected.update(id='ab4a1553-3f22-4ea0-8721-af56d74b5678', name='Autre', ranking_consent=None)
         page.evaluate("() => window.dispatchEvent(new CustomEvent('tracker-character-selection', {detail:null}))")
@@ -82,6 +130,45 @@ def check(browser, url, width):
         toggle.click()
         dialog.wait_for(state='visible')
         assert 'Autre' in dialog.inner_text()
+        dialog.locator('[data-character-close]').click()
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+def check_selection_changes_while_stopping(browser, url):
+    context, page, _, errors = scenario(browser, url, state='idle')
+    try:
+        page.evaluate("() => launchLanguages('fra')")
+        first = {'id': '5a2f5355-3ff2-4b20-85a6-3f12742384c1', 'name': 'Premier', 'ranking_consent': None}
+        second = {'id': 'ab4a1553-3f22-4ea0-8721-af56d74b5678', 'name': 'Deuxième', 'ranking_consent': None}
+        state = {'state': 'ready', 'selected': first, 'snapshot_token': 'test-token',
+                 'characters': [], 'tracking_active': True, 'active_combat': True, 'change_blocked': True}
+        stop_calls, consent_calls = [], []
+        context.route('**/characters/status', lambda route: route.fulfill(json=state))
+
+        def stop(route):
+            stop_calls.append(route.request.method)
+            # Simulate another tab choosing a different character before the
+            # stop completes and the dialog refreshes its status.
+            state.update(selected=second, tracking_active=False, active_combat=False,
+                         change_blocked=False, snapshot_token='second-token')
+            route.fulfill(json={'request': 'success'})
+        context.route('**/stop', stop)
+        context.route('**/characters/consent', lambda route: (consent_calls.append(route.request.post_data_json),
+                                                             route.fulfill(json={'success': True, 'status': state})))
+        page.evaluate("() => window.dispatchEvent(new CustomEvent('tracker-character-selection', {detail:null}))")
+        page.locator('#menu_button_settings').click()
+        page.locator('.btn_menu_settings[menu="7"]').click()
+        page.wait_for_function("() => !document.querySelector('#online_enabled').disabled")
+        page.locator('#online_enabled').locator('..').locator('.yes-no-control button').first.click()
+        dialog = page.locator('dialog[aria-labelledby="online_character_dialog_title"]')
+        dialog.wait_for(state='visible')
+        page.wait_for_function("() => document.querySelector('.online-character-error').textContent.includes('personnage sélectionné a changé')")
+        assert stop_calls == ['POST'], stop_calls
+        assert dialog.locator('[data-character-yes]').is_disabled()
+        assert dialog.locator('[data-character-no]').is_disabled()
+        assert not consent_calls
         dialog.locator('[data-character-close]').click()
         assert not errors, errors
     finally:
@@ -248,6 +335,7 @@ def main():
                     for width in (1440, 390, 320):
                         check(browser, url, width)
                         check_existing_participation_no_reconsent(browser, url, width)
+                    check_selection_changes_while_stopping(browser, url)
                     check_first_activation(browser, url)
                     check_observation_identity_conflicts(browser, url)
                 finally:

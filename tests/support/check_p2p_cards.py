@@ -66,7 +66,9 @@ def check(browser, url, width, height):
         preview_center = preview['x'] + preview['width'] / 2
         panel_center = peer_panel['x'] + peer_panel['width'] / 2
         assert abs(panel_center - preview_center) <= 1, (width, preview, peer_panel)
-        assert 0 <= height - (toggle['y'] + toggle['height']) <= 36, (width, height, toggle)
+        # The fixed sidebar control is intentionally positioned 50 px above
+        # the viewport edge; allow a pixel for browser geometry rounding.
+        assert abs(height - (toggle['y'] + toggle['height']) - 50) <= 1, (width, height, toggle)
     def check_name_ping_alignment(card):
         geometry = card.evaluate('''node => {
             const name = node.querySelector('.steam-peer-name');
@@ -117,9 +119,8 @@ def check(browser, url, width, height):
         assert flag_image.get_attribute('src').endswith('/static/flags/fr.svg')
         page.wait_for_function("node => node.complete && node.naturalWidth > 0", arg=flag_image.element_handle())
     try:
-        # This scenario checks the average ping and connection-quality rows.
-        # They are off in the v2 defaults, so explicitly enable them in the
-        # isolated test profile instead of depending on older defaults.
+        # Enable average ping and preserve an old, enabled quality preference.
+        # Quality must remain absent even for a saved True value.
         assert context.request.get(url + '/').ok
         configured = context.request.post(url + '/overlay-settings', data={
             'options': {'show_ping_average': True, 'show_quality': True}
@@ -243,15 +244,13 @@ def check(browser, url, width, height):
             page.wait_for_timeout(900)
             check_live_layout()
         assert 'ms' in card.locator('.steam-peer-ping').inner_text()
-        assert '93 %' in card.locator('.steam-peer-quality').inner_text()
+        assert card.locator('.steam-peer-quality').count() == 0
         assert '00:02:03' in card.locator('.steam-peer-details').inner_text()
         assert '47 ms' in card.locator('.steam-peer-details').inner_text()
         assert 'Jitter' not in card.locator('.steam-peer-details').inner_text()
         assert '4 ms' not in card.locator('.steam-peer-details').inner_text()
         unknown = page.locator('.steam-peer-item').nth(1)
-        assert unknown.locator('.steam-peer-quality').is_visible()
-        assert unknown.locator('.steam-peer-network').is_visible()
-        assert 'indisponible' in unknown.locator('.steam-peer-quality').inner_text().lower()
+        assert unknown.locator('.steam-peer-quality').count() == 0
         card.locator('.steam-peer-avatar img').wait_for(state='attached')
         assert page.locator('.steam-peer-item').nth(1).locator('svg').count() == 1
         card.locator('.steam-peer-name').click(timeout=3000)
@@ -259,14 +258,16 @@ def check(browser, url, width, height):
         page.wait_for_function("() => document.querySelector('.steam-peer-ping').textContent.includes('ms')")
         page.wait_for_timeout(6500)
         assert calls['peer'] >= 3 and calls['avatar'] == 1, calls
-        # Quality can become available and disappear again on a later refresh.
+        # A stale saved option and changing quality data must not restore the row.
         calls['unknown_quality'] = 0
         calls['unknown_name'] = unknown_id
-        page.wait_for_function("() => document.querySelectorAll('.steam-peer-quality')[1].textContent.includes('0 %')", timeout=5000)
-        assert unknown.locator('.steam-peer-quality').is_visible()
+        page.evaluate('() => window.__testPeerRefresh()')
+        page.wait_for_function("() => document.querySelectorAll('.steam-peer-name')[1]?.textContent !== 'Sans avatar'", timeout=5000)
+        assert unknown.locator('.steam-peer-quality').count() == 0
         assert unknown_id not in unknown.inner_text()
         calls['unknown_quality'] = None
-        page.wait_for_function("() => document.querySelectorAll('.steam-peer-quality')[1].textContent.toLowerCase().includes('indisponible')", timeout=5000)
+        page.evaluate('() => window.__testPeerRefresh()')
+        assert unknown.locator('.steam-peer-quality').count() == 0
         # One changed cache revision refreshes the image; ping updates alone do not.
         calls['revision'] = 2
         page.wait_for_timeout(3500)

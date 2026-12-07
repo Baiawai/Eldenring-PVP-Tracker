@@ -32,6 +32,21 @@ module.__dict__['__name__'] = 'isolated_tracker_test'
 sys.modules['__main__'] = module
 exec(compile(Path(module.__file__).read_bytes(), module.__file__, 'exec'), module.__dict__)
 
+# Exercise an actual unexpected local request failure in this isolated app.
+# No request contents or exception message are allowed into the diagnostic.
+@module.app.route('/diagnostic-test-only')
+def diagnostic_test_only():
+    raise RuntimeError('synthetic private request data')
+
+with patch('application.error_log.record_diagnostic') as record_diagnostic:
+    isolated_client = module.app.test_client()
+    isolated_client.set_cookie(module._LOCAL_COOKIE, module._LOCAL_SESSION)
+    assert isolated_client.get('/diagnostic-test-only').status_code == 500
+    assert record_diagnostic.call_count == 1
+    assert record_diagnostic.call_args.args == ('application', 'request_exception')
+    assert record_diagnostic.call_args.kwargs['exception'] == 'RuntimeError'
+    assert 'synthetic private request data' not in repr(record_diagnostic.call_args)
+
 from application import functions, init, multi, player_sightings, secur, mode_stats
 from application import tracker_overlay
 from application import tracker_overlay_event, peer_rankings
@@ -966,7 +981,7 @@ assert tracker_overlay._read_content(fake_tracking) == ('test overlay',)
 # signals. These are all mocked: no real window is opened or inspected.
 display_view = {'status': 'Running', 'status_kind': 'tracking', 'labels': {'tracking': 'Tracker', 'capture_paused': 'Capture paused'}}
 def set_display_policy(mode):
-    tracker_overlay._set_state(('Running', 'Mode : Arena'), 'running',
+    tracker_overlay._set_state(('Mode : Arena',), 'running',
                                options={'visibility_mode': mode, 'show_status': True}, view=display_view)
 
 with patch.object(tracker_overlay.win32gui, 'FindWindow', return_value=123), \
@@ -986,7 +1001,7 @@ with patch.object(tracker_overlay.win32gui, 'FindWindow', return_value=123), \
             content = tracker_overlay._window_content(fake_tracking)
             assert content['capture_active'] is False and content['view']['status'] == 'Capture paused', policy
             assert content['view']['status_kind'] == 'capture_paused'
-            assert content['lines'][0] == 'Capture paused'
+            assert content['lines'][0] == 'Mode : Arena'
             assert display_view['status'] == 'Running' and display_view['status_kind'] == 'tracking'  # shared state was not changed
         for policy in ('capture', 'capture_background', 'game_foreground'):
             set_display_policy(policy)
@@ -1093,8 +1108,8 @@ snapshot = tracker_overlay.tracker_overlay_data.build_snapshot(
            'peers': [{'name': f'Peer_{i:02}', 'ping': i * 10} for i in range(16)]})
 message = 'detected event ' + 'message ' * 7
 formatted = tracker_overlay._format(snapshot, message)
-assert formatted[0] == snapshot['status_text']
-assert snapshot['mode_text'] in formatted[1]
+assert snapshot['status_text'] not in formatted
+assert snapshot['mode_text'] in formatted[0]
 assert all(any(f'Peer_{i:02} · {i * 10} ms' == line for line in formatted) for i in range(16))
 assert all('OLD_RESULT_OPPONENT' not in line for line in formatted)
 assert snapshot['labels']['peers'] not in formatted
@@ -1103,7 +1118,7 @@ assert len(formatted[formatted.index('Peer_15 · 150 ms') + 1:]) == 2
 assert 'detected event' in formatted[-2]
 unknown_mode = tracker_overlay.tracker_overlay_data.build_snapshot(language='eng', mode='')
 formatted_empty = tracker_overlay._format(unknown_mode, '')
-assert unknown_mode['mode_text'] in formatted_empty[1]
+assert unknown_mode['mode_text'] in formatted_empty[0]
 assert unknown_mode['labels']['peers'] not in formatted_empty
 assert unknown_mode['labels']['last_event'] not in formatted_empty
 assert formatted_empty[-1] == unknown_mode['labels']['no_event']
@@ -1126,7 +1141,8 @@ for peer_status, enabled in [('disabled', False), ('game_closed', True), ('start
     assert tracker_overlay._player_count(stale) is None, (peer_status, enabled)
 hidden = {'show_status': False, 'show_mode': False, 'show_peers': False, 'show_event': False}
 assert tracker_overlay._format(snapshot, message, hidden) == []
-for key, expected in [('show_status', snapshot['status_text']), ('show_mode', snapshot['mode_text']),
+assert tracker_overlay._format(snapshot, message, dict(hidden, show_status=True)) == []
+for key, expected in [('show_mode', snapshot['mode_text']),
                       ('show_peers', 'Peer_00 · 0 ms'), ('show_event', 'detected event')]:
     only = dict(hidden, **{key: True})
     lines = tracker_overlay._format(snapshot, message, only)
@@ -1134,7 +1150,9 @@ for key, expected in [('show_status', snapshot['status_text']), ('show_mode', sn
 for language in ('fra', *tracker_overlay.tracker_overlay_data._packs()):
     localized = tracker_overlay.tracker_overlay_data.build_snapshot(language=language, running=True,
         ready=True, game_running=True, game_detected=True, fight=True)
-    assert tracker_overlay._format(localized, '')[0] == localized['status_text'], language
+    lines = tracker_overlay._format(localized, '', {'show_status': True})
+    assert localized['status_text'] not in lines, language
+    assert localized['mode_text'] in lines[0], language
 # A small monitor still retains the most recent event at the bottom and makes
 # omitted lines explicit rather than silently losing the event.
 small_display = tracker_overlay.tracker_overlay_window._fit_lines(tuple(formatted), (0, 0, 800, 180))

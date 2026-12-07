@@ -27,7 +27,6 @@ FIELDS = {
     'show_ping': '.steam-peer-ping',
     'show_ping_average': '.steam-peer-ping-detail',
     'show_jitter': '.steam-peer-jitter',
-    'show_quality': '.steam-peer-quality',
     'show_duration': '.steam-peer-duration',
     'show_player_stats': '.steam-peer-encounters',
 }
@@ -122,6 +121,11 @@ def run(browser, base, width, height):
         page.locator('.overlay-custom-group').evaluate_all('(groups) => groups.forEach(group => group.open = true)')
         card = page.locator('.steam-peer-item').first
         assert page.locator('#overlay_custom_show_rank').count() == 0
+        assert page.locator('#overlay_custom_show_quality').count() == 0
+        # An old saved choice or stale options event cannot restore this field.
+        page.evaluate("""() => document.dispatchEvent(new CustomEvent('tracker-overlay-options-change',
+            {detail:{...window.trackerOverlayOptions, show_quality:true}}))""")
+        assert card.locator('.steam-peer-quality').count() == 0
         for name in ALWAYS_VISIBLE:
             assert page.locator('#overlay_custom_' + name).count() == 1
         assert card.locator('.steam-peer-rank').count() == 0
@@ -144,7 +148,6 @@ def run(browser, base, width, height):
             ('.steam-peer-duration', 'Connexion : 00:02:03'),
             ('.steam-peer-ping-detail', 'Ping moyen : 47 ms'),
             ('.steam-peer-jitter', 'Variation du ping : 4 ms'),
-            ('.steam-peer-quality', 'Qualité de connexion : 93 %'),
             ('.steam-peer-encounters', 'Nombre de rencontres : 8'),
             ('.steam-peer-country', 'France'),
         ]
@@ -157,12 +160,11 @@ def run(browser, base, width, height):
                 const words = ELDEN_UI_PACKS[language]?.modern || {
                     hunter:'Chasseur', tracker_user_badge:'Utilisateur du tracker', steam_peer_duration:'Connexion',
                     steam_peer_ping_average:'Ping moyen', steam_peer_jitter:'Variation du ping',
-                    steam_peer_connection_quality:'Qualité de connexion', overlay_encounter_count:'Nombre de rencontres'};
+                    overlay_encounter_count:'Nombre de rencontres'};
                 return {'.steam-peer-tracker-user':words.tracker_user_badge,
                     '.steam-peer-duration':words.steam_peer_duration + ' : 00:02:03',
                     '.steam-peer-ping-detail':words.steam_peer_ping_average + ' : 47 ms',
                     '.steam-peer-jitter':words.steam_peer_jitter + ' : 4 ms',
-                    '.steam-peer-quality':words.steam_peer_connection_quality + ' : 93 %',
                     '.steam-peer-encounters':words.overlay_encounter_count + ' : 8'};
             }''', language)
             for selector, value in expected.items():
@@ -269,7 +271,7 @@ def run(browser, base, width, height):
                    ('show_avatars', 'show_player_name', 'show_country', 'show_ping', 'show_jitter', 'show_player_stats'))
 
         # An unavailable observation must never fabricate values. Role is
-        # omitted; quality and encounter count indicate they are unavailable.
+        # omitted and the encounter count indicates it is unavailable.
         calls['peer'] = {'id': peer_id, 'name': 'Player Test', 'ping': None,
                          'average_ping': None, 'jitter': None, 'quality': None,
                          'connected_seconds': None, 'avatar_available': False, 'country_code': None}
@@ -280,9 +282,7 @@ def run(browser, base, width, height):
         assert card.get_attribute('data-peer-role') is None
         assert not field_is_visible(card, FIELDS['show_tracker_user'])
         assert card.locator('.steam-peer-rank').count() == 0
-        assert field_is_visible(card, FIELDS['show_quality'])
-        quality_fallback = page.evaluate("() => window.uiT('steam_peer_quality_unknown', 'Qualité de connexion indisponible')")
-        assert card.locator(FIELDS['show_quality']).text_content() == quality_fallback
+        assert card.locator('.steam-peer-quality').count() == 0
         assert not field_is_visible(card, FIELDS['show_player_stats'])  # saved as off above
         set_option(page, 'show_player_stats', True)
         assert field_is_visible(card, FIELDS['show_player_stats'])

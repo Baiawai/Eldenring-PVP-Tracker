@@ -803,6 +803,24 @@ class CharacterServiceTests(unittest.TestCase):
             self.assertFalse(status['profile_refresh_pending'])
             select.assert_not_called()
 
+    def test_resolved_name_disagreement_clears_ack_after_tracking_stops(self):
+        saved = {'id': IDENT, 'account_id': ACCOUNT, 'slot_index': 0, 'name': 'Fictif',
+                 'level': 42, 'starting_class': 'samurai', 'seconds_played': 300, 'main_weapon': None,
+                 'name_mismatch_ack': 'prior-confirmation'}
+        observed = {'characters': [{'slot_index': 0, 'candidates': [{'id': IDENT, 'match': 'consistent_unverified'}]}]}
+        self.tracking.run_monitor = True
+        with patch('application.character_service.character_profiles.selected', return_value=saved), \
+             patch('application.character_service.leaderboard_characters.state', return_value={'phase': 'pending'}), \
+             patch('application.character_service.character_profiles.select') as select:
+            self.service._update_selected_if_safe(self.summary, observed)
+            self.assertTrue(self.service._profile_refresh_pending)
+            select.assert_not_called()
+            self.tracking.run_monitor = False
+            self.service._update_selected_if_safe(self.summary, observed)
+            select.assert_called_once()
+            self.assertEqual(select.call_args.kwargs['existing_id'], IDENT)
+            self.assertFalse(select.call_args.kwargs['confirm_ambiguous'])
+
     def test_only_verified_legacy_profile_can_fill_previously_unknown_class(self):
         saved = {'id': IDENT, 'account_id': ACCOUNT, 'slot_index': 0, 'name': 'Fictif',
                  'level': 42, 'starting_class': None, 'seconds_played': 300, 'main_weapon': None}

@@ -38,7 +38,11 @@ namespace SteamP2PInfo
 
         private static TraceEventSession kernelSession;
         private static Thread eventThread;
+        private static string eventThreadState;
         public static bool Running { get; private set; }
+        public static string EventThreadState {
+            get { return Interlocked.CompareExchange(ref eventThreadState, null, null); }
+        }
         private static Dictionary<ulong, PingInfo> pings;
         private static readonly object lockObj;
 
@@ -47,6 +51,24 @@ namespace SteamP2PInfo
             Running = false;
             lockObj = new object();
             pings = new Dictionary<ulong, PingInfo>();
+        }
+
+        // Store only fixed states in memory. The event thread never writes to
+        // the IPC pipe; the helper's main thread may report this observation.
+        // Re-throwing preserves the existing unhandled-exception behavior.
+        internal static void RunEventPump(Action process)
+        {
+            Interlocked.Exchange(ref eventThreadState, "event_thread_started");
+            try
+            {
+                process();
+                Interlocked.Exchange(ref eventThreadState, "event_thread_returned");
+            }
+            catch
+            {
+                Interlocked.Exchange(ref eventThreadState, "event_thread_failed");
+                throw;
+            }
         }
 
         /// <summary>
@@ -69,7 +91,8 @@ namespace SteamP2PInfo
                 session.Source.Kernel.UdpIpRecv += Kernel_UdpIpRecv;
 
                 kernelSession = session;
-                eventThread = new Thread(() => session.Source.Process());
+                Interlocked.Exchange(ref eventThreadState, null);
+                eventThread = new Thread(() => RunEventPump(() => session.Source.Process()));
                 eventThread.IsBackground = true;
                 Running = true;
                 eventThread.Start();

@@ -65,6 +65,11 @@ def check_layout_and_preview(browser, width, height, rtl=False):
             assert page.locator('.character-pvp-value').all_inner_texts() == ['9', '12', '1']
         assert page.locator('.character-dialog-status').inner_text() == ''
         assert page.locator('.character-dialog-submit').is_visible()
+        # The list has no visible heading but retains a localized accessible name.
+        list_name = (page.evaluate("window.ELDEN_UI_PACKS.ara.modern.character_select_character")
+                     if rtl else 'Personnage')
+        assert page.get_by_role('group', name=list_name, exact=True).count() == 1
+        assert page.locator('.character-list > legend:visible').count() == 0
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         # The selection diamond must not cover the avatar in either writing direction.
         assert page.locator('.character-card').first.evaluate('''card => {
@@ -113,6 +118,93 @@ def check_layout_and_preview(browser, width, height, rtl=False):
         assert page.evaluate('window.selectCalls.length') == 0
         if width == 1280 and not rtl:
             page.screenshot(path=str(Path(tempfile.gettempdir()) / 'tracker-character-picker-preview.png'))
+    finally:
+        page.close()
+
+
+def check_character_help(browser, width, height, rtl=False):
+    page = page_for(browser, width, height, rtl)
+    try:
+        page.evaluate('''() => {
+            window.state={state:'ready',account_id:'76561198000000000',snapshot_token:'fixture',
+                requires_selection:false,selected:{id:'profile'},characters:[
+                    {slot_index:0,name:'Personnage',level:42,candidates:[{id:'profile',match:'consistent_unverified'}]}
+                ]};
+            window.picker=TrackerCharacterSelection.mount({api:{status:async()=>structuredClone(window.state)}});
+        }''')
+        page.wait_for_function("window.trackerSelectedCharacter?.id === 'profile'")
+        page.evaluate('window.picker.open()')
+        dialog = page.locator('.character-dialog')
+        button = page.locator('.character-dialog-help-button')
+        panel = page.locator('#character-dialog-help')
+        assert dialog.is_visible() and button.is_visible()
+        assert button.get_attribute('aria-controls') == 'character-dialog-help'
+        assert button.get_attribute('aria-expanded') == 'false' and panel.is_hidden()
+        assert button.get_attribute('aria-label')
+
+        # A keyboard user can open and dismiss the help without closing the picker.
+        button.focus()
+        page.keyboard.press('Enter')
+        assert panel.is_visible() and button.get_attribute('aria-expanded') == 'true'
+        if not rtl:
+            text = panel.inner_text().casefold()
+            assert 'en haut à droite' in text and 'actualiser les personnages' in text
+            assert 'anciens scores' in text and 'même personnage' in text
+            if (width, height) in ((1280, 720), (390, 844)):
+                suffix = 'desktop' if width == 1280 else 'mobile'
+                page.screenshot(path=str(Path(tempfile.gettempdir()) / ('tracker-character-help-' + suffix + '.png')))
+        page.keyboard.press('Tab')
+        assert panel.evaluate('node => node === document.activeElement')
+        if (width, height) in ((320, 360), (390, 260)):
+            assert panel.evaluate('node => node.scrollHeight > node.clientHeight')
+            page.keyboard.press('End')
+            page.wait_for_function("document.querySelector('#character-dialog-help').scrollTop > 0")
+            page.wait_for_function('''() => {
+                const panel=document.querySelector('#character-dialog-help');
+                return panel.querySelector('p:last-child').getBoundingClientRect().bottom
+                    <= panel.getBoundingClientRect().bottom + 1;
+            }''')
+        page.keyboard.press('Escape')
+        assert panel.is_hidden() and dialog.is_visible()
+        assert button.get_attribute('aria-expanded') == 'false'
+        assert button.evaluate('node => node === document.activeElement')
+
+        # Touch/click operation and language changes remain available while open.
+        button.click()
+        assert panel.is_visible() and button.get_attribute('aria-expanded') == 'true'
+        page.evaluate('''() => {
+            window.uiT=(key,fallback)=>key === 'character_select_help_title' ? 'Titre traduit fictif' :
+                key === 'character_select_character' ? 'Liste traduite fictive' : fallback;
+            document.dispatchEvent(new Event('ui-language-change'));
+        }''')
+        assert page.locator('#character-dialog-help-title').inner_text() == 'Titre traduit fictif'
+        assert page.get_by_role('group', name='Liste traduite fictive', exact=True).count() == 1
+        assert page.locator('.character-list > legend:visible').count() == 0
+        assert panel.is_visible()
+        bounds = page.evaluate('''() => {
+            const rect = node => {const r=node.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom};};
+            return {dialog:rect(document.querySelector('.character-dialog')),
+                    button:rect(document.querySelector('.character-dialog-help-button')),
+                    panel:rect(document.querySelector('#character-dialog-help')),
+                    actions:rect(document.querySelector('.character-dialog-actions')),
+                    title:rect(document.querySelector('#character-dialog-title'))};
+        }''')
+        for name in ('button', 'panel'):
+            item, outer = bounds[name], bounds['dialog']
+            assert item['left'] >= outer['left'] - 1 and item['right'] <= outer['right'] + 1, (name, bounds)
+            assert item['top'] >= outer['top'] - 1 and item['bottom'] <= outer['bottom'] + 1, (name, bounds)
+        assert 0 <= bounds['dialog']['right'] - bounds['button']['right'] <= 35, bounds
+        assert bounds['panel']['bottom'] <= bounds['actions']['top'] + 1, bounds
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.locator('#character-dialog-title').click()
+        assert panel.is_hidden() and dialog.is_visible()
+        button.click()
+        assert panel.is_visible()
+        button.click()
+        assert panel.is_hidden()
+        page.keyboard.press('Escape')
+        assert dialog.is_hidden()
+        assert page.evaluate("document.activeElement.matches('.character-menu-trigger')")
     finally:
         page.close()
 
@@ -403,12 +495,16 @@ def main():
         assert all(pack['modern'].get(key) for key in ('character_tracker_summary', 'character_tracker_time',
             'character_ranking_participation', 'character_tracker_fights', 'character_select_playtime',
             'character_select_character', 'character_preview_selected', 'character_profile_active',
-            'character_slot_empty', 'victories', 'defeats', 'draw')), language
+            'character_slot_empty', 'victories', 'defeats', 'draw', 'character_select_help_label',
+            'character_select_help_title', 'character_select_help_rename', 'character_select_help_selection',
+            'character_select_help_association')), language
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=str(CHROME), headless=True)
         try:
             for width, height, rtl in ((1280,720,False),(390,844,False),(320,360,False),(390,844,True)):
                 check_layout_and_preview(browser, width, height, rtl)
+                check_character_help(browser, width, height, rtl)
+            check_character_help(browser, 390, 260)
             check_lock_and_explicit_association(browser)
             check_delayed_preview(browser)
             check_automatic_association_and_busy(browser)

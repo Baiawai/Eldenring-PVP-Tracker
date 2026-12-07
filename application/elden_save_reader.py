@@ -56,6 +56,9 @@ class CharacterSummary:
     starting_class: str | None
     seconds_played: int
     main_weapon: int | None = None
+    # Keep a mismatch available for an explicit, pair-specific confirmation;
+    # never include an additional character name in diagnostic repr output.
+    summary_name: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -202,7 +205,11 @@ def parse_character_summaries(data: bytes) -> SaveSummary:
         if not active:
             continue
         start = profiles_offset + index * _PROFILE_SIZE
-        name = _read_name(summary, start, 32)
+        # The menu summary can retain the previous name after a character is
+        # renamed in-game. Validate both names, but use the one stored in the
+        # character's own checked slot. A name mismatch is not identity proof;
+        # profile association is handled separately by the selection service.
+        summary_name = _read_name(summary, start, 32)
         level = _u32(summary, start + _PROFILE_LEVEL_OFFSET)
         seconds = _u32(summary, start + _PROFILE_PLAYED_OFFSET)
         class_id = summary[start + _PROFILE_ARCHETYPE_OFFSET]
@@ -212,9 +219,10 @@ def parse_character_summaries(data: bytes) -> SaveSummary:
         player_name = _read_name(slot, player + _PLAYER_NAME_OFFSET, 32)
         player_level = _u32(slot, player + _PLAYER_LEVEL_OFFSET)
         player_class = slot[player + _PLAYER_ARCHETYPE_OFFSET]
-        if not 1 <= level <= 713 or name != player_name or level != player_level or class_id != player_class:
+        if not 1 <= level <= 713 or level != player_level or class_id != player_class:
             raise SaveFormatError('Inconsistent character summary')
         starting_class = _CLASS_KEYS[class_id] if class_id < len(_CLASS_KEYS) else None
-        characters.append(CharacterSummary(index, name, level, starting_class, seconds,
-                                           _equipped_main_weapon(slot, player, weapon_handles)))
+        characters.append(CharacterSummary(index, player_name, level, starting_class, seconds,
+                                           _equipped_main_weapon(slot, player, weapon_handles),
+                                           summary_name if summary_name != player_name else None))
     return SaveSummary(steam_id, tuple(characters))

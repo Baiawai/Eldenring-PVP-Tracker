@@ -39,7 +39,7 @@ DEFAULT_OPTIONS = {
     'show_player_count': False,
     'show_rank': True,
     'show_player_stats': True,
-    'show_recent_results': True,
+    'show_recent_results': False,
     'avatar_size': 48,
     'card_spacing': 8,
     'card_size': 60,

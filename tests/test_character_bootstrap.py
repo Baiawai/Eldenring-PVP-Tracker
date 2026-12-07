@@ -15,6 +15,11 @@ class CharacterBootstrapTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
+        # Recovery failures are intentional in these tests and must never
+        # write diagnostics to the user's real APPDATA or contact the site.
+        reporter = patch('application.diagnostic_hooks.report_recovery_exception')
+        self.report_recovery = reporter.start()
+        self.addCleanup(reporter.stop)
         self.path = Path(folder.name) / 'user.db'
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute('CREATE TABLE sample (value INTEGER)')
@@ -41,6 +46,7 @@ class CharacterBootstrapTests(unittest.TestCase):
             raise ValueError('conflict')
         with patch.object(character_recovery, 'recover_interrupted', side_effect=fail):
             self.assertFalse(character_bootstrap.recover_before_workers(self.tracking, self.ranking, self.path, 'settings', lambda: []))
+        self.assertIsInstance(self.report_recovery.call_args.args[0], ValueError)
         self.assertEqual(character_recovery.startup_error(), 'character_recovery_error')
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute('SELECT value FROM sample').fetchall(), [])
@@ -70,6 +76,7 @@ class CharacterBootstrapTests(unittest.TestCase):
             raise RuntimeError('failed')
         with patch.object(character_recovery, 'recover_interrupted', side_effect=fail):
             self.assertFalse(character_bootstrap.recover_after_monitor(self.tracking, self.ranking, self.path, 'settings', lambda: []))
+        self.assertIsInstance(self.report_recovery.call_args.args[0], RuntimeError)
         self.assertEqual(character_recovery.startup_error(), 'character_recovery_error')
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute('SELECT value FROM sample').fetchall(), [])

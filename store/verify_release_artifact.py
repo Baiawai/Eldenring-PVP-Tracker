@@ -3,10 +3,12 @@ import argparse
 import hashlib
 import json
 import marshal
+from html.parser import HTMLParser
 from pathlib import Path
 import sys
 import tempfile
 from types import CodeType
+from urllib.parse import unquote
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -26,6 +28,7 @@ REQUIRED = (
     '_internal/application/locales/ui_packs.json', '_internal/application/locales/network_messages.json',
     '_internal/application/locales/weapon_names.json',
     '_internal/application/steam_peers/TrackerSteamPeersV9.exe',
+    '_internal/application/steam_peers/TrackerPingNative.exe',
     '_internal/application/steam_peers/LICENSE-SteamP2PInfo.txt',
     '_internal/application/steam_peers/LICENSE-Steamworks.NET.txt',
     '_internal/application/steam_peers/LICENSE-TraceEvent.txt',
@@ -44,6 +47,9 @@ REQUIRED = (
     '_internal/static/overlay-country-flags.png', '_internal/templates/index.html',
 )
 PRIVATE_SUFFIXES = ('.db', '.sqlite', '.sqlite3', '.log', '.pfx', '.p12', '.key')
+TESSERACT_TRAINING_DLLS = frozenset((
+    'libcommon_training.dll', 'libpango_training.dll', 'libunicharset_training.dll',
+))
 RUNTIME_IMAGE_NAMES = {
     'steam.jpg', 'template_notif.jpg', 'start_.jpg', 'finish_.jpg', 'user.jpg', 'user_panel.jpg',
 }
@@ -66,6 +72,9 @@ STORE_OBSERVATION_MODULES = frozenset((
     'application.steam_observation_consent', 'application.steam_observation_game_names',
     'application.steam_observation_store_scope',
 ))
+STORE_RUNTIME_MODULES = frozenset(('application.diagnostic_hooks', 'application.native_ping_protocol',
+                                   'application.native_ping_transport', 'application.native_ping_journal',
+                                   'win32timezone'))
 # Two Spanish game locales share one OCR model.
 GAME_OCR_MODELS = ('ara', 'chi_sim', 'chi_tra', 'deu', 'eng', 'fra', 'ita',
                    'jpn', 'kor', 'pol', 'por', 'rus', 'spa', 'tha')
@@ -91,6 +100,24 @@ def _check_packaged_modules(names):
         raise ValueError('Development module in Store package')
     if not ({'application.store_policy'} | STORE_OBSERVATION_MODULES).issubset(names):
         raise ValueError('Missing Store-only policies')
+    if not STORE_RUNTIME_MODULES.issubset(names):
+        raise ValueError('Missing Store runtime modules')
+
+
+def _check_template_scripts(template, names):
+    """The prepared template must not reference an absent diagnostic script."""
+    class ScriptReferences(HTMLParser):
+        diagnostic = False
+
+        def handle_starttag(self, tag, attrs):
+            if tag == 'script':
+                self.diagnostic |= any(key == 'src' and value and 'browser-diagnostics.js' in value
+                                       for key, value in attrs)
+
+    parser = ScriptReferences()
+    parser.feed(template.decode('utf-8'))
+    if parser.diagnostic and '_internal/static/browser-diagnostics.js' not in names:
+        raise ValueError('Missing browser diagnostic script referenced by the template')
 
 
 def verify_store_executable(path):
@@ -123,19 +150,25 @@ def verify(path, expected_identity=None, expected_publisher=None):
         missing = sorted(set(REQUIRED) - names)
         if missing:
             raise ValueError('Missing required package files: ' + ', '.join(missing))
+        _check_template_scripts(package.read('_internal/templates/index.html'), names)
         excluded_static = {'_internal/static/' + name.casefold() for name in EXCLUDED_STATIC_ASSETS}
         if any(name.casefold() in excluded_static for name in names):
             raise ValueError('Unused development static asset in Store package')
         excluded_local_data = {'_internal/application/' + name.casefold() for name in EXCLUDED_LOCAL_DATA}
         if any(name.casefold() in excluded_local_data for name in names):
             raise ValueError('Development-only locale or GeoIP data in Store package')
+        for name in names:
+            entry_path = unquote(name).replace('\\', '/').casefold()
+            if entry_path.startswith('tesseract/') and entry_path.rsplit('/', 1)[-1] in TESSERACT_TRAINING_DLLS:
+                raise ValueError('Tesseract training library in Store package: ' + name)
         private = []
         for name in names:
             lower = name.lower()
             filename = lower.rsplit('/', 1)[-1]
             steam_development_file = (lower.startswith('_internal/application/steam_peers/') and
-                                      (lower.endswith(('.cs', '.ps1')) or
-                                       (filename.endswith('.exe') and filename != 'trackersteampeersv9.exe')))
+                                      (lower.endswith(('.c', '.h', '.cs', '.ps1', '.pdb', '.obj')) or
+                                       (filename.endswith('.exe') and filename not in
+                                        ('trackersteampeersv9.exe', 'trackerpingnative.exe'))))
             if (filename in DEVELOPMENT_ONLY_FILES or '/application/tools/' in lower or
                     steam_development_file or
                     lower.endswith(PRIVATE_SUFFIXES) or '/runtime_images/' in lower or
@@ -197,6 +230,9 @@ def verify(path, expected_identity=None, expected_publisher=None):
         helper = '_internal/application/steam_peers/TrackerSteamPeersV9.exe'
         if package.read(helper) != (ROOT / 'application/steam_peers/TrackerSteamPeersV9.exe').read_bytes():
             raise ValueError('Package Steam helper differs from the checked source artifact')
+        native_helper = '_internal/application/steam_peers/TrackerPingNative.exe'
+        if package.read(native_helper) != (ROOT / 'application/steam_peers/TrackerPingNative.exe').read_bytes():
+            raise ValueError('Package native ping helper differs from the checked source artifact')
     digest = hashlib.sha256()
     with Path(path).open('rb') as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b''):

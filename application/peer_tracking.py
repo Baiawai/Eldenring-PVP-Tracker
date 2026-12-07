@@ -27,13 +27,16 @@ import pythoncom
 from win32com.shell import shell, shellcon
 from contextlib import closing
 from pathlib import Path
+from application import error_log
 from application.init import database_setting
 from application.geoip_country import country_code
-from application.runtime_paths import STORE_BUILD
+from application.runtime_paths import STORE_BUILD, database_path
 from application.steam_peer_enrichment import PeerCache
 from application.steam_log_diagnostics import LogProbe
+from application import native_ping_journal, native_ping_protocol, native_ping_transport
 
 HELPER = Path(__file__).with_name('steam_peers') / 'TrackerSteamPeersV9.exe'
+NATIVE_PING_HELPER = Path(__file__).with_name('steam_peers') / 'TrackerPingNative.exe'
 _lock = threading.Lock()
 # Serialize the published snapshots and their observer callbacks. A watchdog
 # expiry must never be delivered after a newer, healthy helper snapshot.
@@ -58,6 +61,8 @@ _active_ping_attempts = set()
 # A process whose exit has not been confirmed must also block new helpers.
 # Its handle is owned by a daemon reaper until Windows signals termination.
 _pending_ping_processes = set()
+# Retain cross-process collector locks if a child could not be confirmed dead.
+_retained_ping_journals = set()
 _last_elevation_failure = None
 _seed_ids = []
 _observer = None
@@ -65,6 +70,8 @@ _peer_cache = PeerCache()
 _log_diagnostic = 'unknown'
 _log_receiving_until = None
 _ping_diagnostic = None
+_ping_progress = None
+_ping_event_thread = None
 
 # Historical avatar requests reuse the existing Steam helper.  Keep only a
 # small number in flight, and avoid repeatedly asking Steam for unavailable
@@ -306,6 +313,8 @@ def _diagnostic():
         if log == 'receiving' and (_log_receiving_until is None or time.monotonic() >= _log_receiving_until):
             log = 'waiting'
         ping_detail = dict(_ping_diagnostic) if _ping_diagnostic is not None else None
+        ping_progress = _ping_progress
+        ping_event_thread = _ping_event_thread
     auto = sys.modules.get('application.steam_log_auto')
     result = {'log': log, 'auto': auto.status() if auto is not None else 'unknown'}
     detail = getattr(auto, 'diagnostic_detail', None)
@@ -313,10 +322,14 @@ def _diagnostic():
         result['auto_detail'] = detail()
     if ping_detail is not None:
         result['ping_detail'] = ping_detail
+    if ping_progress is not None:
+        result['ping_progress'] = ping_progress
+    if ping_event_thread is not None:
+        result['ping_event_thread'] = ping_event_thread
     return result
 
 
-def _record_ping_diagnostic(stage, reason, error=None, code=None):
+def _record_ping_diagnostic(stage, reason, error=None, code=None, *, update_status=True):
     """Record fixed labels and an optional Windows code, never exception text."""
     global _ping_diagnostic
     if code is None and error is not None:
@@ -328,9 +341,16 @@ def _record_ping_diagnostic(stage, reason, error=None, code=None):
     if type(code) is not int or not 0 <= code <= 0xffffffff:
         code = None
     with _lock:
-        _ping_diagnostic = {'stage': stage, 'reason': reason, 'code': code}
+        if update_status:
+            _ping_diagnostic = {'stage': stage, 'reason': reason, 'code': code}
+        progress = _ping_progress
+        event_thread = _ping_event_thread
     if reason not in ('connected', 'active'):
         logging.getLogger(__name__).warning('Steam ping: stage=%s reason=%s code=%s', stage, reason, code)
+        # A windowed Store app may have no console logger. Persist only the
+        # fixed diagnostic fields so the user can inspect the local failure.
+        from application.error_log import record_ping_failure
+        record_ping_failure(stage, reason, code, progress, event_thread)
 
 def _valid_active_peer_list(peers):
     """Reject malformed raw snapshots before sanitizing can turn them empty."""
@@ -365,6 +385,8 @@ def set_enabled(value):
             job, _upgrade_job = _upgrade_job, None
         if job is not None:
             job.cancel()
+            if isinstance(job, _NativeElevationAttempt):
+                _set_private_endpoint_stream(False)
 
 def _steam_path():
     try:
@@ -391,6 +413,7 @@ def _publish(status, peers=None, ping_mode='admin_required', lobby_owner_observe
              lobby_owner_departed_revision=None, lobby_owner_departed_at=None,
              lobby_owner_expired_revision=None, lobby_owner_expired_at=None):
     """Publish a helper snapshot and its observer notification in order."""
+    timed_out = False
     with _publish_lock:
         # A buffered snapshot can arrive before the watchdog gets the lock.
         # Report the blind interval first so history never treats it as an
@@ -401,10 +424,14 @@ def _publish(status, peers=None, ping_mode='admin_required', lobby_owner_observe
         if stale and status != 'helper_error':
             _publish_locked('helper_error', None, previous_ping, None, None, None,
                             None, None, None, None, None)
-        return _publish_locked(status, peers, ping_mode, lobby_owner_observed,
-                               lobby_owner_seen_at, lobby_owner_is_local, lobby_owner_revision,
-                               lobby_owner_departed_revision, lobby_owner_departed_at,
-                               lobby_owner_expired_revision, lobby_owner_expired_at)
+            timed_out = True
+        result = _publish_locked(status, peers, ping_mode, lobby_owner_observed,
+                                 lobby_owner_seen_at, lobby_owner_is_local, lobby_owner_revision,
+                                 lobby_owner_departed_revision, lobby_owner_departed_at,
+                                 lobby_owner_expired_revision, lobby_owner_expired_at)
+    if timed_out:
+        error_log.record_diagnostic('steam_helper', 'timeout', category='timeout')
+    return result
 
 
 def _publish_locked(status, peers, ping_mode, lobby_owner_observed,
@@ -480,7 +507,10 @@ def _expire_stale_snapshot(now=None):
             ping_mode = _snapshot.get('ping_mode', 'admin_required')
         _publish_locked('helper_error', None, ping_mode, None, None, None, None,
                         None, None, None, None)
-        return True
+    # A previously active reader went silent; publish first and record outside
+    # the peer lock so diagnostic I/O cannot delay other observations.
+    error_log.record_diagnostic('steam_helper', 'timeout', category='timeout')
+    return True
 
 
 def _snapshot_watchdog():
@@ -559,6 +589,8 @@ def cancel_auto_ping():
             job, _upgrade_job = _upgrade_job, None
     if job is not None:
         job.cancel()
+        if isinstance(job, _NativeElevationAttempt):
+            _set_private_endpoint_stream(False)
 
 
 def open_profile(steam_id, allow_historical=False):
@@ -625,6 +657,7 @@ def _stop_elevated_helper(process, commands):
             _close_owned_handle(commands)
     if process is not None:
         confirmed = False
+        cleanup_error = None
         try:
             # Cleanup runs off the tracking thread. Give the helper time to
             # dispose its ETW session before considering a forced exit.
@@ -638,14 +671,19 @@ def _stop_elevated_helper(process, commands):
                 # means the process has already released its ETW session.
                 confirmed = win32event.WaitForSingleObject(process, 1000) == win32event.WAIT_OBJECT_0
         except (OSError, pywintypes.error, TypeError, ValueError) as error:
-            code = getattr(error, 'winerror', None)
-            if type(code) is not int:
-                code = None
-            logging.getLogger(__name__).warning('Steam ping helper cleanup failed: code=%s', code)
+            cleanup_error = error
         finally:
             if confirmed:
                 _close_owned_handle(process)
             else:
+                # Preserve the diagnostic for the original ping failure while
+                # also recording why its helper could not be reaped. Never
+                # let diagnostic I/O prevent the existing deferred cleanup.
+                try:
+                    _record_ping_diagnostic('helper_cleanup', 'failed' if cleanup_error else 'timeout',
+                                            cleanup_error, update_status=False)
+                except Exception:
+                    pass
                 _defer_ping_process_cleanup(process)
 
 
@@ -735,16 +773,23 @@ class _ElevationAttempt:
         self._thread = threading.Thread(target=self._run, name='steam-ping-elevation', daemon=True)
 
     def start(self):
+        global _ping_progress, _ping_event_thread
         with self._lock:
             if self._cancelled:
                 return False
             with _lock:
+                _ping_progress = None
+                _ping_event_thread = None
                 _active_ping_attempts.add(self)
             try:
                 self._thread.start()
-            except Exception:
+            except Exception as error:
                 with _lock:
                     _active_ping_attempts.discard(self)
+                try:
+                    _record_ping_diagnostic('start_thread', 'failed', error)
+                except Exception:
+                    pass
                 raise
         return True
 
@@ -786,6 +831,17 @@ class _ElevationAttempt:
                 try:
                     message = json.loads(line)
                 except (ValueError, TypeError):
+                    continue
+                if isinstance(message, dict) and message.get('type') == 'ping_progress':
+                    # Checkpoints are neither heartbeats nor ping samples. In
+                    # particular they must not mask a stalled helper by
+                    # extending its 30-second data timeout.
+                    self._observe_progress(message.get('stage'))
+                    continue
+                if isinstance(message, dict) and message.get('type') == 'ping_event_thread':
+                    # The main helper thread reports this atomic ETW state.
+                    # It is diagnostic context, not a ping-data heartbeat.
+                    self._observe_event_thread(message.get('state'))
                     continue
                 if isinstance(message, dict) and message.get('type') == 'ping_diagnostic':
                     # The helper may report only this fixed stage and a
@@ -857,6 +913,30 @@ class _ElevationAttempt:
                 str(peer['id']) not in self._retired_ids}
             return True
 
+    def _observe_progress(self, stage):
+        """Keep only a fixed helper checkpoint, without peer or path data."""
+        global _ping_progress
+        from application.error_log import PING_PROGRESS_STAGES
+        if not isinstance(stage, str) or stage not in PING_PROGRESS_STAGES:
+            return
+        with self._lock:
+            if self._cancelled:
+                return
+            with _lock:
+                _ping_progress = stage
+
+    def _observe_event_thread(self, state):
+        """Store only a recognized ETW thread state; never infer liveness."""
+        global _ping_event_thread
+        from application.error_log import PING_EVENT_THREAD_STATES
+        if not isinstance(state, str) or state not in PING_EVENT_THREAD_STATES:
+            return
+        with self._lock:
+            if self._cancelled:
+                return
+            with _lock:
+                _ping_event_thread = state
+
     def poll(self):
         with self._lock:
             return self._finished, self._failure, self._connected_at, self._last_line_at, self._active
@@ -894,6 +974,290 @@ class _ElevationAttempt:
                              name='steam-ping-cleanup', daemon=True).start()
 
 
+def _set_private_endpoint_stream(enabled):
+    with _command_lock:
+        if _command_writer is None:
+            return False
+        try:
+            _command_writer('private_endpoints_on' if enabled else 'private_endpoints_off')
+            return True
+        except (OSError, pywintypes.error, ValueError):
+            return False
+
+
+def _native_ping_journal():
+    return native_ping_journal.Journal(database_path('database_setting.db').parent)
+
+
+class _NativeElevationAttempt(_ElevationAttempt):
+    """Use a native elevated ETW collector; Steam identity stays in this process."""
+    def __init__(self, path, seeds):
+        super().__init__(path, seeds)
+        self._table = native_ping_protocol.PeerTable()
+        self._desired_endpoints = []
+        self._changed = threading.Event()
+        self._ready = threading.Event()
+        self._writer_stop = threading.Event()
+        self._reader_stop = threading.Event()
+        self._cleaned_ack = threading.Event()
+        self._writer = None
+        self._observation_revision = 0
+        self._sent_revision = -1
+        self._journal = None
+        self._hold_journal = False
+
+    def _release_if_finished(self, *, worker=False, cleanup=False):
+        super()._release_if_finished(worker=worker, cleanup=cleanup)
+        with self._lock:
+            if self._worker_done and not self._cleanup_pending and self._journal is not None:
+                journal, self._journal = self._journal, None
+                hold = self._hold_journal
+            else:
+                return
+        if hold:
+            with _lock:
+                _retained_ping_journals.add(journal)
+        else:
+            journal.release()
+
+    def update_endpoints(self, peers):
+        # A malformed message cannot preserve endpoints from a previous poll.
+        safe = []
+        if isinstance(peers, list) and len(peers) <= native_ping_protocol.MAX_PEERS:
+            for peer in peers:
+                if isinstance(peer, dict) and isinstance(peer.get('id'), str):
+                    safe.append({'id': peer['id'], 'ipv4': peer.get('ipv4'), 'port': peer.get('port')})
+        with self._lock:
+            if not self._cancelled:
+                if self._desired_endpoints != safe:
+                    # Do not keep a previous endpoint's ping during the
+                    # interval before the next TABLE acknowledgement.
+                    self._metrics.clear()
+                    self._observation_revision += 1
+                self._desired_endpoints = safe
+        self._changed.set()
+
+    def merge(self, peers):
+        with self._lock:
+            previous = set(self._current_ids)
+        result = super().merge(peers)
+        with self._lock:
+            if previous != self._current_ids:
+                self._table.retire(previous - self._current_ids)
+                self._metrics.clear()
+                self._observation_revision += 1
+        self._changed.set()
+        return result
+
+    def _send_commands(self, commands):
+        try:
+            while not self._writer_stop.is_set():
+                if not self._ready.wait(.2):
+                    continue
+                with self._lock:
+                    if self._cancelled:
+                        break
+                    update = self._table.update(self._desired_endpoints, self._current_ids)
+                    query = self._table.query()
+                    revision = self._observation_revision
+                if update:
+                    native_ping_transport.write_frame(commands, update)
+                native_ping_transport.write_frame(commands, query)
+                with self._lock:
+                    if revision == self._observation_revision:
+                        self._sent_revision = revision
+                self._changed.wait(1)
+                self._changed.clear()
+        except Exception as error:
+            with self._lock:
+                cancelled = self._cancelled
+                if not cancelled:
+                    self._failure = 'unavailable'
+                    self._finished = True
+            if not cancelled:
+                _record_ping_diagnostic('helper_stream', 'failed', error)
+        finally:
+            if self._ready.is_set():
+                try:
+                    with self._lock:
+                        stop = self._table.stop()
+                    native_ping_transport.write_frame(commands, stop)
+                except Exception:
+                    pass
+            native_ping_transport._close(commands)
+
+    def _close_native_resources(self, resources):
+        data, commands, process, record = resources
+        self._writer_stop.set()
+        self._changed.set()
+        writer = self._writer
+        if writer is not None and writer.is_alive():
+            writer.join(3)
+            if writer.is_alive():
+                native_ping_transport._close(commands)
+        else:
+            native_ping_transport._close(commands)
+        if process is not None:
+            confirmed = False
+            try:
+                confirmed = win32event.WaitForSingleObject(process, 25000) == win32event.WAIT_OBJECT_0
+                if not confirmed:
+                    win32process.TerminateProcess(process, 0)
+                    confirmed = win32event.WaitForSingleObject(process, 1000) == win32event.WAIT_OBJECT_0
+            except (OSError, pywintypes.error, TypeError, ValueError):
+                pass
+            if confirmed:
+                _close_owned_handle(process)
+            else:
+                self._hold_journal = True
+                _record_ping_diagnostic('helper_cleanup', 'timeout', update_status=False)
+                _defer_ping_process_cleanup(process)
+        if process is None or confirmed:
+            # The data reader may still need to consume the final CLEANED
+            # frame already queued by the exited process.
+            self._cleaned_ack.wait(1)
+        self._reader_stop.set()
+        native_ping_transport._close(data)
+
+    def _cleanup_async(self, resources):
+        try:
+            self._close_native_resources(resources)
+        finally:
+            self._release_if_finished(cleanup=True)
+
+    def _run(self):
+        resources = None
+        registered = False
+        try:
+            with self._lock:
+                if self._cancelled:
+                    return
+            journal = _native_ping_journal()
+            journal.acquire()
+            self._journal = journal
+            old_record = journal.read()
+            resources = native_ping_transport.open_channels(NATIVE_PING_HELPER, old_record)
+            with self._lock:
+                if self._cancelled:
+                    return
+                self._resources = resources
+                registered = True
+                self._connected_at = time.monotonic()
+            _record_ping_diagnostic('helper', 'connected')
+            data, commands, process, record = resources
+            self._writer = threading.Thread(target=self._send_commands, args=(commands,),
+                                            name='native-ping-commands', daemon=True)
+            self._writer.start()
+            def read_exact(size):
+                result = bytearray()
+                while len(result) < size:
+                    if self._reader_stop.is_set():
+                        break
+                    _, available, _ = win32pipe.PeekNamedPipe(data, 0)
+                    if not available:
+                        self._reader_stop.wait(.1)
+                        continue
+                    _, chunk = win32file.ReadFile(data, min(available, size - len(result)))
+                    if not chunk:
+                        break
+                    result.extend(chunk)
+                return bytes(result)
+            hello = False
+            old_recovered = old_record is None
+            started = False
+            error_seen = False
+            while True:
+                kind, seq, payload = native_ping_protocol.read_frame(read_exact)
+                if error_seen and kind not in (native_ping_protocol.ERROR, native_ping_protocol.CLEANED):
+                    raise ValueError('invalid native ping message after error')
+                if kind == native_ping_protocol.HELLO and seq == 0 and not payload and not hello:
+                    hello = True
+                    if old_recovered:
+                        with self._lock:
+                            if self._cancelled:
+                                return
+                            journal.write(record)
+                            native_ping_transport.write_frame(commands, native_ping_protocol.frame(native_ping_protocol.START, 0))
+                            started = True
+                    continue
+                if (kind == native_ping_protocol.RECOVERED and seq == 0 and not payload and hello
+                        and old_record is not None and not old_recovered):
+                    with self._lock:
+                        if self._cancelled:
+                            return
+                        if not journal.clear_if_matching(old_record):
+                            raise OSError('native ping recovery identity changed')
+                        old_recovered = True
+                        journal.write(record)
+                        native_ping_transport.write_frame(commands, native_ping_protocol.frame(native_ping_protocol.START, 0))
+                        started = True
+                    continue
+                if kind == native_ping_protocol.CLEANED and seq == 0 and not payload:
+                    if started:
+                        journal.clear_if_matching(record)
+                        self._cleaned_ack.set()
+                    with self._lock:
+                        if not self._cancelled:
+                            self._failure = 'unavailable'
+                            self._finished = True
+                    break
+                if (kind == native_ping_protocol.READY and seq == 0 and not payload and started
+                        and not self._ready.is_set()):
+                    self._ready.set()
+                    continue
+                if kind == native_ping_protocol.ERROR and len(payload) == 4:
+                    code = int.from_bytes(payload, 'little')
+                    _record_ping_diagnostic('helper_cleanup' if code in (3, 5) else 'etw_start',
+                                            'failed', code=code if code in (1, 2, 3, 4, 5) else None)
+                    with self._lock:
+                        if not self._cancelled:
+                            self._failure = 'unavailable'
+                            self._finished = True
+                    error_seen = True
+                    self._writer_stop.set()
+                    continue
+                if kind != native_ping_protocol.SNAPSHOT or not self._ready.is_set():
+                    raise ValueError('invalid native ping message')
+                now = time.monotonic()
+                with self._lock:
+                    if self._cancelled:
+                        # A snapshot can already be queued when STOP is sent;
+                        # keep draining until CLEANED or the cleanup deadline.
+                        continue
+                    metrics = self._table.snapshot(seq, payload)
+                    if metrics is not None and self._sent_revision == self._observation_revision:
+                        self._metrics = {ident: (now, value) for ident, value in metrics.items()
+                                         if ident in self._current_ids}
+                        self._last_line_at = now
+                        self._active = True
+        except Exception as error:
+            pending_process = getattr(error, 'process_handle', None)
+            if pending_process is not None:
+                self._hold_journal = True
+                _defer_ping_process_cleanup(pending_process)
+            with self._lock:
+                cancelled = self._cancelled
+                if not cancelled:
+                    self._failure = 'denied' if getattr(error, 'winerror', None) == 1223 else 'unavailable'
+                    self._finished = True
+            if not cancelled:
+                with _lock:
+                    previous = dict(_ping_diagnostic) if _ping_diagnostic is not None else None
+                if not previous or previous['reason'] == 'connected':
+                    _record_ping_diagnostic('helper_stream', 'failed', error)
+        finally:
+            with self._lock:
+                if resources is not None and self._resources is resources:
+                    self._resources = None
+                elif resources is not None and registered and self._cancelled:
+                    resources = None
+            try:
+                if resources is not None:
+                    self._close_native_resources(resources)
+            finally:
+                self._release_if_finished(worker=True)
+
+
 def _worker():
     global _process, _ask_elevation, _auto_ping_pending, _command_writer, _last_elevation_failure, _upgrade_job
     log_probe = LogProbe()
@@ -917,10 +1281,15 @@ def _worker():
             time.sleep(3)
             continue
         steam = _steam_path()
-        if not steam or not HELPER.exists():
+        helper_present = HELPER.exists() if steam else False
+        if not steam or not helper_present:
             log_probe.reset()
             _set_log_diagnostic('unknown')
             _publish('steam_unavailable')
+            if steam and not helper_present:
+                # Steam can simply be closed or absent; a missing packaged
+                # reader, however, requires a repair or installation update.
+                error_log.record_diagnostic('steam_helper', 'unavailable')
             time.sleep(5)
             continue
         # A newly started helper must observe fresh file activity itself;
@@ -929,6 +1298,8 @@ def _worker():
         _set_log_diagnostic('unknown')
         _publish('starting', ping_mode=_last_elevation_failure or 'admin_required')
         stream = None
+        expected_exit = False
+        stopped_by_setting = False
         try:
             log = steam / 'logs' / 'ipc_SteamClient.log'
             _process = subprocess.Popen([str(HELPER), str(log), str(os.getpid())],
@@ -941,15 +1312,39 @@ def _worker():
                     _process.stdin.write(value + "\n")
                     _process.stdin.flush()
                 _command_writer = write_stdin
+            with _lock:
+                existing_job = _upgrade_job
+            if isinstance(existing_job, _NativeElevationAttempt):
+                # The replacement Steam process has forgotten its opt-in and
+                # its old endpoints no longer prove a current connection.
+                existing_job.merge([])
+                existing_job.update_endpoints([])
+                with _command_lock:
+                    _command_writer('private_endpoints_on')
             for line in stream:
                 if not enabled():
+                    stopped_by_setting = True
                     break
                 _observe_log(log_probe, log)
                 try:
                     data = json.loads(line)
+                    if not isinstance(data, dict):
+                        raise ValueError('invalid_peer_message')
+                    if data.get('type') == 'private_endpoints':
+                        # This envelope contains network endpoints. It never
+                        # reaches _publish, observers, storage, or diagnostics.
+                        with _lock:
+                            endpoint_job = _upgrade_job
+                        if isinstance(endpoint_job, _NativeElevationAttempt):
+                            endpoint_job.update_endpoints(data.get('peers'))
+                        continue
                     if isinstance(data, dict) and data.get('type') == 'avatar':
                         _handle_historical_avatar(data)
                         continue
+                    helper_status = data.get('status', 'helper_error')
+                    if helper_status == 'helper_error':
+                        error_log.record_diagnostic('steam_helper', 'failed')
+                    expected_exit = helper_status in ('game_closed', 'steam_unavailable', 'log_missing')
                     peers = data.get('peers', [])
                     if data.get('status') == 'active' and not _valid_active_peer_list(data.get('peers')):
                         # A malformed response is not evidence that the game
@@ -960,6 +1355,7 @@ def _worker():
                         if job is not None:
                             job.merge([])
                         _publish('helper_error')
+                        error_log.record_diagnostic('steam_helper', 'invalid_data')
                         continue
                     if not isinstance(peers, list):
                         peers = []
@@ -975,7 +1371,8 @@ def _worker():
                                 and not _pending_ping_processes):
                             _ask_elevation = False
                             seeds = [p['id'] for p in safe if p['id'].isdigit()][:16]
-                            job = _ElevationAttempt(log, seeds)
+                            job = (_NativeElevationAttempt(log, seeds) if STORE_BUILD
+                                   else _ElevationAttempt(log, seeds))
                             _upgrade_job = job
                             start_job = True
                         else:
@@ -984,7 +1381,10 @@ def _worker():
                         try:
                             if not job.start():
                                 job = None
-                        except RuntimeError:
+                            elif isinstance(job, _NativeElevationAttempt):
+                                if not _set_private_endpoint_stream(True):
+                                    raise OSError('Steam command channel unavailable')
+                        except (RuntimeError, OSError, ValueError):
                             with _lock:
                                 if _upgrade_job is job:
                                     _upgrade_job = None
@@ -1006,6 +1406,8 @@ def _worker():
                                     _auto_ping_pending = False
                                     _last_elevation_failure = failure or 'unavailable'
                             job.cancel()
+                            if isinstance(job, _NativeElevationAttempt):
+                                _set_private_endpoint_stream(False)
                             ping_mode = _last_elevation_failure or 'admin_required'
                         else:
                             if data.get('status') == 'active':
@@ -1037,18 +1439,27 @@ def _worker():
                     if job is not None:
                         job.merge([])
                     _publish('helper_error')
+                    error_log.record_diagnostic('steam_helper', 'invalid_data')
             if _process:
-                _process.wait(timeout=3)
+                exit_code = _process.wait(timeout=3)
+                if type(exit_code) is int and exit_code != 0 and not stopped_by_setting and not expected_exit:
+                    error_log.record_diagnostic('steam_helper', 'stopped', code=exit_code)
         except (OSError, subprocess.TimeoutExpired, pywintypes.error) as error:
             if _process and _process.poll() is None:
                 _process.kill()
             _observe_log(log_probe, steam / 'logs' / 'ipc_SteamClient.log')
             _publish('helper_error', ping_mode=_last_elevation_failure or 'admin_required')
+            reason = 'timeout' if isinstance(error, subprocess.TimeoutExpired) else 'failed'
+            error_log.record_diagnostic('steam_helper', reason,
+                                        category='timeout' if reason == 'timeout' else 'other',
+                                        code=getattr(error, 'winerror', None))
         finally:
             with _lock:
                 job = _upgrade_job
             if job is not None:
                 job.merge([])
+                if isinstance(job, _NativeElevationAttempt):
+                    job.update_endpoints([])
             with _command_lock:
                 _command_writer = None
             _clear_historical_avatar_requests()

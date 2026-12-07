@@ -222,12 +222,42 @@ class EldenSaveReaderTests(unittest.TestCase):
                 parse_character_summaries(bytes(damaged))
 
     def test_rejects_mismatch_between_summary_and_character(self):
-        damaged = bytearray(self.fixture)
+        for field in ('level', 'class'):
+            with self.subTest(field=field):
+                damaged = bytearray(self.fixture)
+                profile = GLOBAL_OFFSET + 16 + SUMMARY_PREFIX + 10
+                if field == 'level':
+                    struct.pack_into('<I', damaged, profile + 0x22, 712)
+                else:
+                    damaged[profile + 0x243] = 1
+                _digest(damaged, GLOBAL_OFFSET, SUMMARY_SIZE)
+                with self.assertRaises(SaveFormatError):
+                    parse_character_summaries(bytes(damaged))
+
+    def test_renamed_character_uses_checked_slot_name_when_menu_is_stale(self):
+        data = bytearray(self.fixture)
+        player = HEADER + 16 + 0x20 + 0x1400 * 8
+        _name(data, player + 0x94, 'Renamed')
+        _digest(data, HEADER, SLOT_SIZE)
+        characters = parse_character_summaries(bytes(data)).characters
+        self.assertEqual(characters[0].name, 'Renamed')
+        self.assertEqual(characters[0].slot_index, 0)
+        self.assertEqual(characters[0].summary_name, 'Aurore')
+        self.assertNotIn('Aurore', repr(characters[0]))
+        self.assertIsNone(characters[1].summary_name)
+        self.assertEqual(characters[1].name, 'Ωmega')
+
+    def test_rejects_invalid_name_in_either_checked_record(self):
         profile = GLOBAL_OFFSET + 16 + SUMMARY_PREFIX + 10
-        struct.pack_into('<I', damaged, profile + 0x22, 712)
-        _digest(damaged, GLOBAL_OFFSET, SUMMARY_SIZE)
-        with self.assertRaises(SaveFormatError):
-            parse_character_summaries(bytes(damaged))
+        player = HEADER + 16 + 0x20 + 0x1400 * 8
+        for offset, block, size in ((profile, GLOBAL_OFFSET, SUMMARY_SIZE),
+                                    (player + 0x94, HEADER, SLOT_SIZE)):
+            with self.subTest(offset=offset):
+                damaged = bytearray(self.fixture)
+                _name(damaged, offset, '')
+                _digest(damaged, block, size)
+                with self.assertRaises(SaveFormatError):
+                    parse_character_summaries(bytes(damaged))
 
     def test_item_table_handles_variable_entries_and_older_slot_layout(self):
         for version in (81, 262):

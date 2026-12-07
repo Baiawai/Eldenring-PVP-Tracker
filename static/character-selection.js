@@ -36,7 +36,12 @@
         legacy_profile_unreadable: ['Impossible de vérifier les données du profil existant. Aucune association n’a été effectuée.', 'The existing profile data could not be verified. No association was made.'],
         legacy_active_match: ['Un ancien combat est encore enregistré comme actif. Le choix n’a pas été enregistré.', 'A previous match is still recorded as active. The selection was not saved.'],
         confirm_legacy: ['Confirmez l’association des scores existants.', 'Confirm the association of existing scores.'],
-        confirm_identity: ['Confirmez l’association au profil enregistré.', 'Confirm the association with the saved profile.']
+        confirm_identity: ['Confirmez l’association au profil enregistré.', 'Confirm the association with the saved profile.'],
+        help_label: ['Aide sur le choix du personnage', 'Help with choosing a character'],
+        help_title: ['Choix du personnage', 'Choosing a character'],
+        help_rename: ['Pour changer le nom d’un personnage, faites-le dans le jeu. Attendez que l’icône de sauvegarde en haut à droite du jeu apparaisse puis disparaisse avant de cliquer sur « Actualiser les personnages ».', 'To change a character’s name, do so in the game. Wait for the save icon in the top-right corner of the game to appear and disappear before selecting “Refresh characters”.'],
+        help_selection: ['Sélectionnez le personnage à suivre : chaque personnage possède ses propres statistiques. La sélection lit une copie de la sauvegarde et ne modifie pas celle du jeu.', 'Select the character to track: each character has their own statistics. The selection reads a copy of the save and does not change the game’s save.'],
+        help_association: ['Si le tracker propose d’associer des données existantes, choisissez le profil correspondant et confirmez uniquement s’il s’agit du même personnage. Les anciens scores ne peuvent pas être répartis automatiquement entre plusieurs personnages.', 'If the tracker offers to associate existing data, choose the matching profile and confirm only if it is the same character. Existing scores cannot be split automatically between several characters.']
     };
 
     function translateLabel(key) {
@@ -177,7 +182,16 @@
 
         const dialog = el('dialog', 'character-dialog'); dialog.id = 'character-dialog'; dialog.setAttribute('aria-labelledby', 'character-dialog-title'); dialog.tabIndex = -1;
         const heading = el('div', 'character-dialog-heading');
-        const title = el('h2'); title.id = 'character-dialog-title'; heading.append(title);
+        const title = el('h2'); title.id = 'character-dialog-title';
+        const helpWrap = el('div', 'character-dialog-help');
+        const helpButton = el('button', 'character-dialog-help-button', 'i'); helpButton.type = 'button';
+        helpButton.setAttribute('aria-controls', 'character-dialog-help'); helpButton.setAttribute('aria-expanded', 'false');
+        const helpPanel = el('section', 'character-dialog-help-panel'); helpPanel.id = 'character-dialog-help';
+        helpPanel.setAttribute('aria-labelledby', 'character-dialog-help-title'); helpPanel.hidden = true; helpPanel.tabIndex = 0;
+        const helpTitle = el('h3', 'character-dialog-help-title'); helpTitle.id = 'character-dialog-help-title';
+        const helpRename = el('p'), helpSelection = el('p'), helpAssociation = el('p');
+        helpPanel.append(helpTitle, helpRename, helpSelection, helpAssociation); helpWrap.append(helpButton, helpPanel);
+        heading.append(title, helpWrap);
         const status = el('p', 'character-dialog-status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
         const content = el('div', 'character-dialog-content');
         // Keep required confirmations beside the submit action instead of
@@ -194,6 +208,46 @@
             legacyStoredName = '',
             busy = false, previewChecking = false, previewStale = false, previewError = 'stale',
             sequence = 0, previewSequence = 0, accountId = null, pollTimer = null;
+        let helpPinned = false, helpHovered = false;
+        function fitHelpPanel() {
+            if (helpPanel.hidden || !dialog.open) return;
+            // Keep the action buttons visible even in a short window. Long
+            // translations remain available via the panel's own scrolling.
+            const available = actions.getBoundingClientRect().top - helpPanel.getBoundingClientRect().top - 8;
+            helpPanel.style.maxHeight = Math.max(0, Math.min(560, available)) + 'px';
+        }
+        function setHelpOpen(open) {
+            helpPanel.hidden = !open;
+            helpButton.setAttribute('aria-expanded', String(open));
+            if (open) fitHelpPanel();
+        }
+        function closeHelp(restoreFocus) {
+            helpPinned = false;
+            if (restoreFocus) helpButton.focus({preventScroll:true});
+            setHelpOpen(false);
+        }
+        helpButton.addEventListener('click', () => {
+            if (helpPinned) closeHelp(false);
+            else { helpPinned = true; setHelpOpen(true); }
+        });
+        helpWrap.addEventListener('pointerenter', event => {
+            if (event.pointerType === 'mouse') { helpHovered = true; setHelpOpen(true); }
+        });
+        helpWrap.addEventListener('pointerleave', event => {
+            if (event.pointerType !== 'mouse') return;
+            helpHovered = false;
+            if (!helpPinned && !helpWrap.contains(document.activeElement)) setHelpOpen(false);
+        });
+        helpWrap.addEventListener('focusin', () => setHelpOpen(true));
+        helpWrap.addEventListener('focusout', () => {
+            setTimeout(() => {
+                if (!helpPinned && !helpHovered && !helpWrap.contains(document.activeElement)) setHelpOpen(false);
+            }, 0);
+        });
+        document.addEventListener('pointerdown', event => {
+            if (dialog.open && !helpPanel.hidden && !helpWrap.contains(event.target)) closeHelp(false);
+        });
+        window.addEventListener('resize', fitHelpPanel);
         function publishSelection() {
             window.trackerSelectedCharacter = current && current.selected || null;
             window.dispatchEvent(new CustomEvent('tracker-character-selection', {detail: window.trackerSelectedCharacter}));
@@ -318,7 +372,11 @@
         function translate() {
             setLabel(trigger, 'character'); trigger.setAttribute('aria-label', translateLabel('character'));
             setLabel(title, 'title'); setLabel(refresh, 'refresh'); setLabel(close, 'close'); setLabel(submit, 'select');
+            helpButton.setAttribute('aria-label', translateLabel('help_label'));
+            setLabel(helpTitle, 'help_title'); setLabel(helpRename, 'help_rename');
+            setLabel(helpSelection, 'help_selection'); setLabel(helpAssociation, 'help_association');
             if (current) render();
+            fitHelpPanel();
         }
         function openDialog() {
             if (!dialog.open) {
@@ -330,6 +388,7 @@
         }
         function closeDialog() {
             if (busy) return;
+            closeHelp(false);
             ++previewSequence;
             previewChecking = false;
             if (typeof dialog.close === 'function' && dialog.open) dialog.close(); else dialog.removeAttribute('open');
@@ -342,6 +401,7 @@
             return row;
         }
         function render() {
+            if (!helpPanel.hidden) requestAnimationFrame(fitHelpPanel);
             const previousListScroll = content.querySelector('.character-list')?.scrollTop || 0;
             const previousContentScroll = content.scrollTop;
             content.replaceChildren(); association.replaceChildren(); status.textContent = '';
@@ -378,7 +438,7 @@
             if (!characters.length) content.append(el('p', 'character-list-empty-message', translateLabel('no_characters')));
             const picker = el('div', 'character-picker');
             const list = el('fieldset', 'character-list');
-            const legend = el('legend', '', translateLabel('character')); list.append(legend);
+            list.setAttribute('aria-label', translateLabel('character'));
             const classFallbacks = {vagabond:'Vagabond', warrior:'Guerrier', hero:'Héros', bandit:'Bandit',
                 astrologer:'Astrologue', prophet:'Prophète', confessor:'Confesseur', samurai:'Samouraï',
                 prisoner:'Prisonnier', wretch:'Indigent', idus_knight:'Chevalier d’Idus'};
@@ -551,7 +611,15 @@
         });
         close.addEventListener('click', closeDialog);
         refresh.addEventListener('click', () => load('refresh'));
-        dialog.addEventListener('cancel', event => {event.preventDefault(); closeDialog();});
+        dialog.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && !helpPanel.hidden) {
+                event.preventDefault(); event.stopPropagation(); closeHelp(true);
+            }
+        });
+        dialog.addEventListener('cancel', event => {
+            event.preventDefault();
+            if (!helpPanel.hidden) closeHelp(true); else closeDialog();
+        });
         document.addEventListener('ui-language-change', translate);
         submit.addEventListener('click', async () => {
             if (busy || previewChecking || previewStale || !current || current.state !== 'ready' || blocked()) return;

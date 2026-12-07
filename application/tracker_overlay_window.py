@@ -32,11 +32,9 @@ _WIDTH = 380
 _LINE_HEIGHT = 26
 _MARGIN = 12
 _MAX_LINES = 22
-_INDICATOR_SIZE = 10
-_INDICATOR_GAP = 8
 _EVENT_PAGE_SECONDS = 6.0
 _DEFAULT_OPTIONS = {'background_opacity': 50, 'background_color': '#1a1a1a',
-                    'text_color': '#c7c7c7', 'text_opacity': 50, 'font_size': 15, 'show_status': True,
+                    'text_color': '#c7c7c7', 'text_opacity': 50, 'font_size': 15, 'show_status': False,
                     'position': 'top_right', 'border_radius': 4, 'border_color': '#cab486',
                     'width_percent': 80, 'show_overlay_border': False}
 _POSITIONS = ('top_left', 'top_right', 'bottom_left', 'bottom_right')
@@ -45,7 +43,7 @@ _SCENE_BOOL = ('show_mode', 'show_peers', 'show_event', 'show_avatars', 'show_pl
                'show_duration', 'show_player_count', 'show_player_stats', 'show_country', 'show_role', 'show_tracker_user',
                'show_player_tags', 'show_player_favourite', 'show_recent_results')
 _SCENE_FALSE_DEFAULTS = frozenset(('show_steam_id', 'show_jitter',
-                                   'show_quality', 'show_player_count'))
+                                   'show_quality', 'show_player_count', 'show_recent_results'))
 _SCENE_NUMBERS = {'avatar_size': (24, 96, 48), 'card_spacing': (0, 24, 8), 'card_size': (48, 160, 60)}
 _SCENE_COLORS = {'ping_good_color': '#85cda4', 'ping_medium_color': '#e1c16e', 'ping_bad_color': '#de7777'}
 _FLAG_ATLAS = RESOURCE_DIR.parent / 'static' / 'overlay-country-flags.png'
@@ -97,7 +95,8 @@ def _options(value):
         color = source.get(key)
         if isinstance(color, str) and re.fullmatch(r'#[0-9a-fA-F]{6}', color):
             result[key] = color.lower()
-    for key in ('show_status', 'show_overlay_border'):
+    # Keep accepting old saved options, but no longer display tracking status.
+    for key in ('show_overlay_border',):
         if isinstance(source.get(key), bool):
             result[key] = source[key]
     if source.get('position') in _POSITIONS:
@@ -227,13 +226,6 @@ def _compose(mask, options, capture_active):
     alpha = round(options['background_opacity'] * 255 / 100)
     image = Image.new('RGBA', mask.size, _rgb(options['background_color']) + (alpha,))
     _composite_text(image, mask, options['text_color'], options)
-    if options['show_status']:
-        draw = ImageDraw.Draw(image)
-        line_height = options['font_size'] + 8
-        top = _MARGIN + (line_height - _INDICATOR_SIZE) // 2
-        color = (92, 218, 133, 255) if capture_active else (239, 100, 100, 255)
-        draw.ellipse((_MARGIN, top, _MARGIN + _INDICATOR_SIZE - 1,
-                      top + _INDICATOR_SIZE - 1), fill=color)
     return image.convert('RGBa').tobytes('raw', 'BGRa')
 
 
@@ -252,7 +244,7 @@ def _draw_mask(dc, width, height, lines, options):
         win32gui.SetTextColor(dc, win32api.RGB(255, 255, 255))
         for index, line in enumerate(lines):
             top = _MARGIN + index * (options['font_size'] + 8)
-            left = _MARGIN + (_INDICATOR_SIZE + _INDICATOR_GAP if index == 0 and options['show_status'] else 0)
+            left = _MARGIN
             win32gui.DrawText(dc, line, -1, (left, top, max(left, width - _MARGIN),
                                            top + options['font_size'] + 8), _text_flags(line))
     finally:
@@ -420,6 +412,45 @@ def _tag_row(tags, width, font, fallback_color):
     return items
 
 
+def _card_badge_rows(card, tags, options, labels, width, font):
+    """Keep role badges readable and use their remaining row for player tags."""
+    if width < 12:
+        return []
+    gold = '#d4af37'
+    priority = []
+    if options['show_role'] and card.get('lobby_host') is True:
+        priority.append(str(labels.get('role_host') or 'Host'))
+    if options['show_tracker_user'] and card.get('tracker_member') is True:
+        priority.append(str(labels.get('tracker_user') or 'Tracker user'))
+    rows = []
+    for value in priority:
+        # Preserve long translated labels; wrap them before fitting the badges.
+        for piece in _wrap_measured(value, max(1, width - 10), font, max_lines=None):
+            size = min(width, _measure_text(piece, font) + 10)
+            used = sum(item[2] for item in rows[-1]) + max(0, len(rows[-1]) - 1) * 4 if rows else 0
+            if not rows or used + 4 + size > width:
+                rows.append([])
+            rows[-1].append((piece, gold, size))
+    used = sum(item[2] for item in rows[-1]) + max(0, len(rows[-1]) - 1) * 4 if rows else 0
+    available = width - used - (4 if used else 0)
+    items = _tag_row(tags, available, font, options['text_color'])
+    # Avoid hiding every personal tag behind a +N when a new full row can
+    # display at least one, or needlessly truncating the first tag when its
+    # full label fits on that row.
+    only_summary = len(items) == 1 and items[0][0].startswith('+') and items[0][0][1:].isdigit()
+    full_items = _tag_row(tags, width, font, options['text_color']) if tags and rows else []
+    unnecessarily_cut = bool(items and full_items and items[0][0].endswith('…') and not full_items[0][0].endswith('…'))
+    if tags and rows and (not items or only_summary or unnecessarily_cut):
+        items = full_items
+        if full_items:
+            rows.append([])
+    if items:
+        if not rows:
+            rows.append([])
+        rows[-1].extend(items)
+    return rows
+
+
 def _scene_plan(view, options, monitor, event_page=0):
     """Build bounded cards with only data and fields supplied by the tracker."""
     labels = view.get('labels') if isinstance(view.get('labels'), dict) else {}
@@ -441,18 +472,7 @@ def _scene_plan(view, options, monitor, event_page=0):
         if value and y1 + line <= max_height:
             entries.append((value, (x1, y1, max(x1 + 1, x2), y1 + line), color or options['text_color']))
 
-    if options['show_status']:
-        status_lines = _wrap_measured(str(view.get('status') or '—'), max(1, right - left - 18), font)
-        # Normal tracking states use the same gold as the main feed's
-        # system notices; paused/error and minimal mode keep user text color.
-        status_color = ('#e9cb82' if options.get('event_style', 'styled') != 'minimal'
-                        and view.get('status_kind') in ('tracking', 'stopped') else None)
-        for value in status_lines:
-            text(value, left + 18, y, right, status_color)
-            y += line
-        status_y = y - len(status_lines) * line + (line - _INDICATOR_SIZE) // 2
-    else:
-        status_y = None
+    status_y = None
     if options['show_mode']:
         for value in _wrap_measured(label('mode', 'Mode') + ' : ' + str(view.get('mode') or '—'), max(1, right - left), font):
             text(value, left, y, right)
@@ -567,18 +587,8 @@ def _scene_plan(view, options, monitor, event_page=0):
             game_name = ' '.join(game_name.split())[:100]
             rows.extend((piece, '', None) for piece in _wrap_measured(game_name, content_width, font))
         game_end = len(rows)
-        host_start = len(rows)
-        if options['show_role'] and card.get('lobby_host') is True:
-            rows.extend((piece, '', None) for piece in
-                        _wrap_measured(label('role_host', 'Host'), max(1, content_width - 10), font))
-        host_end = len(rows)
-        tracker_start = len(rows)
-        if options['show_tracker_user'] and card.get('tracker_member') is True:
-            rows.extend((piece, '', None) for piece in
-                        _wrap_measured(label('tracker_user', 'Tracker user'), max(1, content_width - 10), font))
-        tracker_end = len(rows)
         tags = card.get('tags') if options['show_player_tags'] and isinstance(card.get('tags'), list) else []
-        tag_items = _tag_row(tags, inner_width, font, options['text_color'])
+        badge_rows = _card_badge_rows(card, tags, options, labels, inner_width, font)
         if options['show_steam_id']:
             rows.extend((piece, '', None) for piece in _wrap_measured('SteamID : ' + str(card.get('id') or '—'), content_width, font))
         details = []
@@ -592,16 +602,6 @@ def _scene_plan(view, options, monitor, event_page=0):
             jitter = card.get('jitter')
             jitter = str(math.floor(jitter + .5)) + ' ms' if isinstance(jitter, (int, float)) and not isinstance(jitter, bool) and math.isfinite(jitter) and 0 <= jitter <= 60000 else '—'
             details.append(label('jitter', 'Ping variation') + ' : ' + jitter)
-        quality_text = None
-        quality_color = None
-        if options['show_quality']:
-            quality = card.get('quality')
-            if isinstance(quality, (int, float)) and not isinstance(quality, bool) and math.isfinite(quality) and 0 <= quality <= 1:
-                quality_text = label('quality', 'Connection quality') + ' : ' + str(math.floor(quality * 100 + .5)) + ' %'
-                quality_color = '#82d7a1' if quality >= .9 else '#e6be72' if quality >= .7 else '#e07878'
-            else:
-                quality_text = label('quality_unavailable', 'Connection quality unavailable')
-                quality_color = '#9a9a92'
         trailing = []
         if options['show_player_stats']:
             encounters = card.get('encounters')
@@ -616,15 +616,10 @@ def _scene_plan(view, options, monitor, event_page=0):
         # On an exceptionally narrow monitor, keep the newest markers that
         # can actually fit instead of drawing outside the card.
         recent_results = recent_results[:inner_width]
-        if not rows and not details and quality_text is None and not trailing and not avatar_size and not show_country and not tag_items and not role_only and not recent_results:
+        if not rows and not details and not trailing and not avatar_size and not show_country and not badge_rows and not role_only and not recent_results:
             continue
         for value in details:
             rows.extend((piece, '', None) for piece in _wrap_measured(value, content_width, font))
-        quality_start = len(rows)
-        quality_indent = 12 if content_width > 12 else 0
-        if quality_text is not None:
-            rows.extend((piece, '', None) for piece in _wrap_measured(quality_text, max(1, content_width - quality_indent), font))
-        quality_end = len(rows)
         for value in trailing:
             rows.extend((piece, '', None) for piece in _wrap_measured(value, content_width, font))
         text_offset = avatar_size + 8 if avatar_above else 0
@@ -643,14 +638,26 @@ def _scene_plan(view, options, monitor, event_page=0):
         result_spacing = 3 if result_width >= len(recent_results) * 2 + max(0, len(recent_results) - 1) * 3 + 2 * result_padding else 0
         result_size = (min(max(7, round(font * .68)), max(1, (result_width - 2 * result_padding - max(0, len(recent_results) - 1) * result_spacing) // len(recent_results)))
                        if recent_results else 0)
-        result_height = result_size + 2 * result_padding if recent_results else 0
-        tag_gap = 5 if tag_items and (content_height or show_country or recent_results) else 0
-        tag_height = line + 2 if tag_items else 0
+        result_draw_height = result_size + 2 * result_padding if recent_results else 0
+        track_width = (2 * result_padding + len(recent_results) * result_size +
+                       max(0, len(recent_results) - 1) * result_spacing) if recent_results else 0
+        country_width = (flag.width + 6 if flag else 0) + _measure_text(country_name, font) if show_country else 0
+        # Share the row only if both complete pieces fit: a long translated
+        # country name keeps its own row rather than colliding with history.
+        shared_country_results = bool(show_country and recent_results and country_width + 10 + track_width <= inner_width)
+        if shared_country_results:
+            country_height = max(country_height, result_draw_height)
+            result_gap, result_height = 0, 0
+        else:
+            result_height = result_draw_height
+        tag_gap = 5 if badge_rows and (content_height or show_country or recent_results) else 0
+        badge_line_height = line
+        tag_height = len(badge_rows) * badge_line_height + max(0, len(badge_rows) - 1)
         height = max(options['card_size'], 16 + content_height + country_gap + country_height + result_gap + result_height + tag_gap + tag_height)
         card_rows.append((card, rows, height, avatar_size, avatar_above, flag, text_offset, ping_row_index,
-                          quality_start, quality_end, quality_color, quality_indent, tracker_start, tracker_end, host_start, host_end, game_start, game_end,
-                          country_name, show_country, content_height, country_gap, country_height, tag_items, tag_height, star_size, star_space,
-                          recent_results, result_gap, result_size, result_inset, result_padding, result_spacing))
+                          game_start, game_end,
+                          country_name, show_country, content_height, country_gap, country_height, badge_rows, tag_height, star_size, star_space,
+                          recent_results, result_gap, result_size, result_inset, result_padding, result_spacing, shared_country_results, result_draw_height, track_width))
 
     spacing = options['card_spacing']
     if options['show_peers'] and not cards and not event_only:
@@ -659,9 +666,9 @@ def _scene_plan(view, options, monitor, event_page=0):
     total = len(card_rows)
     displayed = 0
     for (card, rows, height, avatar_size, avatar_above, flag, text_offset, ping_row_index,
-         quality_start, quality_end, quality_color, quality_indent, tracker_start, tracker_end, host_start, host_end, game_start, game_end,
-         country_name, show_country, content_height, country_gap, country_height, tag_items, tag_height, star_size, star_space,
-         recent_results, result_gap, result_size, result_inset, result_padding, result_spacing) in card_rows:
+         game_start, game_end,
+         country_name, show_country, content_height, country_gap, country_height, badge_rows, tag_height, star_size, star_space,
+         recent_results, result_gap, result_size, result_inset, result_padding, result_spacing, shared_country_results, result_draw_height, track_width) in card_rows:
         more = displayed + 1 < total
         reserve = footer_height + (line if more else 0) + _MARGIN
         if y + height + reserve > max_height:
@@ -673,15 +680,15 @@ def _scene_plan(view, options, monitor, event_page=0):
             if flag is not None:
                 flag_position = (flag, (left + 8, country_top + (country_height - flag.height) // 2))
             country_x = left + 8 + (flag.width + 6 if flag else 0)
-            country_right = max(country_x + 1, right - 8)
+            country_right = max(country_x + 1, right - 8 - (track_width + 10 if shared_country_results else 0))
             available = country_right - country_x
             value = country_name if _measure_text(country_name, font) <= available else _ellipsize(country_name, available, font)
             text(value, country_x, country_top + (country_height - line) // 2, country_right)
         # Data arrives newest first; display oldest to newest from left to right.
-        result_top = y + 8 + content_height + country_gap + country_height + result_gap
-        result_left = left + 8 + result_inset
+        result_top = (y + 8 + content_height + country_gap + (country_height - result_draw_height) // 2
+                      if shared_country_results else y + 8 + content_height + country_gap + country_height + result_gap)
+        result_left = right - 8 - track_width if shared_country_results else left + 8 + result_inset
         if recent_results and result_padding:
-            track_width = 2 * result_padding + len(recent_results) * result_size + (len(recent_results) - 1) * result_spacing
             result_tracks.append((result_left, result_top, result_left + track_width - 1,
                                   result_top + result_size + 2 * result_padding - 1))
         result_colors = {'victory': '#8dc9a0', 'defeat': '#d58b85', 'neutral': '#f0eee8'}
@@ -703,16 +710,6 @@ def _scene_plan(view, options, monitor, event_page=0):
             if game_start <= index < game_end:
                 text(first, x, row_y, inner_right, '#ffffff')
                 continue
-            if tracker_start <= index < tracker_end or host_start <= index < host_end:
-                badge_right = min(inner_right, x + _measure_text(first, font) + 10)
-                badges.append(((x, row_y, badge_right, row_y + line), '#d4af37'))
-                text(first, x + 5, row_y, max(x + 6, badge_right - 5), '#d4af37')
-                continue
-            if quality_start <= index < quality_end:
-                if index == quality_start and quality_indent:
-                    quality_indicators.append((x, row_y + (line - 7) // 2, quality_color))
-                text(first, x + quality_indent, row_y, inner_right)
-                continue
             if index == ping_row_index:
                 ping_left = max(x, inner_right - _measure_text(second, font))
                 name_x = x + (star_space if index == 0 else 0)
@@ -724,12 +721,15 @@ def _scene_plan(view, options, monitor, event_page=0):
             text(first, x + (star_space if index == 0 else 0), row_y, split - gap // 2 if second else inner_right)
             if second:
                 text(second, split + (gap + 1) // 2, row_y, inner_right, second_color)
-        tag_x, tag_y = left + 8, y + height - 8 - tag_height
-        for value, color, badge_width in tag_items:
-            badge_rect = (tag_x, tag_y, tag_x + badge_width, tag_y + tag_height)
-            badges.append((badge_rect, color))
-            text(value, tag_x + 5, tag_y + 1, tag_x + badge_width - 5, color)
-            tag_x += badge_width + 4
+        tag_y = y + height - 8 - tag_height
+        for badge_row in badge_rows:
+            tag_x = left + 8
+            for value, color, badge_width in badge_row:
+                badge_rect = (tag_x, tag_y, tag_x + badge_width, tag_y + line)
+                badges.append((badge_rect, color))
+                text(value, tag_x + 5, tag_y, tag_x + badge_width - 5, color)
+                tag_x += badge_width + 4
+            tag_y += line + 1
         y += height + spacing
         displayed += 1
     hidden = total - displayed
@@ -832,10 +832,6 @@ def _scene_base(plan, options, capture_active):
     if divider > _MARGIN:
         draw.line((_MARGIN, divider, max(_MARGIN, width - _MARGIN), divider),
                   fill=border + (round(alpha * .42),), width=1)
-    if plan['status_y'] is not None:
-        top = plan['status_y']
-        color = (92, 218, 133, 255) if capture_active else (239, 100, 100, 255)
-        draw.ellipse((_MARGIN, top, _MARGIN + 9, top + 9), fill=color)
     background = _rgb(options['background_color'])
     avatar_color = _surface_color(background, (12, 10, 8), .35)
     for rect, avatar, size, role, flag in plan['cards']:

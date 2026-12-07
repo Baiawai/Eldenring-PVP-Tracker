@@ -14,6 +14,7 @@ from __future__ import annotations
 from contextlib import closing
 import base64
 import binascii
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -68,6 +69,11 @@ def _validate_summary(summary):
         if (not isinstance(char.name, str) or not char.name.strip() or len(char.name) > 32 or
                 any(unicodedata.category(c) == 'Cc' for c in char.name)):
             raise CharacterProfileError('invalid_save')
+        if (char.summary_name is not None and
+                (not isinstance(char.summary_name, str) or not char.summary_name.strip() or
+                 len(char.summary_name) > 32 or char.summary_name == char.name or
+                 any(unicodedata.category(c) == 'Cc' for c in char.summary_name))):
+            raise CharacterProfileError('invalid_save')
         if type(char.level) is not int or not 1 <= char.level <= 713:
             raise CharacterProfileError('invalid_save')
         if char.starting_class is not None and char.starting_class not in _CLASSES:
@@ -82,10 +88,17 @@ def _validate_summary(summary):
 
 
 def _payload(summary, char):
-    return {'account_id': str(summary.steam_id), 'slot_index': char.slot_index,
-            'name': char.name, 'level': char.level,
-            'starting_class': char.starting_class, 'seconds_played': char.seconds_played,
-            'main_weapon': char.main_weapon}
+    payload = {'account_id': str(summary.steam_id), 'slot_index': char.slot_index,
+               'name': char.name, 'level': char.level,
+               'starting_class': char.starting_class, 'seconds_played': char.seconds_played,
+               'main_weapon': char.main_weapon}
+    if char.summary_name is not None:
+        # An explicit selection confirms only this exact disagreement. The
+        # encrypted profile stores a digest instead of a second character name.
+        pair = json.dumps([char.name, char.summary_name], ensure_ascii=False,
+                          separators=(',', ':')).encode('utf-8')
+        payload['name_mismatch_ack'] = hashlib.sha256(pair).hexdigest()
+    return payload
 
 
 def _table_exists(db, name):
@@ -402,9 +415,9 @@ def _unique_legacy_slot(db, summary):
     if not 1 <= level <= 713:
         return None
     name = unicodedata.normalize('NFC', name)
-    matches = [char.slot_index for char in summary.characters
+    matches = [char for char in summary.characters
                if unicodedata.normalize('NFC', char.name) == name and char.level == level]
-    return matches[0] if len(matches) == 1 else None
+    return matches[0].slot_index if len(matches) == 1 and matches[0].summary_name is None else None
 
 
 def legacy_unique_slot(db_path, summary):
@@ -456,6 +469,8 @@ def _candidate_status(saved, current):
     consistent = (saved.get('account_id') == current['account_id'] and
                   saved.get('slot_index') == current['slot_index'] and
                   saved.get('name') == current['name'] and
+                  (current.get('name_mismatch_ack') is None or
+                   saved.get('name_mismatch_ack') == current['name_mismatch_ack']) and
                   saved.get('starting_class') == current['starting_class'] and
                   type(saved.get('seconds_played')) is int and
                   current['seconds_played'] >= saved['seconds_played'] and
@@ -559,7 +574,7 @@ def avatar_previews(db_path, summary, *, namespace=None):
                     normalized = unicodedata.normalize('NFC', name)
                     matches = [char for char in summary.characters if normalized and
                                unicodedata.normalize('NFC', char.name) == normalized]
-                    if len(matches) == 1 and (level in ('', '0') or
+                    if len(matches) == 1 and matches[0].summary_name is None and (level in ('', '0') or
                             (level.isdecimal() and int(level) <= matches[0].level)):
                         preview = _preview_jpeg(image)
                         if preview:

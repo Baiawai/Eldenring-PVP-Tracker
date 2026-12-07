@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8">
     <title translate="no">Elden PVP Tracker</title>
+    <script src="{{ url_for('static', filename='browser-diagnostics.js') }}"></script>
     <script src="{{ url_for('static', filename='preference-migration.js') }}"></script>
     <script src="{{ url_for('static', filename='jquery.js') }}"></script>
     
@@ -133,7 +134,7 @@
                     <details class="faq-item"><summary data-i18n="faq_q_17">Comment activer la détection Steam ?</summary><p data-i18n="faq_a_17">Dans Configuration → P2P, activez la détection des joueurs. L’activation automatique du journal Steam est proposée par défaut : elle demande à Steam d’activer le journal nécessaire au démarrage du tracker ou de Steam. Si elle échoue, la commande manuelle reste disponible. Les profils observés ne sont pas automatiquement associés aux personnages en jeu.</p></details>
                     <details class="faq-item"><summary data-i18n="faq_q_09">Comment fonctionne le ping ?</summary><p data-i18n="faq_a_09">Les informations Steam et le ping apparaissent lorsqu’ils sont disponibles. Une adresse peut être celle d’un relais et sa localisation reste indicative. La mesure avancée du ping peut demander une autorisation administrateur Windows. En cas de refus ou d’indisponibilité, le ping Steam est utilisé lorsqu’il est disponible. La mesure avancée est demandée automatiquement au démarrage du suivi dans les versions Store et de développement.</p></details>
                     <details class="faq-item"><summary data-i18n="faq_q_28">Comment afficher l’overlay en jeu ?</summary><p data-i18n="faq_a_28">Activez-le dans Configuration → Overlay en jeu et choisissez sa position, son apparence et les informations affichées. Pour une nouvelle installation, il apparaît par défaut pendant la capture ; les utilisateurs existants conservent leur réglage. Utilisez le mode fenêtré ou sans bordure : le plein écran exclusif peut le masquer. Il reste aussi masqué si Windows ne permet pas de l’exclure des captures.</p></details>
-                    <details class="faq-item"><summary data-i18n="faq_q_32">Puis-je activer des alertes sonores ?</summary><p data-i18n="faq_a_32">Oui, dans Configuration → Général. Vous pouvez choisir le son, écouter un aperçu et activer séparément les alertes proposées pour l’arène, l’invasion et la défense. Une alerte dépend de la reconnaissance de l’événement correspondant ; elle ne remplace pas les notifications du jeu.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_32">Puis-je activer des alertes sonores ?</summary><p data-i18n="faq_a_32">Oui, dans Configuration → Notifications. Vous pouvez choisir le son, écouter un aperçu et activer séparément les alertes proposées pour l’arène, l’invasion et la défense. Une alerte dépend de la reconnaissance de l’événement correspondant ; elle ne remplace pas les notifications du jeu.</p></details>
                     <details class="faq-item"><summary data-i18n="faq_q_27">Le tracker peut-il se lancer automatiquement avec le jeu ?</summary><p data-i18n="faq_a_27">Oui, avec l’option de Configuration → Général. Un petit programme compagnon démarre avec Windows et ouvre le tracker au lancement d’Elden Ring s’il n’est pas déjà actif. Windows doit autoriser ce démarrage ; la désactivation dans ses réglages est respectée. Après avoir quitté le tracker, le compagnon attend le prochain lancement du jeu. Le démarrage automatique du suivi est un réglage distinct.</p></details>
                     <details class="faq-item"><summary data-i18n="faq_q_11">Le classement est-il disponible ?</summary><p data-i18n="faq_a_11">La participation est facultative pour chaque personnage et nécessite l’accord général et une connexion Steam vérifiée. Accepter les conditions permet aussi d’afficher les profils dans l’application. La version Store utilise eldenringpvp.com ; la version de développement utilise son site local configuré. Le classement par personnage nécessite une API du site compatible.</p></details>
                     <details class="faq-item"><summary data-i18n="faq_q_18">Comment connecter Steam et participer au classement ?</summary><p data-i18n="faq_a_18">Dans Configuration → Classement en ligne, acceptez les conditions et connectez-vous à Steam, puis autorisez les personnages que vous souhaitez publier. La confirmation peut être automatique ; si un code apparaît, saisissez-le dans le tracker sans le partager. Afficher le lien vers votre profil Steam est facultatif. Une synchronisation en attente n’est pas encore une publication confirmée.</p></details>
@@ -409,6 +410,7 @@
                 <div class="contente_header_settings">
                     <div class="settings-section-title" aria-live="polite">Général</div>
                     <button type="button" class="btn_menu_settings active_setting" menu="0" aria-label="Général" data-i18n-aria="settings_tab_general"><img src="{{ url_for('static', filename='icon-setting.png') }}" alt=""></button>
+                    <button type="button" class="btn_menu_settings notifications-settings-tab" menu="10" aria-label="Notifications" data-i18n-aria="settings_tab_notifications"><img src="{{ url_for('static', filename='icon-notifications-bronze.svg') }}" alt=""></button>
                     <button type="button" class="btn_menu_settings" menu="1" aria-label="Graphismes" data-i18n-aria="settings_tab_display"><img src="{{ url_for('static', filename='icon-ecrant.png') }}" alt=""></button>
                     <button type="button" class="btn_menu_settings" menu="2" aria-label="Capture" data-i18n-aria="settings_tab_capture"><img src="{{ url_for('static', filename='icon-picture.png') }}" alt=""></button>
                     <button type="button" class="btn_menu_settings overlay-settings-tab" menu="8" aria-label="Overlay en jeu" data-i18n-aria="settings_overlay_section"><img src="{{ url_for('static', filename='icon-overlay-bronze.svg') }}" alt=""></button>
@@ -448,6 +450,8 @@
                           <button><</button> <span auto_start="false"> Non </span> <span class="hide" auto_start="true"> Oui </span> <button>></button>
                         </div>
                     </div>
+                </div>
+                <div class="contente_settings notification-settings hide" setting="10" aria-label="Notifications" data-i18n-aria="settings_tab_notifications">
                     <div class="form_single">
                         <label class="form_single_left" for="notify_monitor_error" data-i18n="notify_monitor_error">Notification en cas d’erreur de suivi</label>
                         <div class="form_single_right"><input type="checkbox" id="notify_monitor_error" disabled></div>

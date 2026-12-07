@@ -30,8 +30,8 @@ class OverlaySettingsTests(unittest.TestCase):
         controls = re.findall(r"\['([a-z_]+)'", definitions)
         with tempfile.TemporaryDirectory() as temp:
             module = load_module(Path(temp) / 'settings.db')
-            # show_rank is an obsolete stored option, with no control or renderer.
-            self.assertEqual(set(controls), set(module.DEFAULT_OPTIONS) - {'show_rank'})
+            # Obsolete stored options are kept for compatibility, without controls.
+            self.assertEqual(set(controls), set(module.DEFAULT_OPTIONS) - {'show_rank', 'show_quality', 'show_status'})
             self.assertEqual(len(controls), len(set(controls)))
             values = dict(module.DEFAULT_OPTIONS)
             values.update({key: not value for key, value in values.items() if isinstance(value, bool)})
@@ -65,7 +65,7 @@ class OverlaySettingsTests(unittest.TestCase):
                 'show_avatars': True, 'show_player_name': True, 'show_role': True, 'show_tracker_user': True, 'show_steam_id': False, 'show_country': True, 'show_ping': True,
                 'show_ping_average': True, 'show_jitter': False, 'show_quality': False, 'show_duration': True,
                 'show_player_count': False, 'show_rank': True, 'show_player_stats': True, 'show_player_tags': True, 'show_player_favourite': True,
-                'show_recent_results': True,
+                'show_recent_results': False,
                 'text_color': '#c7c7c7', 'text_opacity': 50, 'visibility_mode': 'capture', 'event_style': 'styled',
             }
             self.assertTrue(module.enabled())
@@ -75,7 +75,7 @@ class OverlaySettingsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             database = Path(temp) / 'settings.db'
             module = load_module(database)
-            self.assertTrue(module.options()['show_recent_results'])
+            self.assertFalse(module.options()['show_recent_results'])
             for value in (False, True, False):
                 module.set_options({'show_recent_results': value})
                 self.assertIs(load_module(database).options()['show_recent_results'], value)

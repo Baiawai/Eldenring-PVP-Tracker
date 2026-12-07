@@ -151,7 +151,7 @@ class OverlayWindowTests(unittest.TestCase):
         self.assertEqual(plan['event_banner'][1], 'victory')
         self.assertLessEqual(plan['bounds'][1] + plan['bounds'][3], 1080)
 
-    def test_system_status_color_uses_structured_state_and_respects_minimal_mode(self):
+    def test_saved_status_preference_never_displays_status(self):
         view = self.scene()
         view.update(event='', cards=[])
         options = overlay._scene_options({'show_status': True, 'show_peers': False,
@@ -160,11 +160,11 @@ class OverlayWindowTests(unittest.TestCase):
             with self.subTest(status=kind):
                 view['status_kind'] = kind
                 plan = overlay._scene_plan(view, options, (0, 0, 1920, 1080))
-                expected = '#e9cb82' if kind in ('tracking', 'stopped') else '#123456'
-                self.assertTrue(plan['entries'])
-                self.assertTrue(all(color == expected for _, _, color in plan['entries']))
+                self.assertEqual(plan['entries'], [])
+                self.assertIsNone(plan['status_y'])
                 minimal = overlay._scene_plan(view, dict(options, event_style='minimal'), (0, 0, 1920, 1080))
-                self.assertTrue(all(color == '#123456' for _, _, color in minimal['entries']))
+                self.assertEqual(minimal['entries'], [])
+                self.assertIsNone(minimal['status_y'])
 
     def test_localized_named_victory_keeps_green_text_and_duration(self):
         from application import tracker_overlay_event
@@ -314,6 +314,8 @@ class OverlayWindowTests(unittest.TestCase):
             self.assertEqual(image.getpixel(((rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2))[:3], overlay._rgb(color))
         hidden = overlay._scene_plan(view, dict(options, show_recent_results=False), (0, 0, 1920, 1080))
         self.assertEqual(hidden['result_squares'], [])
+        default = overlay._scene_plan(view, overlay._scene_options({}), (0, 0, 1920, 1080))
+        self.assertEqual(default['result_squares'], [])
         view['cards'][0]['recent_results'] = []
         self.assertEqual(overlay._scene_plan(view, options, (0, 0, 1920, 1080))['result_squares'], [])
 
@@ -341,7 +343,7 @@ class OverlayWindowTests(unittest.TestCase):
         view['cards'][0].update(country_code='FR', country_name='France',
                                 tags=[{'name': 'Rival', 'color': '#dc6a6a'}],
                                 recent_results=['victory'] * 11)
-        options = overlay._scene_options({'font_size': 12, 'width_percent': 60})
+        options = overlay._scene_options({'font_size': 12, 'width_percent': 60, 'show_recent_results': True})
         plan = overlay._scene_plan(view, options, (0, 0, 300, 1080))
         squares = plan['result_squares']
         self.assertEqual(len(squares), 10)
@@ -461,11 +463,12 @@ class OverlayWindowTests(unittest.TestCase):
                                           'show_quality': True, 'show_ping_average': True})
         plan = overlay._scene_plan(view, options, (0, 0, 1920, 1080))
         texts = [item[0] for item in plan['entries']]
-        self.assertEqual(texts[0], 'Suivi actif')
+        self.assertEqual(texts[0], 'Mode : Arène')
+        self.assertNotIn('Suivi actif', texts)
         self.assertTrue(any('Joueur' == t for t in texts))
         self.assertTrue(any('42 ms' == t for t in texts))
         self.assertTrue(any('76561198000000001' in t for t in texts))
-        self.assertTrue(any('96 %' in t for t in texts))
+        self.assertFalse(any('96 %' in t or 'Qualité' in t for t in texts))
         self.assertTrue(any('01:25' in t for t in texts))
         self.assertTrue(any('Envahisseur arrivé' in t for t in texts))
         self.assertNotIn('142 · Rang', texts)
@@ -478,7 +481,7 @@ class OverlayWindowTests(unittest.TestCase):
         self.assertFalse(any('Rang' in t or 'Victoires' in t or 'Défaites' in t for t in unknown_text))
         self.assertIn('Nombre de rencontres : —', unknown_text)
         for key, expected in [('show_player_name', 'Joueur'), ('show_steam_id', '76561198000000001'),
-                              ('show_ping', '42 ms'), ('show_quality', 'Qualité'),
+                              ('show_ping', '42 ms'),
                               ('show_duration', 'Durée'), ('show_ping_average', 'Moyenne'),
                               ('show_jitter', 'Variation du ping'),
                               ('show_player_stats', 'Nombre de rencontres'), ('show_event', 'Envahisseur')]:
@@ -692,26 +695,17 @@ class OverlayWindowTests(unittest.TestCase):
         self.assertTrue(all(not entry[0].endswith('…') for entry in name_lines[:3]))
         self.assertTrue(name_lines[3][0].endswith('…'))
 
-    def test_quality_shows_unavailable_until_a_measurement_arrives(self):
-        options = overlay._scene_options({'width_percent': 100, 'show_avatars': False, 'show_quality': True})
-        for quality in (None, -1, 1.1, float('nan'), True):
-            with self.subTest(quality=quality):
-                view = self.scene()
-                view['labels']['quality_unavailable'] = 'Qualité indisponible'
-                view['cards'][0]['quality'] = quality
-                entries = overlay._scene_plan(view, options, (0, 0, 1920, 1080))['entries']
-                self.assertIn('Qualité indisponible', [item[0] for item in entries])
-                hidden = overlay._scene_plan(view, dict(options, show_quality=False), (0, 0, 1920, 1080))['entries']
-                self.assertNotIn('Qualité indisponible', [item[0] for item in hidden])
-        for quality, expected in ((0, 'Qualité : 0 %'), (.96, 'Qualité : 96 %'), (1, 'Qualité : 100 %')):
-            with self.subTest(quality=quality):
-                view = self.scene()
-                view['labels']['quality_unavailable'] = 'Qualité indisponible'
-                view['cards'][0]['quality'] = quality
-                entries = overlay._scene_plan(view, options, (0, 0, 1920, 1080))['entries']
-                values = [item[0] for item in entries]
-                self.assertIn(expected, values)
-                self.assertNotIn('Qualité indisponible', values)
+    def test_saved_quality_preference_never_displays_quality(self):
+        for saved in (True, False):
+            for quality in (None, 0, .96):
+                with self.subTest(saved=saved, quality=quality):
+                    view = self.scene()
+                    view['labels']['quality_unavailable'] = 'Qualité indisponible'
+                    view['cards'][0]['quality'] = quality
+                    options = overlay._scene_options({'show_quality': saved})
+                    plan = overlay._scene_plan(view, options, (0, 0, 1920, 1080))
+                    self.assertFalse(any('Qualité' in entry[0] for entry in plan['entries']))
+                    self.assertFalse(plan['quality_indicators'])
 
     def test_card_fields_follow_app_order_format_and_rounding(self):
         view = self.scene()
@@ -721,35 +715,15 @@ class OverlayWindowTests(unittest.TestCase):
                                           'show_quality': True, 'show_ping_average': True})
         values = [entry[0] for entry in overlay._scene_plan(view, options, (0, 0, 1920, 1080))['entries']]
         expected = ['Joueur', '43 ms', 'SteamID : 76561198000000001', 'Durée : 00:01:25',
-                    'Moyenne : 51 ms', 'Variation du ping : 3 ms', 'Qualité : 91 %', 'Nombre de rencontres : 8']
+                    'Moyenne : 51 ms', 'Variation du ping : 3 ms', 'Nombre de rencontres : 8']
         self.assertEqual([value for value in values if value in expected], expected)
 
         view['cards'][0].update(name='', duration=None, average_ping=None, jitter=None, quality=None, encounters=None)
         view['labels'].update(unknown_name='Non identifié', quality_unavailable='Qualité indisponible')
         values = [entry[0] for entry in overlay._scene_plan(view, options, (0, 0, 1920, 1080))['entries']]
         for expected in ('Non identifié', 'Durée : —', 'Moyenne : —', 'Variation du ping : —',
-                         'Qualité indisponible', 'Nombre de rencontres : —'):
+                         'Nombre de rencontres : —'):
             self.assertIn(expected, values)
-
-    def test_quality_indicator_matches_app_and_does_not_overlap_text(self):
-        options = overlay._scene_options({'font_size': 15, 'width_percent': 100, 'show_avatars': False,
-                                          'text_opacity': 100, 'show_quality': True})
-        for quality, expected_color in ((None, '#9a9a92'), (.6, '#e07878'),
-                                        (.7, '#e6be72'), (.9, '#82d7a1')):
-            with self.subTest(quality=quality):
-                view = self.scene()
-                view['labels']['quality_unavailable'] = 'Qualité indisponible'
-                view['cards'][0]['quality'] = quality
-                plan = overlay._scene_plan(view, options, (0, 0, 1920, 1080))
-                self.assertEqual(len(plan['quality_indicators']), 1)
-                x, y, color = plan['quality_indicators'][0]
-                self.assertEqual(color, expected_color)
-                entry = next(item for item in plan['entries'] if item[0].startswith('Qualité'))
-                self.assertGreaterEqual(entry[1][0], x + 12)
-                self.assertEqual(overlay._scene_base(plan, options, False).getpixel((x + 3, y + 3))[:3],
-                                 overlay._rgb(expected_color))
-                hidden = overlay._scene_plan(view, dict(options, show_quality=False), (0, 0, 1920, 1080))
-                self.assertEqual(hidden['quality_indicators'], [])
 
     def test_encounters_are_validated_and_can_be_hidden(self):
         view = self.scene()
@@ -809,19 +783,21 @@ class OverlayWindowTests(unittest.TestCase):
                 self.assertIn('Joueurs : ' + expected, [item[0] for item in plan['entries']])
                 self.assertEqual(plan['cards'], [])
 
-    def test_scene_first_line_is_status_including_paused_status(self):
+    def test_scene_starts_with_mode_and_never_draws_status_indicator(self):
         view = self.scene()
         view['labels']['tracking'] = 'PREFIX_MUST_NOT_APPEAR'
-        options = overlay._scene_options(None)
+        options = overlay._scene_options({'show_status': True})
         for status, active in [('Fight in progress', True), ('Capture en pause', False)]:
             with self.subTest(status=status):
                 view['status'] = status
                 plan = overlay._scene_plan(view, options, (0, 0, 1920, 1080))
-                self.assertEqual(plan['entries'][0][0], status)
+                self.assertEqual(plan['entries'][0][0], 'Mode : Arène')
+                self.assertNotIn(status, [entry[0] for entry in plan['entries']])
                 self.assertFalse(any('PREFIX_MUST_NOT_APPEAR' in entry[0] for entry in plan['entries']))
-                point = (overlay._MARGIN + 5, plan['status_y'] + 5)
-                color = overlay._scene_base(plan, options, active).getpixel(point)
-                self.assertEqual(color[:3], (92, 218, 133) if active else (239, 100, 100))
+                self.assertIsNone(plan['status_y'])
+                inactive = overlay._scene_base(plan, options, False)
+                active_image = overlay._scene_base(plan, options, True)
+                self.assertEqual(inactive.tobytes(), active_image.tobytes())
 
     def test_scene_uses_custom_ping_color_and_bounds_overflow(self):
         view = self.scene()
@@ -1346,14 +1322,14 @@ class OverlayWindowTests(unittest.TestCase):
         hidden = overlay._scene_base(plan, dict(options, text_opacity=0), True)
         self.assertEqual(full.tobytes(), hidden.tobytes())  # Borders, avatars and status point do not fade.
 
-    def test_status_indicator_can_be_hidden_and_has_opaque_color(self):
+    def test_legacy_renderer_never_draws_status_indicator(self):
         mask = Image.new('L', (40, 40))
-        options = overlay._options({'background_opacity': 0})
+        options = overlay._options({'background_opacity': 0, 'show_status': True})
         green = overlay._compose(mask, options, True)
         red = overlay._compose(mask, options, False)
         offset = ((overlay._MARGIN + 10) * 40 + overlay._MARGIN + 5) * 4
-        self.assertEqual(green[offset:offset+4], bytes((133, 218, 92, 255)))
-        self.assertEqual(red[offset:offset+4], bytes((100, 100, 239, 255)))
+        self.assertEqual(green[offset:offset+4], bytes((0, 0, 0, 0)))
+        self.assertEqual(red[offset:offset+4], bytes((0, 0, 0, 0)))
         options['show_status'] = False
         hidden = overlay._compose(mask, options, True)
         self.assertEqual(hidden[offset:offset+4], bytes((0, 0, 0, 0)))

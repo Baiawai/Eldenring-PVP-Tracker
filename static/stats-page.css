@@ -315,6 +315,14 @@ body .settings-panel .contente_header_settings button.overlay-settings-tab.activ
 }
 .settings-panel .contente_header_settings .overlay-settings-tab img { width:min(52px, 100%); height:auto; }
 .settings-panel .contente_header_settings .overlay-settings-tab:focus-visible { outline:2px solid #e1c487; outline-offset:-2px; }
+body .settings-panel .contente_header_settings button.notifications-settings-tab {
+    min-height:0; appearance:none; background:transparent; background-image:none !important; box-shadow:none;
+}
+body .settings-panel .contente_header_settings button.notifications-settings-tab.active_setting,
+body .settings-panel .contente_header_settings button.notifications-settings-tab.active_setting:hover:not(:disabled) {
+    background-image:var(--settings-active-background) !important;
+}
+.settings-panel .contente_header_settings .notifications-settings-tab img { width:min(52px, 100%); max-width:100%; max-height:none; height:auto; }
 body .settings-panel .contente_header_settings button.data-settings-tab {
     min-height:0; appearance:none; border:0; background:transparent; background-image:none !important; box-shadow:none;
 }
@@ -339,6 +347,7 @@ body .settings-panel .contente_header_settings button.data-settings-tab.active_s
 .settings-panel .contente_header_settings .data-settings-tab:focus-visible { outline:2px solid #e1c487; outline-offset:-2px; }
 @media (max-width:760px) {
     .settings-panel .contente_header_settings .overlay-settings-tab img { width:min(42px, 100%); }
+    .settings-panel .contente_header_settings .notifications-settings-tab img { width:min(42px, 100%); }
     .settings-panel .contente_header_settings .data-settings-icon { width:min(42px, 100%); }
 }
 .settings-panel .overlay-custom-row input[type="color"] {
@@ -554,7 +563,7 @@ body .stats-mode-picker select { padding-right:38px; }
 /* A shared two-column rhythm for every settings section. */
 .settings-panel .contente_settings:not([setting="4"]) .form_single:not(.hide):not(.setting_user_detail):not(.setting_user_level):not(.form_btn) {
     box-sizing:border-box; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr);
-    align-items:start; gap:16px; width:90%; height:auto; margin:8px auto 0; padding:12px 2%;
+    align-items:center; gap:16px; width:90%; height:auto; margin:8px auto 0; padding:12px 2%;
 }
 .settings-panel .contente_settings:not([setting="4"]) .form_single:not(.setting_user_detail):not(.setting_user_level):not(.form_btn) > .form_single_left {
     box-sizing:border-box; display:flex; align-items:center; justify-content:center;
@@ -564,6 +573,21 @@ body .stats-mode-picker select { padding-right:38px; }
 .settings-panel .contente_settings:not([setting="4"]) .form_single:not(.setting_user_detail):not(.setting_user_level):not(.form_btn) > .form_single_right:not(.auto_start) {
     box-sizing:border-box; display:flex; flex-direction:column; align-items:center; justify-content:flex-start;
     min-width:0; width:100%; height:auto; margin:0; padding:0; gap:8px; text-align:center;
+}
+/* Keep empty live regions available without reserving space beside controls. */
+.settings-panel .contente_settings:not([setting="4"]) .form_single > .form_single_right > [role="status"]:empty {
+    position:absolute;
+}
+/* Keep each overlay slider and its value together on the control row. */
+.settings-panel .contente_settings[setting="8"] .form_single.overlay-custom-row:not(.setting_user_detail):not(.setting_user_level):not(.form_btn) > .form_single_right:has(> input[type="range"]) {
+    flex-direction:row; flex-wrap:wrap; justify-content:center; justify-self:center;
+    width:min(100%,300px); gap:8px 12px;
+}
+.settings-panel .contente_settings[setting="8"] .overlay-custom-row > .form_single_right > input[type="range"] {
+    flex:1 1 60px; min-width:0;
+}
+.settings-panel .contente_settings[setting="8"] .overlay-custom-row > .form_single_right > input[type="range"] + output {
+    flex:0 0 auto; min-width:3.5em; text-align:right;
 }
 .settings-panel .contente_settings:not([setting="4"]) .form_single > .form_single_right > :is(select,input[type="text"],input[type="button"],input[type="range"],button,.form_plain,.yes-no-control) {
     box-sizing:border-box; width:min(100%,300px); max-width:300px; margin:0;
@@ -585,6 +609,15 @@ body .stats-mode-picker select { padding-right:38px; }
     transform:none; opacity:1;
 }
 .settings-panel .contente_settings:not([setting="4"]) .form_single_right > button:disabled { opacity:.55; }
+.settings-panel .contente_settings[setting="0"] .shortcut-setting .form_single_right > button {
+    min-height:42px; padding:8px 18px; border:1px solid #806b45; border-radius:2px;
+    background:linear-gradient(145deg,#302a1e,#17140f); color:#f0dfbd; font-size:18px;
+    line-height:1.35; white-space:normal; cursor:pointer;
+}
+.settings-panel .contente_settings[setting="0"] .shortcut-setting button:hover:not(:disabled) { border-color:#d4bd8f; background:#423726; }
+.settings-panel .contente_settings[setting="0"] .shortcut-setting button:focus-visible { outline:2px solid #e1c487; outline-offset:3px; }
+.settings-panel .contente_settings[setting="0"] .shortcut-setting button:disabled { cursor:wait; }
+.settings-panel .contente_settings[setting="0"] .shortcut-setting [role="status"] { max-width:300px; line-height:1.35; overflow-wrap:anywhere; }
 .settings-panel .sound-settings-title { margin:28px 0 12px; padding-top:18px; border-top:1px solid rgba(212,189,143,.25); color:#d4bd8f; font-size:22px; font-weight:normal; }
 
 /* Keep diagnostic text away from the panel edges at every viewport size. */

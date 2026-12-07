@@ -164,7 +164,18 @@ if __name__ == '__main__' and '--distribution-smoke-test' in sys.argv:
         entry = entry[:begin] + entry[end:]
     start = entry.index("_LOCAL_TEST = os.environ.get('ELDEN_TRACKER_LOCAL_TEST')")
     end = entry.index('# Give visual feedback', start)
+    # Keep the main-process diagnostic hook from the source entry. The Store
+    # replacement removes development-only startup checks in this region, but
+    # later startup code still uses _diagnostic_hooks. Copy the original block
+    # rather than maintaining a second implementation that can drift.
+    hook_start = entry.index('# Install only in the main tracker process.', start, end)
+    hook_end = entry.index('# Reserve the process before any database initialization', hook_start, end)
+    diagnostic_hooks = entry[hook_start:hook_end]
+    if '_diagnostic_hooks = None' not in diagnostic_hooks or '_diagnostic_hooks.install()' not in diagnostic_hooks:
+        raise ValueError('Store source layout changed: diagnostic hooks')
     entry = entry[:start] + '''_LOCAL_TEST = False
+
+''' + diagnostic_hooks + '''
 
 if __name__ == '__main__' and '--distribution-smoke-test' not in sys.argv:
     from application.game_launcher import acquire_tracker_instance, automatic_launch_allowed

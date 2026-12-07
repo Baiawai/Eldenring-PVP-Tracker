@@ -12,9 +12,18 @@
 }
 .character-dialog[open] { display:flex; flex-direction:column; }
 .character-dialog::backdrop { background:rgba(0,0,0,.84); }
-.character-dialog-heading { flex:none; text-align:center; }
+.character-dialog-heading { position:relative; z-index:2; flex:none; text-align:center; }
 .character-dialog-heading::after { content:''; display:block; width:min(290px,85%); height:2px; margin:15px auto 20px; background:linear-gradient(90deg,transparent,#9f7631 15%,#e5bb61 35%,#fff3c1 50%,#e5bb61 65%,#9f7631 85%,transparent); filter:drop-shadow(0 0 4px #deb25488); }
-.character-dialog h2 { margin:0; padding-top:0; color:#f0d99d; font:400 clamp(21px,2.3vw,27px)/1.35 var(--menu-font,serif); text-transform:uppercase; letter-spacing:.025em; }
+.character-dialog h2 { display:flex; align-items:center; justify-content:center; box-sizing:border-box; min-height:44px; margin:0; padding:0 52px; color:#f0d99d; font:400 clamp(21px,2.3vw,27px)/1.35 var(--menu-font,serif); text-transform:uppercase; letter-spacing:.025em; overflow-wrap:anywhere; }
+.character-dialog-help { position:absolute; top:0; right:0; z-index:5; }
+.character-dialog .character-dialog-help-button { display:grid; place-items:center; box-sizing:border-box; width:44px; height:44px; padding:0; border:1px solid #9a8050; border-radius:50%; background:#1b1b14; color:#ead3a0; font:italic 600 23px/1 var(--app-font,serif); }
+.character-dialog .character-dialog-help-button:hover, .character-dialog .character-dialog-help-button[aria-expanded='true'] { border-color:#e1c487; background:#30291b; color:#fff1c8; }
+.character-dialog-help-panel { position:absolute; top:100%; right:0; box-sizing:border-box; width:min(480px,calc(90vw - 42px)); max-height:min(560px,calc(90vh - 135px)); max-height:min(560px,calc(90dvh - 135px)); padding:16px 18px; overflow:auto; overscroll-behavior:contain; scrollbar-color:#a88a51 #171810; scrollbar-width:thin; border:1px solid #9a8050; background:linear-gradient(145deg,#2c291d,#151710); color:#e4d4b5; box-shadow:inset 0 0 20px #0008,0 8px 22px #000c; text-align:start; font:18px/1.45 var(--app-font,serif); }
+.character-dialog-help-panel[hidden] { display:none; }
+.character-dialog-help-panel:focus-visible { outline:2px solid #e5bb61; outline-offset:2px; }
+.character-dialog .character-dialog-help-title { margin:0 0 10px; color:#f0d99d; font:600 20px/1.3 var(--app-font,serif); }
+.character-dialog-help-panel p { margin:0; overflow-wrap:anywhere; }
+.character-dialog-help-panel p + p { margin-top:11px; }
 .character-dialog-status { flex:none; margin:0 0 12px; padding:9px 12px; border-left:2px solid #b28a43; background:#b28a4314; color:#ead3a0; overflow-wrap:anywhere; }
 .character-dialog-status:empty { display:none; }
 .character-dialog-content { flex:1 1 auto; min-height:0; overflow-y:auto; overflow-x:hidden; padding:2px 5px 2px 2px; scrollbar-color:#907744 #171810; }
@@ -25,7 +34,6 @@
 /* Compact selection on the left; only the chosen profile is detailed. */
 .character-picker { display:grid; grid-template-columns:minmax(210px,32%) minmax(0,1fr); align-items:start; gap:clamp(16px,2.2vw,30px); min-width:0; }
 .character-list { display:flex; flex-direction:column; gap:8px; box-sizing:border-box; width:100%; min-width:0; max-height:min(65vh,700px); margin:0; padding:0 6px 2px 0; overflow-y:auto; border:0; scrollbar-color:#907744 #171810; }
-.character-list legend { box-sizing:border-box; max-width:100%; margin:0 0 10px; color:#e8d3a5; overflow-wrap:anywhere; }
 .character-card { position:relative; display:flex; align-items:center; gap:12px; box-sizing:border-box; flex:none; width:100%; height:100px; min-width:0; padding-block:9px; padding-inline:34px 11px; border:1px solid #514a32; background:linear-gradient(145deg,#242419,#121510); box-shadow:inset 0 0 18px #0007; cursor:pointer; transition:border-color .18s ease,background .18s ease; }
 .character-card:not(.character-card-empty):hover:not(:has(input:disabled)) { border-color:#a88a51; background:linear-gradient(145deg,#302b1d,#171a12); }
 .character-card:has(input:checked) { border-color:#d0ac64; background:linear-gradient(145deg,#3a311f,#1a1c13); box-shadow:inset 0 0 20px #0008,0 0 7px #b28a432b; }
@@ -106,6 +114,7 @@ body .character-dialog button:disabled, body .character-dialog select:disabled {
 }
 @media (max-height:500px) {
     .character-dialog { padding:10px 12px; }
+    .character-dialog-help-panel { padding:8px 10px; }
     .character-dialog h2 { font-size:18px; letter-spacing:0; }
     .character-dialog-heading::after { margin:4px auto 8px; }
     .character-dialog-status { box-sizing:border-box; max-height:44px; margin-bottom:6px; padding:3px 8px; overflow-y:auto; }

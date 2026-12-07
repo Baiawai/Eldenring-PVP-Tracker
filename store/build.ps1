@@ -2,7 +2,7 @@ param(
     [string]$Identity,
     [string]$Publisher,
     [string]$PublisherDisplay,
-    [string]$Version = '1.0.15.0',
+    [string]$Version = '1.0.17.0',
     [string]$TesseractDir = '',
     [string]$MakeAppx = '',
     [string]$OutputDir = '',
@@ -10,6 +10,16 @@ param(
     [switch]$ExecutableOnly,
     [switch]$Diagnostic
 )
+
+function Copy-TesseractRuntimeDlls {
+    param([string]$Source, [string]$Destination)
+    # These libraries are used by Tesseract training tools, which are not
+    # packaged. Keep every other DLL and retain the complete license tree.
+    $trainingOnly = @('libcommon_training.dll', 'libpango_training.dll', 'libunicharset_training.dll')
+    Get-ChildItem -LiteralPath $Source -Filter '*.dll' -File |
+        Where-Object { $_.Name -notin $trainingOnly } |
+        Copy-Item -Destination $Destination
+}
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 if ($Diagnostic -and (!$ExecutableOnly -or !$OutputDir -or !$WorkDir)) {
@@ -47,7 +57,7 @@ Copy-Item -LiteralPath $launcher -Destination (Join-Path $packageDir 'EldenRingT
 $tessDest = Join-Path $packageDir 'tesseract'
 New-Item -ItemType Directory -Force $tessDest | Out-Null
 Copy-Item (Join-Path $TesseractDir 'tesseract.exe') $tessDest
-Get-ChildItem $TesseractDir -Filter '*.dll' -File | Copy-Item -Destination $tessDest
+Copy-TesseractRuntimeDlls -Source $TesseractDir -Destination $tessDest
 Copy-Item (Join-Path $TesseractDir 'doc') (Join-Path $tessDest 'doc') -Recurse -Force
 if (Test-Path (Join-Path $TesseractDir 'licenses')) {
     Copy-Item (Join-Path $TesseractDir 'licenses') (Join-Path $tessDest 'licenses') -Recurse -Force

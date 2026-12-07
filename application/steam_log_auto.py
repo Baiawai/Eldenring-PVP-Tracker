@@ -17,6 +17,7 @@ import pywintypes
 import pythoncom
 from win32com.shell import shell, shellcon
 
+from application import error_log
 from application.init import database_setting
 
 COMMAND_FILTER = 'BeginAuthSession,EndAuthSession,LeaveLobby,SendClanChatMessage,GetLobbyOwner'
@@ -60,6 +61,12 @@ def _record_detail(stage, reason, error=None):
     if reason not in ('started', 'sent'):
         logging.getLogger(__name__).warning('Steam log activation: stage=%s reason=%s code=%s',
                                             stage, reason, code)
+    # Refusing a Windows elevation prompt is a user choice, not a fault. Only
+    # the fixed stage, reason and numeric code are kept or sent for failures.
+    if reason not in ('started', 'sent', 'refused') and stage in ('launch', 'process', 'com', 'elevation', 'worker'):
+        diagnostic = 'timeout' if reason == 'timeout' else 'failed'
+        error_log.record_diagnostic('steam_log_' + stage, diagnostic,
+                                    category='timeout' if diagnostic == 'timeout' else 'other', code=code)
 
 
 def _set_state(value):

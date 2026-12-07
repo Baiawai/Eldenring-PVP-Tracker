@@ -106,8 +106,6 @@ def _window_content(functions):
         paused = labels.get('capture_paused', 'Capture paused')
         view['status'] = paused
         view['status_kind'] = 'capture_paused'
-        if options.get('show_status', True):
-            lines = (paused,) + lines[1:]
     return {'lines': lines, 'capture_active': capture_active, 'options': options, 'view': view}
 
 
@@ -125,8 +123,6 @@ def _format(snapshot, event, options=None):
     options = options or {}
     labels = snapshot['labels']
     lines = []
-    if options.get('show_status', True):
-        lines.append(snapshot['status_text'])
     if options.get('show_mode', True):
         lines.append(labels['mode'] + ' : ' + snapshot['mode_text'])
     if options.get('show_player_count', False):
@@ -272,7 +268,7 @@ def _worker(functions):
                         excluded = get_live() if functions.fight and callable(get_live) else ()
                         recent = overlay_recent_results.snapshot(
                             [card['id'] for card in cards], getattr(functions, '_session_character', None),
-                            excluded=excluded, enabled=options.get('show_recent_results', True) is True)
+                            excluded=excluded, enabled=options.get('show_recent_results', False) is True)
                         for card in cards:
                             card['recent_results'] = recent.get(card['id'], [])
                     except Exception:

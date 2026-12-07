@@ -225,6 +225,27 @@ class CharacterSyncTests(unittest.TestCase):
                              send_legacy_events=events, namespace=namespace)
         self.assertEqual(self.calls, [])
 
+    def test_scoped_refused_legacy_proof_does_not_block_another_allowed_character(self):
+        root, namespace = self._prepare_local_namespace()
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            character_consent.set_decision(db, self.first, False, namespace=namespace)
+            db.execute('UPDATE ' + namespace.quoted('leaderboard_character_protocol') +
+                       " SET phase='adopted',server=?,installation=? WHERE id=1",
+                       (root, 'local-installation'))
+        baseline, events = self._local_callbacks()
+        self.remote_adopted = True
+        self.remote_name = 'Unrelated legacy name (dev)'
+        with patch.object(sync.character_profiles, 'checked_legacy_rename_proof',
+                          side_effect=sync.character_profiles.CharacterProfileError('legacy_profile_unreadable')) as proof:
+            self.assertTrue(sync.synchronize(self.path, root, 'local-installation', 'token', self.steam,
+                            ['character_leaderboard_v2', 'character_legacy_name_guard'], call=self.call,
+                            allowed=lambda: True, ensure_legacy_baseline=baseline, send_legacy_events=events,
+                            namespace=namespace, development=True))
+        proof.assert_not_called()
+        updates = [item for item in self.calls if item[0] == 'PUT']
+        self.assertEqual([item[1] for item in updates], ['remote:character/' + self.other])
+
     def test_local_lost_event_ack_retries_same_id_without_touching_public_queue(self):
         root, namespace = self._prepare_local_namespace()
         baseline, events = self._local_callbacks()

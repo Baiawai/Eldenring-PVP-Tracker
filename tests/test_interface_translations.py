@@ -8,6 +8,48 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 class InterfaceTranslationTests(unittest.TestCase):
+    def test_consent_stop_notice_only_confirms_that_tracking_stopped(self):
+        # Stopping cancels the active session but does not guarantee that a
+        # neutral encounter or result was saved. Keep every locale factual.
+        expected = {
+            'deu': 'Die Verfolgung wurde gestoppt.',
+            'ita': 'Il monitoraggio è stato interrotto.',
+            'por': 'O monitoramento foi interrompido.',
+            'pol': 'Śledzenie zostało zatrzymane.',
+            'rus': 'Отслеживание остановлено.',
+            'jap': '追跡を停止しました。',
+            'kor': '추적이 중지되었습니다.',
+            'chi': '追踪已停止。',
+            'zht': '追蹤已停止。',
+            'tha': 'หยุดการติดตามแล้ว',
+            'ara': 'تم إيقاف التتبع.',
+            'eng': 'Tracking has stopped.',
+            'spaes': 'Se ha detenido el seguimiento.',
+            'spaar': 'Se detuvo el seguimiento.',
+            'nld': 'Het volgen is gestopt.',
+            'tur': 'Takip durduruldu.',
+            'ukr': 'Відстеження зупинено.',
+            'ces': 'Sledování bylo zastaveno.',
+            'ron': 'Monitorizarea a fost oprită.',
+            'hun': 'A követés leállt.',
+            'ell': 'Η παρακολούθηση σταμάτησε.',
+            'ind': 'Pelacakan telah dihentikan.',
+            'vie': 'Đã dừng theo dõi.',
+            'hin': 'ट्रैकिंग रुक गई है।',
+            'swe': 'Spårningen har stoppats.',
+            'dan': 'Sporingen er stoppet.',
+            'nor': 'Sporingen er stoppet.',
+            'fin': 'Seuranta on pysäytetty.',
+            'ptpt': 'A monitorização foi interrompida.',
+        }
+        packs = json.loads((ROOT / 'application/locales/ui_packs.json').read_text(encoding='utf-8'))
+        self.assertEqual(set(packs), set(expected))
+        for language, text in expected.items():
+            with self.subTest(language=language):
+                self.assertEqual(packs[language]['modern']['online_character_stopped'], text)
+        js = (ROOT / 'static/online-leaderboard.js').read_text(encoding='utf-8')
+        self.assertIn("t('online_character_stopped', 'Le suivi a été arrêté.')", js)
+
     def test_arena_waiting_text_and_history_alias_cover_all_languages(self):
         packs = json.loads((ROOT / 'application/locales/ui_packs.json').read_text(encoding='utf-8'))
         catalog = json.loads((ROOT / 'application/locales/network_messages.json').read_text(encoding='utf-8'))
@@ -43,7 +85,8 @@ class InterfaceTranslationTests(unittest.TestCase):
                 for key in ('faq_a_04', 'faq_a_06'):
                     self.assertIn(modern['settings_tab_capture'].casefold(), modern[key].casefold(), key)
                 for answer, tab in (('faq_a_13', 'settings_tab_exit'), ('faq_a_15', 'settings_tab_profile'),
-                                    ('faq_a_17', 'settings_tab_p2p'), ('faq_a_18', 'online_title')):
+                                    ('faq_a_17', 'settings_tab_p2p'), ('faq_a_18', 'online_title'),
+                                    ('faq_a_32', 'settings_tab_notifications')):
                     self.assertIn(modern[tab].casefold(), modern[answer].casefold(), answer)
 
     def test_faq_discloses_bundled_sharing_and_automatic_store_ping(self):

@@ -99,7 +99,9 @@ def recover_before_workers(tracking, ranking, database_path, settings_path, relo
                 tracking.user = reload_profile()[0]
         success = True
         return True
-    except Exception:
+    except Exception as error:
+        from application.diagnostic_hooks import report_recovery_exception
+        report_recovery_exception(error)
         return False
     finally:
         character_recovery.finish_startup(success=success)
@@ -142,7 +144,9 @@ def recover_after_monitor(tracking, ranking, database_path, settings_path, reloa
             tracking.fight = False
         success = True
         return True
-    except Exception:
+    except Exception as error:
+        from application.diagnostic_hooks import report_recovery_exception
+        report_recovery_exception(error)
         return False
     finally:
         character_recovery.finish_startup(success=success)

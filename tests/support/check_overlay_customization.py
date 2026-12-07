@@ -82,10 +82,26 @@ with tempfile.TemporaryDirectory(prefix='overlay-custom-ui-', ignore_cleanup_err
                 panel = page.locator('.contente_settings[setting="8"]')
                 assert panel.is_visible()
                 assert page.locator('#overlay_custom_show_rank').count() == 0
+                # An old saved preference must not recreate the retired status row.
+                result = page.evaluate('''async () => {
+                    const response = await fetch('/overlay-settings', {
+                        method: 'POST', headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({options: {show_status: true}})
+                    });
+                    return response.ok;
+                }''')
+                assert result
+                wait_option(page, 'show_status', True)
+                assert page.locator('#overlay_custom_show_status').count() == 0
+                page.reload(wait_until='load')
+                open_settings(page)
+                assert page.locator('#overlay_custom_show_status').count() == 0
+                assert get_options(page)['show_status'] is True
                 # Every visible overlay setting shares the same information
                 # control, including the master switch and the grouped rows.
                 rows = panel.locator('.overlay-custom-row')
-                assert rows.count() == 37
+                assert rows.count() == 36
+                assert page.locator('#overlay_custom_show_quality').count() == 0
                 master_row = page.locator('#game_overlay_enabled').locator('xpath=ancestor::div[contains(@class,"form_single")]')
                 assert master_row.locator(':scope > .settings-info .settings-info-trigger').count() == 1
                 for row in rows.all():
@@ -227,9 +243,9 @@ with tempfile.TemporaryDirectory(prefix='overlay-custom-ui-', ignore_cleanup_err
                 for position in ('top_left', 'top_right', 'bottom_left', 'bottom_right'):
                     page.locator('#overlay_custom_position').select_option(position)
                     wait_option(page, 'position', position)
-                for name in ('show_status','show_mode','show_peers','show_event', 'show_player_count',
+                for name in ('show_mode','show_peers','show_event', 'show_player_count',
                              'show_avatars', 'show_player_name', 'show_role', 'show_tracker_user', 'show_steam_id', 'show_country', 'show_ping',
-                             'show_ping_average', 'show_jitter', 'show_quality', 'show_duration',
+                             'show_ping_average', 'show_jitter', 'show_duration',
                              'show_player_stats', 'show_player_tags', 'show_player_favourite'):
                     control = page.locator('#overlay_custom_' + name)
                     before = control.is_checked()
@@ -263,10 +279,10 @@ with tempfile.TemporaryDirectory(prefix='overlay-custom-ui-', ignore_cleanup_err
                 assert page.locator('#overlay_custom_visibility_mode').input_value() == 'game_visible'
                 assert page.locator('#overlay_custom_event_style').input_value() == 'minimal'
                 assert all(page.locator('#overlay_custom_' + name).is_checked() == saved[name]
-                           for name in ('show_status', 'show_mode', 'show_peers', 'show_event', 'show_player_count',
+                           for name in ('show_mode', 'show_peers', 'show_event', 'show_player_count',
                                         'show_avatars', 'show_player_name', 'show_role', 'show_tracker_user', 'show_steam_id',
                                         'show_country', 'show_ping', 'show_ping_average', 'show_jitter',
-                                        'show_quality', 'show_duration', 'show_player_stats', 'show_player_tags', 'show_player_favourite'))
+                                        'show_duration', 'show_player_stats', 'show_player_tags', 'show_player_favourite'))
                 for name in ('avatar_size', 'card_size', 'card_spacing', 'ping_good_color',
                              'ping_medium_color', 'ping_bad_color'):
                     actual = page.locator('#overlay_custom_' + name).input_value()
@@ -319,6 +335,7 @@ with tempfile.TemporaryDirectory(prefix='overlay-custom-ui-', ignore_cleanup_err
                 open_settings(page)
                 assert page.locator('#overlay_custom_background_opacity').count() == 1
                 assert page.locator('#overlay_custom_show_event').count() == 1
+                assert page.locator('#overlay_custom_show_status').count() == 0
                 assert page.locator('#overlay_custom_background_opacity').input_value() == '30'
                 assert page.locator('#overlay_custom_font_size').input_value() == '32'
                 assert not errors, errors

@@ -26,7 +26,7 @@ datas += store_local_data_entries(root)
 # its runtime dependencies and their licences, not old readers or build code.
 steam_peer_dir = root / 'application' / 'steam_peers'
 steam_peer_files = (
-    'TrackerSteamPeersV9.exe', 'steam_api64.dll', 'Steamworks.NET.dll',
+    'TrackerSteamPeersV9.exe', 'TrackerPingNative.exe', 'steam_api64.dll', 'Steamworks.NET.dll',
     'Microsoft.Diagnostics.FastSerialization.dll', 'Microsoft.Diagnostics.Tracing.TraceEvent.dll',
     'OSExtensions.dll', 'System.Runtime.CompilerServices.Unsafe.dll',
     'LICENSE-SteamP2PInfo.txt', 'LICENSE-Steamworks.NET.txt', 'LICENSE-TraceEvent.txt',
@@ -57,7 +57,7 @@ python3t = Path(sys.base_prefix) / 'abi3t-compat' / 'python3t.dll'
 binaries = [(str(python3t), '.')] if python3t.is_file() else []
 
 a = Analysis([str(source_dir / 'ELDENRING_Tracker.py')], pathex=[str(source_dir)],
-             binaries=binaries, datas=datas, hiddenimports=['pystray._win32', 'pythoncom', 'pywintypes', 'winrt.runtime.interop', 'windows_capture'] + winrt_modules + optional_private_modules,
+             binaries=binaries, datas=datas, hiddenimports=['pystray._win32', 'pythoncom', 'pywintypes', 'win32timezone', 'winrt.runtime.interop', 'windows_capture'] + winrt_modules + optional_private_modules,
              hookspath=[], hooksconfig={}, runtime_hooks=[], excludes=[], noarchive=False)
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='EldenRingTracker',

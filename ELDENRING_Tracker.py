@@ -43,6 +43,17 @@ if _LOCAL_TEST and __name__ == '__main__':
     except OSError:
         raise SystemExit('Le port 5000 est occupé : fermez le tracker avant le test.')
 
+# Install only in the main tracker process. OCR, capture and Steam wrapper
+# helper invocations have already exited above, and importing the application
+# for an isolated test must not alter that test runner's global hooks.
+_diagnostic_hooks = None
+if __name__ == '__main__':
+    try:
+        from application import diagnostic_hooks as _diagnostic_hooks
+        _diagnostic_hooks.install()
+    except Exception:
+        _diagnostic_hooks = None
+
 # Reserve the process before any database initialization, also for simultaneous launches.
 if __name__ == '__main__' and '--distribution-smoke-test' not in sys.argv:
     from application.game_launcher import acquire_tracker_instance, automatic_launch_allowed
@@ -111,7 +122,7 @@ from PIL import Image
 from application.runtime_paths import tesseract_path, RESOURCE_DIR, STORE_BUILD, accessible_data_directories
 from application.version import APP_VERSION
 from application.local_security import is_allowed_request
-from application import store_update
+from application import store_update, shortcuts
 import threading
 from waitress import serve, create_server
 import traceback
@@ -131,6 +142,9 @@ print("Official web site : https://www.eldenring-tracker.com/")
 print("=====================================")
 # Creation de l'app 
 app = Flask(__name__)
+shortcuts.register_routes(app)
+if _diagnostic_hooks is not None:
+    _diagnostic_hooks.register_flask_logger(app.logger.name)
 # Local commands contain only small forms and JSON, never uploaded images.
 app.config['MAX_CONTENT_LENGTH'] = 2 * 1024 * 1024
 app.config['TRACKER_INSTANCE_ID'] = secrets.token_urlsafe(18)
@@ -210,9 +224,11 @@ try:
     from application.tray_navigation import Navigation
     from application.init import get_selected_language
     from application.ui_localization import packs
-except Exception:
+except Exception as error:
     _close_startup_notification()
     first_run.report_fatal(traceback.format_exc())
+    if _diagnostic_hooks is not None:
+        _diagnostic_hooks.mark_already_reported(error)
     raise
 
 
@@ -258,14 +274,10 @@ def local_migration_status():
     return jsonify(state=_LEADERBOARD_STARTUP_STATUS)
 
 
-# Report uncaught local request failures without transmitting requests or messages.
+# Record uncaught local request failures without transmitting requests or messages.
 from flask import got_request_exception
-from application import error_reports
-
-def _report_local_exception(sender, exception, **extra):
-    error_reports.report('application', 'other', exception)
-
-got_request_exception.connect(_report_local_exception, app, weak=False)
+from application import diagnostic_hooks
+got_request_exception.connect(diagnostic_hooks.report_request_exception, app, weak=False)
 
 
 # POUR LE NO CONSOLE 

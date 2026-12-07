@@ -35,7 +35,8 @@
   sharingNotice.className = 'online-sharing-notice'; sharingNotice.setAttribute('role', 'status');
   sharingNotice.setAttribute('aria-live', 'polite'); sharingNotice.hidden = true; section.appendChild(sharingNotice);
   let migrationPending = false;
-  let characterSnapshot = null, characterBusy = false, characterRequest = 0, lastParticipationSettings = null;
+  let characterSnapshot = null, characterBusy = false, characterPreparing = false, characterOpening = false, characterRequest = 0, lastParticipationSettings = null;
+  let dialogCharacterId = null, dialogSelectionInvalid = false;
   const characterBlocked = () => !!characterSnapshot && (characterSnapshot.tracking_active === true || characterSnapshot.active_combat === true || characterSnapshot.change_blocked === true);
   function renderCharacterControls() {
     const selected = characterSnapshot && characterSnapshot.selected;
@@ -44,14 +45,14 @@
     characterState.textContent = selected ? ((selected.name || '') + ' : ' + decisionText) : t('character_selection_required', 'Choisissez un personnage avant de continuer.');
     // Withdrawal remains available while tracking or without a fresh save;
     // granting consent still requires an idle tracker and a valid snapshot.
-    characterChange.disabled = characterBusy || !selected;
+    characterChange.disabled = characterBusy || characterPreparing || !selected;
     characterChange.title = '';
     check.disabled = characterChange.disabled;
     check.checked = decision === true;
     check.title = characterChange.title;
     check.dispatchEvent(new Event('tracker-setting-render'));
     characterDialog.querySelector('h2').textContent = t('character_select_ranking_question', 'Autorisez-vous ce personnage à participer au classement ?');
-    characterName.textContent = selected && selected.name || '';
+    if (!dialogSelectionInvalid) characterName.textContent = selected && selected.name || '';
     characterDialog.querySelector('[data-character-help]').textContent = t('character_select_ranking_help', 'Si vous acceptez, son nom, son niveau, son avatar, ses statistiques existantes et ses futurs combats pourront être publiés après activation générale et connexion Steam.');
     characterDialog.querySelector('[data-character-rich]').textContent = t('rich_data_details', 'Avec votre accord, le serveur reçoit pour ce personnage sa classe de départ, son niveau, l’identifiant de son arme et son temps de jeu, ainsi que la version et le type de compilation du tracker. Ces informations pourront servir aux futures fonctionnalités du site.');
     characterDialog.querySelector('[data-character-observations]').textContent = t('observation_data_details', 'Avec votre accord pour ce personnage, le site pourra publier les SteamID et pseudos des joueurs rencontrés, leurs rôles, événements et résultats, l’hôte, la date, la durée et le ping moyen disponibles. Leurs noms en jeu et pays estimés disponibles peuvent aussi être publiés.');
@@ -61,8 +62,8 @@
     characterNo.textContent = t('character_select_ranking_no', 'Non, garder local');
     characterYes.textContent = t('character_select_ranking_yes', 'Oui, autoriser');
     characterClose.disabled = characterBusy;
-    characterNo.disabled = characterBusy || !selected;
-    characterYes.disabled = characterBusy || !selected || !characterSnapshot.snapshot_token || characterSnapshot.state !== 'ready' || characterBlocked();
+    characterNo.disabled = characterBusy || characterPreparing || dialogSelectionInvalid || !selected;
+    characterYes.disabled = characterBusy || characterPreparing || dialogSelectionInvalid || !selected || !characterSnapshot.snapshot_token || characterSnapshot.state !== 'ready' || characterBlocked();
     characterYes.title = characterBlocked() ? t('online_character_busy', 'Arrêtez le suivi et attendez la fin des opérations avant de modifier ce choix.') : '';
     characterNo.setAttribute('aria-pressed', String(decision === false));
     characterYes.setAttribute('aria-pressed', String(decision === true));
@@ -86,21 +87,74 @@
       characterSnapshot = value;
     } catch (_) { if (request === characterRequest) characterSnapshot = null; }
     if (request === characterRequest) {
+      if (characterDialog.open && dialogCharacterId && characterSnapshot &&
+          (!characterSnapshot.selected || characterSnapshot.selected.id !== dialogCharacterId)) {
+        dialogSelectionInvalid = true;
+        characterError.textContent = t('online_character_selection_changed', 'Le personnage sélectionné a changé. Fermez cette fenêtre et recommencez.');
+      }
       renderCharacterControls();
       if (lastParticipationSettings) updateParticipationNotice(lastParticipationSettings);
     }
+    return characterSnapshot;
   }
-  characterChange.addEventListener('click', async () => {
-    await refreshCharacterControls();
-    if (characterChange.disabled || characterDialog.open) return;
-    characterError.textContent = '';
-    characterDialog.showModal();
-  });
+  async function openCharacterConsent(selectedId) {
+    if (characterOpening || characterDialog.open || dialog.open) return;
+    characterOpening = true;
+    try {
+      await refreshCharacterControls();
+      const selected = characterSnapshot && characterSnapshot.selected;
+      if (!selected || (selectedId && selected.id !== selectedId) || characterChange.disabled || characterDialog.open || dialog.open) return;
+      characterError.textContent = '';
+      dialogCharacterId = selected.id;
+      dialogSelectionInvalid = false;
+      renderCharacterControls();
+      characterDialog.showModal();
+      if (characterSnapshot.tracking_active === true || characterBlocked()) {
+        characterPreparing = true;
+        characterError.textContent = characterSnapshot.tracking_active === true ?
+          t('online_character_stopping', 'Arrêt du suivi en cours…') :
+          t('online_character_busy', 'Arrêtez le suivi et attendez la fin des opérations avant de modifier ce choix.');
+        renderCharacterControls();
+        try {
+          let stopped = false;
+          const deadline = Date.now() + 10000;
+          do {
+            // Closing the dialog cancels the wait; it must not stop a later
+            // session started from another tab after the user's action ended.
+            if (!characterDialog.open) break;
+            if (characterSnapshot.tracking_active === true && !stopped) {
+              characterError.textContent = t('online_character_stopping', 'Arrêt du suivi en cours…');
+              if (typeof window.trackerStopForConsent !== 'function') throw new Error('stop_unavailable');
+              await window.trackerStopForConsent();
+              stopped = true;
+            }
+            if (!characterDialog.open) break;
+            await refreshCharacterControls();
+            if (!characterDialog.open || !characterSnapshot || dialogSelectionInvalid || !characterBlocked()) break;
+            await new Promise(resolve => setTimeout(resolve, 250));
+          } while (Date.now() < deadline);
+          if (dialogSelectionInvalid) characterError.textContent = t('online_character_selection_changed', 'Le personnage sélectionné a changé. Fermez cette fenêtre et recommencez.');
+          else if (!characterSnapshot) characterError.textContent = t('online_character_snapshot_unavailable', 'La sauvegarde du personnage n’est pas prête. Actualisez les personnages, puis réessayez.');
+          else if (characterBlocked()) characterError.textContent = t('online_character_busy', 'Arrêtez le suivi et attendez la fin des opérations avant de modifier ce choix.');
+          else if (characterSnapshot.state !== 'ready' || !characterSnapshot.snapshot_token) characterError.textContent = t('online_character_snapshot_unavailable', 'La sauvegarde du personnage n’est pas prête. Actualisez les personnages, puis réessayez.');
+          else characterError.textContent = stopped ? t('online_character_stopped', 'Le suivi a été arrêté.') : '';
+        } catch (_) {
+          characterError.textContent = t('tray_stop_error', 'Impossible d’arrêter le suivi.');
+        } finally {
+          characterPreparing = false;
+          renderCharacterControls();
+        }
+      } else if (characterSnapshot.state !== 'ready' || !characterSnapshot.snapshot_token) {
+        characterError.textContent = t('online_character_snapshot_unavailable', 'La sauvegarde du personnage n’est pas prête. Actualisez les personnages, puis réessayez.');
+      }
+    } finally { characterOpening = false; }
+  }
+  characterChange.addEventListener('click', () => openCharacterConsent());
   characterClose.addEventListener('click', () => { if (!characterBusy) characterDialog.close(); });
   characterDialog.addEventListener('cancel', event => { if (characterBusy) event.preventDefault(); });
   async function saveCharacterConsent(consent) {
     const snapshot = characterSnapshot, selected = snapshot && snapshot.selected;
-    if (characterBusy || !selected || (consent && (characterBlocked() || !snapshot.snapshot_token || snapshot.state !== 'ready'))) return;
+    if (characterBusy || characterPreparing || dialogSelectionInvalid || !selected || selected.id !== dialogCharacterId || (consent && (characterBlocked() || !snapshot.snapshot_token || snapshot.state !== 'ready'))) return;
     characterBusy = true; characterError.textContent = ''; renderCharacterControls();
     try {
       const payload = {character_id:selected.id, consent:consent, snapshot_token:snapshot.snapshot_token || ''};
@@ -667,10 +721,7 @@
   check.addEventListener('change', async () => {
     const selectedId = characterSnapshot && characterSnapshot.selected && characterSnapshot.selected.id;
     renderCharacterControls();
-    await refreshCharacterControls();
-    if (characterChange.disabled || characterDialog.open || dialog.open || characterSnapshot.selected.id !== selectedId) return;
-    characterError.textContent = '';
-    characterDialog.showModal();
+    if (selectedId) await openCharacterConsent(selectedId);
   });
   recoveryButton.addEventListener('click', () => {
     if (!enabled) return;

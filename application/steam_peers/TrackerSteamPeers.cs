@@ -4,18 +4,15 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.IO.Pipes;
 using System.Net;
 using SteamP2PInfo;
 using System.Text;
 using System.Threading;
-using System.Web.Script.Serialization;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using Steamworks;
 class TrackerSteamPeers {
-    static JavaScriptSerializer json = new JavaScriptSerializer();
     static HashSet<ulong> registered = new HashSet<ulong>();
     static Dictionary<ulong,DateTime> candidates = new Dictionary<ulong,DateTime>();
     static readonly SteamLobbyOwners lobbyOwners = new SteamLobbyOwners();
@@ -24,6 +21,11 @@ class TrackerSteamPeers {
     static readonly Queue<ulong> rejectedAvatars = new Queue<ulong>();
     static readonly object pingLifecycle = new object();
     static bool pingShutdown;
+    static bool advancedPing;
+    // Opt-in protocol for the local parent only. Never include these endpoint
+    // records in a regular peer snapshot or enable them in the elevated reader.
+    static volatile bool privateEndpointsEnabled;
+    static string reportedEventThreadState;
     class AvatarState {
         public DateTime nextRequest = DateTime.MinValue;
         public DateTime nextCheck = DateTime.MinValue;
@@ -31,6 +33,23 @@ class TrackerSteamPeers {
         public int lastHandle;
     }
     static readonly Dictionary<ulong, AvatarState> avatars = new Dictionary<ulong, AvatarState>();
+    // The elevated reader supplies only ping metrics. Avatar payloads from it
+    // are discarded by the parent; the ordinary reader owns all avatar data.
+    internal static string SelectLiveAvatar(bool advanced, Func<string> readAvatar) {
+        return advanced ? null : readAvatar();
+    }
+    internal static object PrivateLegacyEndpoint(ulong id, uint ipv4, ushort port, bool relay) {
+        // Steam's relay endpoint can provide an estimate, as in the previous
+        // reader. The parent must reject ambiguous shared endpoints.
+        if (id == 0 || ipv4 == 0 || port == 0) return null;
+        return new { id=id.ToString(), ipv4=ipv4, port=port };
+    }
+    internal static bool TryPrivateEndpointCommand(bool advanced, string line, out bool enabled) {
+        enabled = false;
+        if (advanced) return false;
+        if (line == "private_endpoints_on") { enabled = true; return true; }
+        return line == "private_endpoints_off";
+    }
     static string AvatarUpdate(CSteamID sid, ulong id, DateTime now, bool force = false) {
         AvatarState state;
         if (!avatars.TryGetValue(id, out state)) {
@@ -43,19 +62,33 @@ class TrackerSteamPeers {
         try {
             if (now >= state.nextRequest) {
                 state.nextRequest = now.AddMinutes(5);
-                SteamFriends.RequestUserInformation(sid, false);
+                TracePing("before_avatar_request");
+                try { SteamFriends.RequestUserInformation(sid, false); }
+                finally { TracePing("after_avatar_request"); }
             }
             if (!force && now < state.nextCheck) return null;
-            int handle = SteamFriends.GetMediumFriendAvatar(sid);
+            int handle;
+            TracePing("before_avatar_handle");
+            try { handle = SteamFriends.GetMediumFriendAvatar(sid); }
+            finally { TracePing("after_avatar_handle"); }
             if (!force) state.nextCheck = now.AddSeconds(handle < 0 ? 3 : 60);
             if (handle <= 0 || (!force && handle == state.lastHandle && now < state.nextSend)) return null;
             uint width, height;
-            if (!SteamUtils.GetImageSize(handle, out width, out height) || width == 0 || height == 0 || width > 128 || height > 128) return null;
+            bool gotSize;
+            TracePing("before_avatar_size");
+            try { gotSize = SteamUtils.GetImageSize(handle, out width, out height); }
+            finally { TracePing("after_avatar_size"); }
+            if (!gotSize || width == 0 || height == 0 || width > 128 || height > 128) return null;
             byte[] rgba = new byte[checked((int)(width * height * 4))];
-            if (!SteamUtils.GetImageRGBA(handle, rgba, rgba.Length)) return null;
+            bool gotImage;
+            TracePing("before_avatar_pixels");
+            try { gotImage = SteamUtils.GetImageRGBA(handle, rgba, rgba.Length); }
+            finally { TracePing("after_avatar_pixels"); }
+            if (!gotImage) return null;
             // Steam supplies RGBA and GDI+ expects BGRA.
             for (int i = 0; i < rgba.Length; i += 4) { byte red = rgba[i]; rgba[i] = rgba[i + 2]; rgba[i + 2] = red; }
-            using (var image = new Bitmap((int)width, (int)height, PixelFormat.Format32bppArgb)) {
+            TracePing("before_avatar_encode");
+            try { using (var image = new Bitmap((int)width, (int)height, PixelFormat.Format32bppArgb)) {
                 BitmapData bits = image.LockBits(new Rectangle(0, 0, (int)width, (int)height), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
                 try { for (int y = 0; y < (int)height; y++) Marshal.Copy(rgba, y * (int)width * 4, IntPtr.Add(bits.Scan0, y * bits.Stride), (int)width * 4); }
                 finally { image.UnlockBits(bits); }
@@ -67,10 +100,46 @@ class TrackerSteamPeers {
                     else state.nextCheck = DateTime.MinValue;
                     return Convert.ToBase64String(stream.ToArray());
                 }
-            }
+            } } finally { TracePing("after_avatar_encode"); }
         } catch (Exception) { state.nextCheck = now.AddSeconds(60); return null; }
     }
-    static void Emit(object value) { Console.WriteLine(json.Serialize(value)); Console.Out.Flush(); }
+    static void Emit(object value) { Console.WriteLine(TrackerJson.Serialize(value)); Console.Out.Flush(); }
+    // Fine-grained checkpoints are opt-in for isolated investigations. Each
+    // call flushes the same pipe as peer updates and can otherwise stall the
+    // helper if its reader falls behind. Normal and Store builds omit every
+    // call at compile time; fixed failure diagnostics remain available.
+    [Conditional("PING_DIAGNOSTICS")]
+    static void TracePing(string stage) {
+        // Fixed checkpoints only; never send player IDs, paths, or addresses.
+        // A broken diagnostic pipe must not prevent the cleanup path.
+        if (!advancedPing) return;
+        try {
+            // Read the event thread's atomic state here, on the main thread.
+            // The ETW callback thread never writes to the shared pipe.
+            string eventState = ETWPingMonitor.EventThreadState;
+            if (eventState != null && eventState != reportedEventThreadState) {
+                Emit(new { type="ping_event_thread", state=eventState });
+                reportedEventThreadState = eventState;
+            }
+            Emit(new { type="ping_progress", stage=stage });
+        } catch (Exception) { }
+    }
+    static void UnregisterPing(ulong netId) {
+        TracePing("before_etw_unregister");
+        try { ETWPingMonitor.Unregister(netId); }
+        finally { TracePing("after_etw_unregister"); }
+    }
+    // GetProcessesByName creates a Process object for every matching process.
+    // Release every object on each polling iteration, including when one
+    // disposal fails, while retaining the original presence-only decision.
+    internal static bool HasGameProcessAndDispose(Process[] processes) {
+        bool found = processes.Length != 0;
+        foreach (Process process in processes) {
+            try { if (process != null) process.Dispose(); }
+            catch (Exception) { }
+        }
+        return found;
+    }
     static void ShutdownElevated() {
         // The parent can close the pipe while SteamAPI.Init is blocked. This
         // independent reader releases ETW without waiting for the main loop.
@@ -84,19 +153,24 @@ class TrackerSteamPeers {
         Console.OutputEncoding = new UTF8Encoding(false);
         if (args.Length < 2 || args.Length > 4) { Emit(new { status="log_missing" }); return; }
         bool advanced = args.Length >= 3;
+        advancedPing = advanced;
         if (advanced) {
+            NativeSteamPipes pipes = null;
             try {
-                var pipe = new NamedPipeClientStream(".", args[2], PipeDirection.Out);
-                pipe.Connect(15000);
-                var commands = new NamedPipeClientStream(".", args[2] + "-cmd", PipeDirection.In);
-                commands.Connect(15000);
-                Console.SetOut(new StreamWriter(pipe, new UTF8Encoding(false)) { AutoFlush = true });
-                Console.SetIn(new StreamReader(commands, Encoding.UTF8));
-            } catch (Exception) { return; }
+                pipes = NativeSteamPipes.Connect(args[2], 15000);
+                Console.SetOut(pipes.DataWriter);
+                Console.SetIn(pipes.CommandReader);
+            } catch (Exception) {
+                try { if (pipes != null) pipes.Dispose(); } catch (Exception) { }
+                return;
+            }
         }
         var inputThread = new Thread(() => SteamPeerCommandLoop.Run(Console.In, line => {
             ulong requested;
-            if (SteamAvatarRequests.TryParseCommand(line, out requested) && new CSteamID(requested).BIndividualAccount()) {
+            bool enableEndpoints;
+            if (TryPrivateEndpointCommand(advanced, line, out enableEndpoints)) {
+                privateEndpointsEnabled = enableEndpoints;
+            } else if (SteamAvatarRequests.TryParseCommand(line, out requested) && new CSteamID(requested).BIndividualAccount()) {
                 if (!historicalAvatars.Enqueue(requested)) lock (rejectedAvatars) {
                     if (rejectedAvatars.Count < 32) rejectedAvatars.Enqueue(requested);
                 }
@@ -108,7 +182,7 @@ class TrackerSteamPeers {
         if (advanced) {
             lock (pingLifecycle) {
                 if (pingShutdown) return;
-                try { ETWPingMonitor.Start(); pingMode = "active"; }
+                try { TracePing("before_etw"); ETWPingMonitor.Start(); TracePing("after_etw"); pingMode = "active"; }
                 catch (Exception error) {
                     pingMode = "unavailable";
                     // Fixed stage and numeric HRESULT only: never emit an
@@ -119,7 +193,10 @@ class TrackerSteamPeers {
         }
         Environment.SetEnvironmentVariable("SteamAppId", "1245620");
         try {
-            if (!SteamAPI.Init()) { Emit(new { status="steam_unavailable" }); return; }
+            TracePing("before_steam_init");
+            bool steamReady = SteamAPI.Init();
+            TracePing("after_steam_init");
+            if (!steamReady) { Emit(new { status="steam_unavailable" }); return; }
             Emit(new { status="waiting_log" });
             var parent = Process.GetProcessById(Int32.Parse(args[1]));
             var seedCandidates = new List<ulong>();
@@ -131,22 +208,30 @@ class TrackerSteamPeers {
             }
             var logTail = new SteamLogTail();
             DateTime started = DateTime.Now;
-            while (!parent.HasExited && Process.GetProcessesByName("eldenring").Length > 0) {
+            while (true) {
+                TracePing("before_loop_condition");
+                if (parent.HasExited || !HasGameProcessAndDispose(Process.GetProcessesByName("eldenring"))) break;
+                TracePing("after_loop_condition");
+                TracePing("before_callbacks");
                 SteamAPI.RunCallbacks();
-                lock (rejectedAvatars) {
-                    while (rejectedAvatars.Count > 0)
-                        Emit(new { type="avatar", id=rejectedAvatars.Dequeue().ToString(), state="unavailable" });
+                TracePing("after_callbacks");
+                TracePing("before_avatars");
+                if (!advanced) {
+                    lock (rejectedAvatars) {
+                        while (rejectedAvatars.Count > 0)
+                            Emit(new { type="avatar", id=rejectedAvatars.Dequeue().ToString(), state="unavailable" });
+                    }
+                    historicalAvatars.Tick(DateTime.UtcNow,
+                        id => AvatarUpdate(new CSteamID(id), id, DateTime.UtcNow, true),
+                        (id, image) => {
+                            if (image == null) {
+                                bool loggedOn = false;
+                                try { loggedOn = SteamUser.BLoggedOn(); } catch (Exception) { }
+                                Emit(new { type="avatar", id=id.ToString(), state=SteamAvatarRequests.MissingImageState(loggedOn) });
+                            }
+                            else Emit(new { type="avatar", id=id.ToString(), state="ready", avatar_png=image });
+                        });
                 }
-                historicalAvatars.Tick(DateTime.UtcNow,
-                    id => AvatarUpdate(new CSteamID(id), id, DateTime.UtcNow, true),
-                    (id, image) => {
-                        if (image == null) {
-                            bool loggedOn = false;
-                            try { loggedOn = SteamUser.BLoggedOn(); } catch (Exception) { }
-                            Emit(new { type="avatar", id=id.ToString(), state=SteamAvatarRequests.MissingImageState(loggedOn) });
-                        }
-                        else Emit(new { type="avatar", id=id.ToString(), state="ready", avatar_png=image });
-                    });
                 lock (profileRequests) {
                     while (profileRequests.Count > 0) {
                         ulong id = profileRequests.Dequeue();
@@ -154,22 +239,31 @@ class TrackerSteamPeers {
                         if (requested.BIndividualAccount()) { try { SteamFriends.ActivateGameOverlayToUser("steamid", requested); } catch (Exception) { } }
                     }
                 }
+                TracePing("after_avatars");
+                TracePing("before_chat");
                 SteamFriends.SendClanChatMessage(new CSteamID(0), "");
+                TracePing("after_chat");
+                TracePing("before_log");
                 if (!logTail.Poll(args[0], line => {
                         DateTime observed = DateTime.UtcNow;
                         SteamLogEvents.ProcessLine(line, candidates, observed);
                         if (!logTail.IsReplaying) lobbyOwners.ProcessLine(line, observed);
                     }, () => { candidates.Clear(); lobbyOwners.Clear(); })) {
                     lobbyOwners.Clear();
-                    foreach (ulong netId in registered) ETWPingMonitor.Unregister(netId);
+                    foreach (ulong netId in registered) UnregisterPing(netId);
                     registered.Clear();
-                    Emit(new { status="waiting_log" }); Thread.Sleep(2000); continue;
+                    Emit(new { status="waiting_log" });
+                    if (!advanced && privateEndpointsEnabled)
+                        Emit(new { type="private_endpoints", peers=new object[0] });
+                    Thread.Sleep(2000); continue;
                 }
+                TracePing("after_log");
                 // Seeds came from the just-running helper. Replay of older log
                 // events must not erase them before Steam can verify them.
                 foreach (ulong seed in seedCandidates) candidates[seed] = DateTime.UtcNow;
                 seedCandidates.Clear();
                 var peers = new List<object>();
+                var privateEndpoints = new List<object>();
                 DateTime ownerSnapshotAt = DateTime.UtcNow;
                 ulong lobbyOwner = lobbyOwners.Owner(ownerSnapshotAt);
                 double? lobbyOwnerSeenAt = lobbyOwners.SeenAt(ownerSnapshotAt);
@@ -190,6 +284,7 @@ class TrackerSteamPeers {
                 }
                 // Stop retaining ping samples once an endpoint is no longer
                 // connected: a later session may reuse the same IP and port.
+                TracePing("before_peers");
                 var activeNetIds = new HashSet<ulong>();
                 foreach (var id in candidates.Keys.ToList()) {
                     var sid = new CSteamID(id);
@@ -198,26 +293,36 @@ class TrackerSteamPeers {
                     bool connected = false;
                     bool established = false;
                     realtime = new SteamNetConnectionRealTimeStatus_t();
+                    TracePing("before_network_messages");
                     try {
                         var state = SteamNetworkingMessages.GetSessionConnectionInfo(ref identity, out info, out realtime);
                         connected = state == ESteamNetworkingConnectionState.k_ESteamNetworkingConnectionState_Connected || state == ESteamNetworkingConnectionState.k_ESteamNetworkingConnectionState_Connecting;
                         established = state == ESteamNetworkingConnectionState.k_ESteamNetworkingConnectionState_Connected;
-                    } catch (Exception) { }
+                    } catch (Exception) { } finally { TracePing("after_network_messages"); }
                     P2PSessionState_t legacy = new P2PSessionState_t();
                     bool old = false;
-                    try { old = !connected && SteamNetworking.GetP2PSessionState(sid, out legacy) && legacy.m_eP2PSessionError == 0 && (legacy.m_bConnecting != 0 || legacy.m_bConnectionActive != 0); } catch (Exception) { }
+                    if (!connected) {
+                        TracePing("before_network_legacy");
+                        try { old = SteamNetworking.GetP2PSessionState(sid, out legacy) && legacy.m_eP2PSessionError == 0 && (legacy.m_bConnecting != 0 || legacy.m_bConnectionActive != 0); }
+                        catch (Exception) { } finally { TracePing("after_network_legacy"); }
+                    }
                     if (connected || old) {
                         candidates[id] = DateTime.UtcNow;
                         // The tracker publishes at most 16 peers. Do not mark
                         // avatars for other peers as sent: they may move into
                         // the visible set on the very next update.
                         if (peers.Count >= 16) continue;
-                        string name = SteamFriends.GetFriendPersonaName(sid);
+                        string name;
+                        TracePing("before_persona");
+                        try { name = SteamFriends.GetFriendPersonaName(sid); }
+                        finally { TracePing("after_persona"); }
                         bool? steamFriend = null;
+                        TracePing("before_relationship");
                         try {
                             if (SteamUser.BLoggedOn())
                                 steamFriend = SteamFriends.GetFriendRelationship(sid) == EFriendRelationship.k_EFriendRelationshipFriend;
                         } catch (Exception) { /* An unavailable relationship is not a negative result. */ }
+                        finally { TracePing("after_relationship"); }
                         int? ping = connected && realtime.m_nPing >= 0 ? (int?)realtime.m_nPing : null;
                         double? averagePing = null, jitter = null, quality = null;
                         if (established && !Single.IsNaN(realtime.m_flConnectionQualityLocal) &&
@@ -225,29 +330,49 @@ class TrackerSteamPeers {
                             quality = realtime.m_flConnectionQualityLocal;
                         string address = null;
                         if (old && legacy.m_nRemoteIP != 0) address = new IPAddress(BitConverter.GetBytes(legacy.m_nRemoteIP).Reverse().ToArray()).ToString();
+                        if (!advanced && privateEndpointsEnabled && old) {
+                            object endpoint = PrivateLegacyEndpoint(id, legacy.m_nRemoteIP, legacy.m_nRemotePort, legacy.m_bUsingRelay != 0);
+                            if (endpoint != null) privateEndpoints.Add(endpoint);
+                        }
                         if (old && pingMode == "active" && legacy.m_nRemoteIP != 0 && legacy.m_nRemotePort != 0) {
                             byte[] ip = BitConverter.GetBytes(legacy.m_nRemoteIP).Reverse().ToArray();
                             ulong netId = (ulong)legacy.m_nRemotePort << 32 | BitConverter.ToUInt32(ip, 0);
                             activeNetIds.Add(netId);
-                            if (registered.Add(netId)) ETWPingMonitor.Register(netId);
-                            double measured = ETWPingMonitor.GetPing(netId);
+                            if (registered.Add(netId)) {
+                                TracePing("before_etw_register");
+                                try { ETWPingMonitor.Register(netId); }
+                                finally { TracePing("after_etw_register"); }
+                            }
+                            double measured;
+                            TracePing("before_etw_get_ping");
+                            try { measured = ETWPingMonitor.GetPing(netId); }
+                            finally { TracePing("after_etw_get_ping"); }
                             if (measured >= 0 && measured < 60000) ping = (int)Math.Round(measured);
                             double average, spread;
-                            if (ETWPingMonitor.TryGetStatistics(netId, out average, out spread)) {
+                            bool gotStatistics;
+                            TracePing("before_etw_statistics");
+                            try { gotStatistics = ETWPingMonitor.TryGetStatistics(netId, out average, out spread); }
+                            finally { TracePing("after_etw_statistics"); }
+                            if (gotStatistics) {
                                 averagePing = Math.Round(average, 1);
                                 jitter = Math.Round(spread, 1);
                             }
                         }
-                        string avatarPng = AvatarUpdate(sid, id, DateTime.UtcNow);
+                        string avatarPng;
+                        TracePing("before_avatar");
+                        try { avatarPng = SelectLiveAvatar(advanced, () => AvatarUpdate(sid, id, DateTime.UtcNow)); }
+                        finally { TracePing("after_avatar"); }
                         peers.Add(new { id=id.ToString(), name=String.IsNullOrWhiteSpace(name) ? id.ToString() : name, ping=ping,
                             average_ping=averagePing, jitter=jitter, quality=quality, avatar_png=avatarPng, steam_friend=steamFriend,
                             ip=address, relay=old && legacy.m_bUsingRelay != 0, lobby_owner=(lobbyOwner != 0 && lobbyOwner == id) });
                     } else if ((DateTime.UtcNow - candidates[id]).TotalSeconds > 5) candidates.Remove(id);
                 }
                 foreach (ulong netId in registered.Except(activeNetIds).ToList()) {
-                    ETWPingMonitor.Unregister(netId);
+                    UnregisterPing(netId);
                     registered.Remove(netId);
                 }
+                TracePing("after_peers");
+                TracePing("before_emit");
                 bool logging = File.GetLastWriteTime(args[0]) >= started.AddSeconds(-2);
                 Emit(new { status=(logging || peers.Count > 0) ? "active" : "waiting_log", ping_mode=pingMode,
                             lobby_owner_observed=(lobbyOwner != 0), lobby_owner_seen_at=lobbyOwnerSeenAt,
@@ -258,9 +383,12 @@ class TrackerSteamPeers {
                             lobby_owner_expired_revision=lobbyOwners.ExpiredRevision(ownerSnapshotAt),
                             lobby_owner_expired_at=lobbyOwners.ExpiredAt(ownerSnapshotAt),
                             peers=peers });
+                if (!advanced && privateEndpointsEnabled)
+                    Emit(new { type="private_endpoints", peers=privateEndpoints });
+                TracePing("after_emit");
                 Thread.Sleep(1000);
             }
-            SteamAPI.Shutdown(); Emit(new { status="game_closed" });
+            TracePing("before_shutdown"); SteamAPI.Shutdown(); TracePing("after_shutdown"); Emit(new { status="game_closed" });
         } catch (Exception) { try { Emit(new { status="helper_error" }); } catch (Exception) { } }
         finally {
             lock (pingLifecycle) {

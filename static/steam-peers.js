@@ -33,7 +33,7 @@
     let pingPending = false;
     let playerOptions = Object.assign({}, window.trackerOverlayOptions || {});
     const optionDefaults = {show_steam_id:false, show_jitter:false, show_ping_average:false,
-                            show_quality:false, show_player_count:false};
+                            show_player_count:false};
     const cards = new Map();
     function tr(key, fallback) { return window.uiT ? window.uiT(key, fallback) : fallback; }
     const logDiagnostics = {
@@ -89,17 +89,15 @@
         const steamId = document.createElement('div'); steamId.className = 'steam-peer-id';
         const encounters = document.createElement('div'); encounters.className = 'steam-peer-encounters';
         const country = document.createElement('div'); country.className = 'steam-peer-country';
-        const network = document.createElement('div'); network.className = 'steam-peer-network';
         const ping = document.createElement('span'); ping.className = 'steam-peer-ping';
-        const quality = document.createElement('span'); quality.className = 'steam-peer-quality';
         const details = document.createElement('div'); details.className = 'steam-peer-details';
         const duration = document.createElement('span'); duration.className = 'steam-peer-duration';
         const average = document.createElement('span'); average.className = 'steam-peer-ping-detail';
         const jitter = document.createElement('span'); jitter.className = 'steam-peer-jitter';
         details.append(duration, average, jitter);
         identity.append(avatar);
-        heading.append(name, ping); network.append(quality);
-        info.append(heading, gameName, hostRole, trackerUser, steamId, details, network, encounters); item.append(identity, info, country);
+        heading.append(name, ping);
+        info.append(heading, gameName, hostRole, trackerUser, steamId, details, encounters); item.append(identity, info, country);
         name.addEventListener('click', async function() {
             window.uiSetStatus(profileStatus);
             try {
@@ -108,7 +106,7 @@
                 window.uiSetStatus(profileStatus, 'steam_profile_sent', 'Profil demandé : revenez dans le jeu pour voir Steam.');
             } catch (_) { window.uiSetStatus(profileStatus, 'steam_profile_error', 'Impossible d’ouvrir ce profil Steam.'); }
         });
-        item._peerNodes = {identity, avatar, info, name, gameName, hostRole, trackerUser, steamId, ping, quality, country,
+        item._peerNodes = {identity, avatar, info, name, gameName, hostRole, trackerUser, steamId, ping, country,
                            details, duration, average, jitter, encounters};
         item._avatarState = {wanted:null, loaded:null, pending:false, nextTry:0, token:0};
         return item;
@@ -153,12 +151,6 @@
         n.ping.textContent = ping === null ? '—' : ping + ' ms';
         const pingClass = ping === null ? 'unknown' : peer.ping < 100 ? 'good' : peer.ping < 180 ? 'fair' : 'poor';
         n.ping.className = 'steam-peer-ping is-' + pingClass;
-        const quality = Number.isFinite(peer.quality) && peer.quality >= 0 && peer.quality <= 1 ? peer.quality : null;
-        const qualityClass = quality === null ? 'unknown' : quality >= .9 ? 'good' : quality >= .7 ? 'fair' : 'poor';
-        n.quality.className = 'steam-peer-quality is-' + qualityClass;
-        n.quality.hidden = !visible('show_quality');
-        n.quality.textContent = quality === null ? tr('steam_peer_quality_unknown', 'Qualité de connexion indisponible') :
-            tr('steam_peer_connection_quality', 'Qualité de connexion') + ' : ' + Math.round(quality * 100) + ' %';
         n.country.replaceChildren(); window.appendIpCountry(n.country, peer.country_code);
         n.duration.hidden = !visible('show_duration');
         n.duration.textContent = tr('steam_peer_duration', 'Connexion') + ' : ' + (formatDuration(peer.connected_seconds) || '—');

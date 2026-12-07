@@ -1,5 +1,6 @@
 using System;
 using System.Net;
+using System.Threading;
 using SteamP2PInfo;
 using Microsoft.Diagnostics.Tracing.Session;
 
@@ -37,6 +38,26 @@ namespace Microsoft.Diagnostics.Tracing.Session {
 }
 internal static class SteamPingEtwHarness {
     static int Main(string[] args) {
+        if (args[0] == "event-thread-return") {
+            using (var started = new ManualResetEvent(false))
+            using (var finish = new ManualResetEvent(false)) {
+                var thread = new Thread(() => ETWPingMonitor.RunEventPump(() => {
+                    started.Set(); finish.WaitOne();
+                }));
+                thread.IsBackground = true;
+                thread.Start();
+                if (!started.WaitOne(3000) || ETWPingMonitor.EventThreadState != "event_thread_started" || ETWPingMonitor.Running) return 6;
+                finish.Set();
+                if (!thread.Join(3000) || ETWPingMonitor.EventThreadState != "event_thread_returned" || ETWPingMonitor.Running) return 7;
+                return 0;
+            }
+        }
+        if (args[0] == "event-thread-failed") {
+            try { ETWPingMonitor.RunEventPump(() => { throw new InvalidOperationException("synthetic"); }); return 8; }
+            catch (InvalidOperationException) {
+                return ETWPingMonitor.EventThreadState == "event_thread_failed" && !ETWPingMonitor.Running ? 0 : 9;
+            }
+        }
         if (args[0] == "failed-start") {
             TraceEventSession.FailEnable = true;
             try { ETWPingMonitor.Start(); return 1; } catch (InvalidOperationException) { }

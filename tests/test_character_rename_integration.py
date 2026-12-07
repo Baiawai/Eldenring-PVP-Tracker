@@ -1,8 +1,10 @@
 """Exercise confirmed legacy renames and retry-safe synchronization on a copy."""
 import sqlite3
+import struct
 import tempfile
 import unittest
 from contextlib import closing
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import URLError
@@ -10,6 +12,7 @@ from urllib.error import URLError
 from application import character_consent, character_profiles, character_stats
 from application import leaderboard_characters as protocol, leaderboard_characters_sync as sync
 from application.elden_save_reader import CharacterSummary, SaveSummary
+from application.leaderboard_namespaces import LeaderboardNamespace
 
 
 ACCOUNT = 76561197960265730
@@ -82,6 +85,176 @@ class CharacterRenameIntegrationTests(unittest.TestCase):
             ['character_leaderboard_v2', 'character_legacy_name_guard'], call=call, allowed=lambda: True,
             ensure_legacy_baseline=lambda root, token: self.fail('already adopted'),
             send_legacy_events=lambda root, token: self.fail('already adopted'))
+
+    def test_save_rename_with_stale_menu_requires_confirmation_and_preserves_stats(self):
+        # Build every byte in memory: no game save or live tracker data is used.
+        fixture_path = Path(__file__).with_name('test_elden_save_reader.py')
+        spec = spec_from_file_location('synthetic_elden_save', fixture_path)
+        fixture = module_from_spec(spec)
+        spec.loader.exec_module(fixture)
+        from application.elden_save_reader import parse_character_summaries
+
+        original = bytearray(fixture.synthetic_save())
+        struct.pack_into('<Q', original, fixture.GLOBAL_OFFSET + 16 + 4, ACCOUNT)
+        fixture._digest(original, fixture.GLOBAL_OFFSET, fixture.SUMMARY_SIZE)
+        summary = parse_character_summaries(bytes(original))
+        self.assertEqual(summary.characters[0].name, 'Aurore')
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('UPDATE tabel_user SET name=?,userLevel=? WHERE id=1',
+                       (encrypted('Aurore'), encrypted('713')))
+        ident = character_profiles.select(self.path, summary, 0, associate_legacy=True, on_selected=self.stage)
+        self.adopted(ident)
+        with closing(sqlite3.connect(self.path)) as db:
+            before = db.execute('SELECT character_id,mode,payload FROM tracker_character_stats ORDER BY mode').fetchall()
+
+        # Only the slot's current name has changed; its menu summary remains
+        # stale as in the observed case. Recompute the synthetic slot checksum.
+        player = fixture.HEADER + 16 + 0x20 + 0x1400 * 8
+        fixture._name(original, player + 0x94, 'Nouveau')
+        fixture._digest(original, fixture.HEADER, fixture.SLOT_SIZE)
+        renamed = parse_character_summaries(bytes(original))
+        self.assertEqual(renamed.characters[0].name, 'Nouveau')
+        candidate = character_profiles.observe(self.path, renamed)['characters'][0]['candidates']
+        self.assertEqual(candidate, [{'id': ident, 'match': 'ambiguous'}])
+        self.assertEqual(character_profiles.selected(self.path)['name'], 'Aurore')
+        with self.assertRaisesRegex(character_profiles.CharacterProfileError, 'confirmation_required'):
+            character_profiles.select(self.path, renamed, 0, existing_id=ident)
+        self.assertEqual(character_profiles.select(self.path, renamed, 0, existing_id=ident,
+                                                   confirm_ambiguous=True), ident)
+        self.assertEqual(character_profiles.selected(self.path)['name'], 'Nouveau')
+        with closing(sqlite3.connect(self.path)) as db:
+            after = db.execute('SELECT character_id,mode,payload FROM tracker_character_stats ORDER BY mode').fetchall()
+        self.assertEqual(after, before)
+
+    def test_save_with_new_menu_and_old_slot_never_auto_matches_existing_profile(self):
+        fixture_path = Path(__file__).with_name('test_elden_save_reader.py')
+        spec = spec_from_file_location('synthetic_elden_save_reverse', fixture_path)
+        fixture = module_from_spec(spec)
+        spec.loader.exec_module(fixture)
+        from application.elden_save_reader import parse_character_summaries
+
+        data = bytearray(fixture.synthetic_save())
+        struct.pack_into('<Q', data, fixture.GLOBAL_OFFSET + 16 + 4, ACCOUNT)
+        fixture._digest(data, fixture.GLOBAL_OFFSET, fixture.SUMMARY_SIZE)
+        original = parse_character_summaries(bytes(data))
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('UPDATE tabel_user SET name=?,userLevel=? WHERE id=1',
+                       (encrypted('Aurore'), encrypted('713')))
+        ident = character_profiles.select(self.path, original, 0, associate_legacy=True, on_selected=self.stage)
+        self.adopted(ident)
+        profile = fixture.GLOBAL_OFFSET + 16 + fixture.SUMMARY_PREFIX + 10
+        fixture._name(data, profile, 'Nouveau')
+        fixture._digest(data, fixture.GLOBAL_OFFSET, fixture.SUMMARY_SIZE)
+        inconsistent = parse_character_summaries(bytes(data))
+        self.assertEqual(inconsistent.characters[0].name, 'Aurore')
+        self.assertEqual(inconsistent.characters[0].summary_name, 'Nouveau')
+        def candidate():
+            return character_profiles.observe(self.path, inconsistent)['characters'][0]['candidates'][0]['match']
+        self.assertEqual(candidate(), 'ambiguous')
+        with self.assertRaisesRegex(character_profiles.CharacterProfileError, 'confirmation_required'):
+            character_profiles.select(self.path, inconsistent, 0, existing_id=ident)
+        self.assertEqual(character_profiles.select(self.path, inconsistent, 0, existing_id=ident,
+                                                   confirm_ambiguous=True), ident)
+        self.assertEqual(candidate(), 'consistent_unverified')
+
+    def test_confirmed_rename_reaches_the_scoped_development_leaderboard(self):
+        root = 'http://127.0.0.1:8000'
+        namespace = LeaderboardNamespace.development(root)
+        installation = 'local-installation'
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('UPDATE tabel_user SET name=?,userLevel=? WHERE id=1',
+                       (encrypted('Ancien fictif'), encrypted('50')))
+        ident = character_profiles.select(self.path, save('Ancien fictif', 1000), 0,
+                                          associate_legacy=True, on_selected=self.stage)
+        self.adopted(ident)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            protocol._schema(db, namespace=namespace)
+            character_consent.set_decision(db, ident, True, namespace=namespace)
+            payload = {'import_id': 'synthetic-import', 'modes': {}}
+            db.execute('INSERT INTO ' + namespace.quoted('leaderboard_character_protocol') +
+                       "(id,legacy_character_id,phase,import_id,payload,server,installation) "
+                       "VALUES(1,?,'adopted',?,?,?,?)",
+                       (ident, payload['import_id'], protocol._encode(payload), root, installation))
+            before_stats = db.execute('SELECT character_id,mode,payload FROM tracker_character_stats ORDER BY mode').fetchall()
+            before_production = protocol.state(db)
+        self.assertEqual(character_profiles.select(self.path, save('Nouveau fictif', 1001), 0,
+                                                   existing_id=ident, confirm_ambiguous=True,
+                                                   namespace=namespace), ident)
+        remote = {'name': 'Ancien fictif (dev)', 'uuid': ident}
+        calls = []
+
+        def call(method, route, payload, token, *, root):
+            calls.append((method, route, payload))
+            if route == 'remote:characters':
+                return {'adopted': True, 'characters': [{'uuid': remote['uuid'], 'legacy': True, 'name': remote['name']}]}
+            if route == 'remote:character_baseline':
+                return {'import_id': payload['import_id']}
+            if method == 'PUT' and route == 'remote:character/' + ident:
+                remote['name'] = payload['name']
+            return {'ok': True}
+
+        def unused_baseline(root, token, *, namespace):
+            self.fail('An adopted legacy baseline must not be reimported')
+
+        def unused_events(root, token, *, namespace):
+            self.fail('The legacy event queue must not be replayed')
+
+        options = dict(call=call, allowed=lambda: True, ensure_legacy_baseline=unused_baseline,
+                       send_legacy_events=unused_events, development=True, namespace=namespace)
+        capabilities = ['character_leaderboard_v2', 'character_legacy_name_guard']
+        self.assertTrue(sync.synchronize(str(self.path), root, installation, 'token', str(ACCOUNT),
+                                         capabilities, **options))
+        self.assertEqual(remote['name'], 'Nouveau fictif (dev)')
+        self.assertEqual(character_profiles.selected(self.path)['id'], ident)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute('SELECT character_id,mode,payload FROM tracker_character_stats ORDER BY mode').fetchall(), before_stats)
+            self.assertEqual(protocol.state(db), before_production)
+        remote['name'] = 'Unconfirmed name (dev)'
+        calls.clear()
+        with self.assertRaisesRegex(ValueError, 'legacy_remote_name_mismatch'):
+            sync.synchronize(str(self.path), root, installation, 'token', str(ACCOUNT), capabilities, **options)
+        self.assertEqual([item[1] for item in calls], ['remote:characters'])
+        remote['name'] = 'Ancien fictif (dev)'
+        remote['uuid'] = '00000000-0000-4000-8000-000000000000'
+        calls.clear()
+        with self.assertRaisesRegex(ValueError, 'character_sync_conflict'):
+            sync.synchronize(str(self.path), root, installation, 'token', str(ACCOUNT), capabilities, **options)
+        self.assertEqual([item[1] for item in calls], ['remote:characters'])
+        remote['uuid'] = ident
+        for bad_root, bad_installation in (('http://localhost:8000', installation), (root, 'other-installation')):
+            calls.clear()
+            with self.assertRaisesRegex(ValueError, 'character_sync_conflict'):
+                sync.synchronize(str(self.path), bad_root, bad_installation, 'token', str(ACCOUNT), capabilities, **options)
+            self.assertEqual(calls, [])
+        calls.clear()
+        with self.assertRaisesRegex(ValueError, 'character_account_mismatch'):
+            sync.synchronize(str(self.path), root, installation, 'token', '76561197960265731', capabilities, **options)
+        self.assertEqual(calls, [])
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            character_consent.set_decision(db, ident, False, namespace=namespace)
+        calls.clear()
+        with self.assertRaisesRegex(ValueError, 'character_consent_required'):
+            sync.synchronize(str(self.path), root, installation, 'token', str(ACCOUNT), capabilities, **options)
+        self.assertEqual(calls, [])
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            character_consent.set_decision(db, ident, True, namespace=namespace)
+            original_proof = db.execute('SELECT proof FROM tracker_character_legacy_renames WHERE character_id=?', (ident,)).fetchone()[0]
+        for proof in (None, b'corrupt'):
+            with self.subTest(proof=proof):
+                with closing(sqlite3.connect(self.path)) as db, db:
+                    db.execute('DELETE FROM tracker_character_legacy_renames WHERE character_id=?', (ident,))
+                    if proof is not None:
+                        db.execute('INSERT INTO tracker_character_legacy_renames VALUES (?,?)', (ident, proof))
+                calls.clear()
+                with self.assertRaisesRegex(ValueError, 'character_sync_conflict|legacy_remote_name_mismatch'):
+                    sync.synchronize(str(self.path), root, installation, 'token', str(ACCOUNT), capabilities, **options)
+                self.assertFalse(any(item[0] == 'PUT' for item in calls))
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('DELETE FROM tracker_character_legacy_renames WHERE character_id=?', (ident,))
+            db.execute('INSERT INTO tracker_character_legacy_renames VALUES (?,?)', (ident, original_proof))
 
     def test_successive_renames_retry_lost_ack_and_reject_unknown_remote_name(self):
         ident = character_profiles.select(self.path, save('Name A', 1000), 0, associate_legacy=True, on_selected=self.stage)

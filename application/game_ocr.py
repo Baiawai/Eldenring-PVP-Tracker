@@ -13,12 +13,26 @@ import cv2
 import numpy as np
 from pytesseract import pytesseract
 
-from application import ocr_runner
+from application import error_log, ocr_runner
 from application.locale_catalog import classify, tracker_notifications
 from application.ocr_worker import REQUEST, RESPONSE, MAX_IMAGE, MAX_RESULT, read_exact, write_all
 from application.runtime_paths import RESOURCE_DIR
 
 logger = logging.getLogger(__name__)
+
+
+def _failure_reason(error):
+    """Classify OCR failures without saving text, image data or paths."""
+    if isinstance(error, TimeoutError):
+        return 'timeout'
+    detail = error.args[0] if error.args and isinstance(error.args[0], str) else ''
+    if detail == 'ocr_worker_timeout':
+        return 'timeout'
+    if detail in ('invalid_ocr_response', 'invalid_ocr_columns') or isinstance(error, ValueError):
+        return 'invalid_data'
+    if detail == 'ocr_worker_unavailable':
+        return 'unavailable'
+    return 'failed'
 
 
 class ParticipantNotificationVerifier:
@@ -194,10 +208,14 @@ class GameOcrSession:
                     if self.worker is None:
                         self.worker = self.worker_factory(lang)
                     return self.worker.recognize(image)
-                except (OSError, ValueError, EOFError, queue.Full):
+                except (OSError, ValueError, EOFError, queue.Full) as error:
                     # Never reuse a previous frame's result or repeat a failing
                     # native startup on every frame in the same session.
                     self.failed = True
+                    reason = _failure_reason(error)
+                    error_log.record_diagnostic('capture_ocr', reason,
+                                                category='timeout' if reason == 'timeout' else 'other',
+                                                code=getattr(error, 'winerror', None))
                     self.close()
                     logger.warning('Persistent OCR unavailable; using command-line OCR for this session')
         return ocr_runner.image_to_data(image, lang=lang, config=config)
@@ -209,11 +227,18 @@ class GameOcrSession:
             return None
         try:
             return self.worker.recognize(image, timeout=.75)
-        except Exception:
+        except Exception as error:
             # A late reply cannot be allowed to masquerade as the next frame.
             # Permanently leave this worker and let the normal next read use
             # the existing CLI fallback instead of retrying it here.
             self.failed = True
+            reason = _failure_reason(error)
+            # Confirmation has a shorter deadline and is optional, but a
+            # worker failure still disables it for the rest of the session.
+            error_log.record_diagnostic('capture_ocr_confirm',
+                                        'timeout' if reason == 'timeout' else 'failed',
+                                        category='timeout' if reason == 'timeout' else 'other',
+                                        code=getattr(error, 'winerror', None))
             try:
                 self.close()
             except Exception:

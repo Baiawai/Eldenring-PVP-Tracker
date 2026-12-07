@@ -139,6 +139,17 @@ def _payload(stage, category, error=None, status=None):
 def _enqueue(payload):
     now = int(time.time())
     signature = {key: value for key, value in payload.items() if key not in ('report_id', 'details')}
+    # Structured local diagnostics use fixed, validated labels. Include those
+    # labels in the deduplication key so different failures in the same stage
+    # can reach the administrator; never include arbitrary exception text.
+    details = payload.get('details')
+    if (isinstance(details, str) and len(details) <= 512 and
+            re.fullmatch(r'RuntimeError: diagnostic=[a-z0-9_]+:[a-z0-9_]+'
+                         r'(?: (?:source=[A-Za-z0-9_.-]+|line=[0-9]+'
+                         r'|exception=[A-Za-z0-9_]+|winerror=[0-9]+'
+                         r'|ping_stage=[a-z0-9_]+|progress=[a-z0-9_]+'
+                         r'|event_thread=[a-z0-9_]+)){0,6}', details)):
+        signature['diagnostic'] = details
     fingerprint = hashlib.sha256(json.dumps(signature, sort_keys=True).encode()).hexdigest()
     with _lock, closing(_connect()) as db, db:
         row = db.execute('SELECT enabled FROM settings WHERE id=1').fetchone()

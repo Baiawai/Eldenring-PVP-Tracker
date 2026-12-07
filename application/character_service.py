@@ -892,6 +892,7 @@ class CharacterService:
             return
         if (not fill_legacy_class and saved.get('level') == detail.level and saved.get('seconds_played') == detail.seconds_played and
                 saved.get('main_weapon') == detail.main_weapon and
+                saved.get('name_mismatch_ack') == character_profiles._payload(summary, detail).get('name_mismatch_ack') and
                 not needs_avatar):
             self._profile_refresh_pending = False
             return

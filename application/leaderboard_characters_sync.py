@@ -262,10 +262,11 @@ def synchronize(path, root, installation, token, steam_id, capabilities, *, call
     if (state['server'] and state['server'] != root) or (state['installation'] and state['installation'] != installation):
         raise ValueError('character_sync_conflict')
     rename_proof = None
-    if legacy_opted_in and namespace.origin is None:
+    if legacy_opted_in:
         try:
             rename_proof = character_profiles.checked_legacy_rename_proof(
-                path, state['legacy_character_id'], steam_id, legacy.get('name'))
+                path, state['legacy_character_id'], steam_id, legacy.get('name'),
+                **({} if namespace.origin is None else {'namespace': namespace}))
         except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError) as exc:
             raise ValueError('character_sync_conflict') from exc
         if rename_proof and state['phase'] == 'adopted' and (

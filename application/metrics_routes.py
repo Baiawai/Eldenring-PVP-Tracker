@@ -50,6 +50,29 @@ def error_log_open():
     return jsonify(opened=opened), 200 if opened else 404
 
 
+@app.route('/browser-diagnostics', methods=['POST'])
+def browser_diagnostics():
+    # Never accept browser messages, stack traces, URLs, or user content.
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or set(data) - {'reason', 'source', 'line', 'exception'}:
+        return '', 400
+    reason = data.get('reason')
+    if reason not in ('uncaught', 'unhandled_rejection', 'script_load_failed'):
+        return '', 400
+    source, line, exception = data.get('source'), data.get('line'), data.get('exception')
+    if source is not None and (not isinstance(source, str) or not source.endswith('.js') or
+                               source not in error_log.DIAGNOSTIC_SOURCES):
+        return '', 400
+    if line is not None and (source is None or type(line) is not int or not 1 <= line <= 100000):
+        return '', 400
+    if exception is not None and exception not in ('Error', 'TypeError', 'SyntaxError', 'ReferenceError',
+                                                    'RangeError', 'URIError', 'EvalError'):
+        return '', 400
+    error_log.record_diagnostic('browser', reason, category='browser', source=source,
+                                line=line, exception=exception)
+    return '', 204
+
+
 @app.route('/tracker-presence/active', methods=['POST'])
 def tracker_presence_active():
     tracker_presence.notify_browser()

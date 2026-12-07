@@ -23,11 +23,42 @@ class StoreSourceTests(unittest.TestCase):
             prefix = entry[:entry.index('# Give visual feedback')]
             namespace = {'__name__': '__main__'}
             with patch.object(sys, 'argv', ['tracker.exe', '--distribution-smoke-test', 'result.json']), \
-                 patch('application.leaderboard_namespaces.activate') as activate:
+                 patch('application.leaderboard_namespaces.activate') as activate, \
+                 patch('application.diagnostic_hooks.install') as install:
                 exec(compile(prefix, '<store-entry-prefix>', 'exec'), namespace)
             self.assertEqual(namespace['_LEADERBOARD_NAMESPACE'], LeaderboardNamespace.production())
             self.assertIsNone(namespace['_LEADERBOARD_STARTUP_STATUS'])
             activate.assert_called_once_with(LeaderboardNamespace.production())
+            install.assert_called_once_with()
+
+    def test_prepared_entry_initializes_main_process_diagnostic_hooks(self):
+        # Exercise the transformed startup prefix rather than merely parsing
+        # it: a deleted definition still compiles but prevents Store startup.
+        for diagnostic in (False, True):
+            with self.subTest(diagnostic=diagnostic), tempfile.TemporaryDirectory(prefix='store-source-test-') as tmp:
+                staged = prepare(ROOT, Path(tmp) / 'source', diagnostic=diagnostic)
+                self.assertTrue((staged / 'application' / 'diagnostic_hooks.py').is_file())
+                entry = (staged / 'ELDENRING_Tracker.py').read_text(encoding='utf-8')
+                prefix = entry[:entry.index('# Give visual feedback')]
+                code = compile(prefix + '\nif _diagnostic_hooks is not None:\n    hooks_available = True\n',
+                               '<store-entry-prefix>', 'exec')
+                for failure in (False, True):
+                    with self.subTest(hook_failure=failure), \
+                         patch.object(sys, 'argv', ['tracker.exe']), \
+                         patch('application.game_launcher.acquire_tracker_instance', return_value=True), \
+                         patch('application.leaderboard_namespaces.activate'), \
+                         patch('application.diagnostic_hooks.install', side_effect=RuntimeError() if failure else None) as install:
+                        namespace = {'__name__': '__main__'}
+                        exec(code, namespace)
+                        install.assert_called_once_with()
+                        self.assertEqual(namespace.get('hooks_available', False), not failure)
+                        self.assertEqual(namespace['_diagnostic_hooks'] is None, failure)
+                with patch.object(sys, 'argv', ['tracker.exe']), \
+                     patch('application.diagnostic_hooks.install') as install:
+                    namespace = {'__name__': 'isolated_import'}
+                    exec(code, namespace)
+                    self.assertIsNone(namespace['_diagnostic_hooks'])
+                    install.assert_not_called()
 
     def test_staged_sources_remove_development_endpoints_and_preserve_ui(self):
         with tempfile.TemporaryDirectory(prefix='store-source-test-') as tmp:

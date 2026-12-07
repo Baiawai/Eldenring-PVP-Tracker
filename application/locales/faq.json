@@ -100,7 +100,7 @@
       "faq_q_31": "Comment les mises à jour de l’application fonctionnent-elles ?",
       "faq_a_31": "Une installation Microsoft Store vérifie les mises à jour via le Store. Lorsqu’une mise à jour est confirmée, le tracker attend la fin d’un combat en cours puis propose son installation. La disponibilité dépend du Store ; la relance automatique n’est pas garantie. Sauvegardez vos données avant une mise à jour importante. La version de développement se met à jour séparément. Une fois confirmée, cette mise à jour est nécessaire pour continuer à utiliser le tracker.",
       "faq_q_32": "Puis-je activer des alertes sonores ?",
-      "faq_a_32": "Oui, dans Configuration → Général. Vous pouvez choisir le son, écouter un aperçu et activer séparément les alertes proposées pour l’arène, l’invasion et la défense. Une alerte dépend de la reconnaissance de l’événement correspondant ; elle ne remplace pas les notifications du jeu.",
+      "faq_a_32": "Oui, dans Configuration → Notifications. Vous pouvez choisir le son, écouter un aperçu et activer séparément les alertes proposées pour l’arène, l’invasion et la défense. Une alerte dépend de la reconnaissance de l’événement correspondant ; elle ne remplace pas les notifications du jeu.",
       "faq_q_33": "Pourquoi mon arme principale est-elle absente ou ancienne ?",
       "faq_a_33": "L’arme affichée vient de la main active dans la dernière copie de sauvegarde lue, pas d’une lecture continue de l’écran. Après un changement d’équipement enregistré par le jeu, arrêtez le suivi et actualisez les personnages. Un équipement non reconnu reste indisponible. Le nom suit la langue prise en charge par le catalogue, avec un repli en anglais."
     },
@@ -168,7 +168,7 @@
       "faq_q_31": "Wie funktionieren Anwendungsupdates?",
       "faq_a_31": "Eine Microsoft Store-Installation sucht im Store nach Updates. Sobald ein Update bestätigt wurde, wartet der Tracker auf den Abschluss eines laufenden Kampfes und bietet dann die Installation an. Die Verfügbarkeit hängt vom Store ab; Ein automatischer Neustart ist nicht gewährleistet. Sichern Sie Ihre Daten vor einem größeren Update. Die Entwicklungsversion wird separat aktualisiert. Sobald das Update bestätigt ist, muss es installiert werden, um den Tracker weiter zu nutzen.",
       "faq_q_32": "Kann ich akustische Warnungen aktivieren?",
-      "faq_a_32": "Ja, in den Einstellungen → Allgemein. Wählen Sie einen Ton, spielen Sie eine Vorschau ab und aktivieren Sie die verfügbaren Alarme separat für Arena, Invasion und Verteidigung. Jede Warnung hängt von der Erkennung des entsprechenden Ereignisses ab; Es ersetzt nicht die Benachrichtigungen des Spiels.",
+      "faq_a_32": "Ja, in den Einstellungen → Benachrichtigungen. Wählen Sie einen Ton, spielen Sie eine Vorschau ab und aktivieren Sie die verfügbaren Alarme separat für Arena, Invasion und Verteidigung. Jede Warnung hängt von der Erkennung des entsprechenden Ereignisses ab; Es ersetzt nicht die Benachrichtigungen des Spiels.",
       "faq_q_33": "Warum fehlt meine Hauptwaffe oder ist veraltet?",
       "faq_a_33": "Die angezeigte Waffe stammt von der aktiven Hand beim letzten gelesenen Speicherexemplar, nicht von einer kontinuierlichen Bildschirmerkennung. Nachdem das Spiel eine Ausrüstungsänderung gespeichert hat, stoppen Sie die Verfolgung und aktualisieren Sie die Spielcharaktere. Nicht erkannte Geräte bleiben nicht verfügbar. Der Name verwendet eine unterstützte Katalogsprache mit Englisch als Ersatz."
     },
@@ -236,7 +236,7 @@
       "faq_q_31": "Come funzionano gli aggiornamenti delle applicazioni?",
       "faq_a_31": "Un'installazione di Microsoft Store verifica la disponibilità di aggiornamenti tramite lo Store. Una volta confermato un aggiornamento, il tracker attende la fine di un combattimento in corso e quindi offre l'installazione. La disponibilità dipende dallo Store; il riavvio automatico non è garantito. Esegui il backup dei dati prima di un aggiornamento importante. La versione di sviluppo viene aggiornata separatamente. Una volta confermato, l’aggiornamento è necessario per continuare a usare il tracker.",
       "faq_q_32": "Posso abilitare gli avvisi sonori?",
-      "faq_a_32": "Sì, in Impostazioni → Generale. Scegli un suono, riproduci un'anteprima e attiva gli avvisi disponibili separatamente per arena, invasione e difesa. Ogni avviso dipende dal riconoscimento dell'evento corrispondente; non sostituisce le notifiche del gioco.",
+      "faq_a_32": "Sì, in Impostazioni → Notifiche. Scegli un suono, riproduci un'anteprima e attiva gli avvisi disponibili separatamente per arena, invasione e difesa. Ogni avviso dipende dal riconoscimento dell'evento corrispondente; non sostituisce le notifiche del gioco.",
       "faq_q_33": "Perché la mia arma principale è mancante o obsoleta?",
       "faq_a_33": "L'arma visualizzata proviene dalla mano attiva nell'ultima copia di salvataggio letta, non dal riconoscimento continuo dello schermo. Dopo che il gioco ha salvato una modifica all'attrezzatura, interrompi il monitoraggio e aggiorna i personaggi del gioco. L'attrezzatura non riconosciuta rimane non disponibile. Il nome utilizza una lingua del catalogo supportata, con l'inglese come fallback."
     },
@@ -304,7 +304,7 @@
       "faq_q_31": "Como funcionam as atualizações de aplicativos?",
       "faq_a_31": "Uma instalação da Microsoft Store verifica atualizações por meio da Store. Assim que uma atualização é confirmada, o rastreador aguarda o término de uma luta em andamento e então oferece a instalação. A disponibilidade depende da Loja; o reinício automático não é garantido. Faça backup de seus dados antes de uma atualização importante. A versão de desenvolvimento é atualizada separadamente. Após a confirmação, a atualização é necessária para continuar usando o tracker.",
       "faq_q_32": "Posso ativar alertas sonoros?",
-      "faq_a_32": "Sim, em Configurações → Geral. Escolha um som, reproduza uma prévia e ative os alertas disponíveis separadamente para arena, invasão e defesa. Cada alerta depende do reconhecimento do evento correspondente; não substitui as notificações do jogo.",
+      "faq_a_32": "Sim, em Configurações → Notificações. Escolha um som, reproduza uma prévia e ative os alertas disponíveis separadamente para arena, invasão e defesa. Cada alerta depende do reconhecimento do evento correspondente; não substitui as notificações do jogo.",
       "faq_q_33": "Por que minha arma principal está faltando ou desatualizada?",
       "faq_a_33": "A arma exibida vem da mão ativa na última cópia salva lida, e não do reconhecimento contínuo da tela. Depois que o jogo salvar uma mudança de equipamento, pare de rastrear e atualize os personagens do jogo. Equipamentos não reconhecidos permanecem indisponíveis. O nome usa um idioma de catálogo compatível, com o inglês como substituto."
     },
@@ -372,7 +372,7 @@
       "faq_q_31": "Jak działają aktualizacje aplikacji?",
       "faq_a_31": "Instalacja w sklepie Microsoft Store sprawdza dostępność aktualizacji za pośrednictwem sklepu. Po potwierdzeniu aktualizacji moduł śledzący czeka na zakończenie trwającej walki, a następnie oferuje instalację. Dostępność zależy od Sklepu; automatyczne ponowne uruchomienie nie jest gwarantowane. Utwórz kopię zapasową danych przed poważną aktualizacją. Wersja rozwojowa jest aktualizowana osobno. Po potwierdzeniu aktualizacja jest wymagana, aby nadal korzystać z trackera.",
       "faq_q_32": "Czy mogę włączyć powiadomienia dźwiękowe?",
-      "faq_a_32": "Tak, w Ustawieniach → Ogólne. Wybierz dźwięk, odtwórz podgląd i włącz dostępne alerty osobno dla areny, inwazji i obrony. Każdy alert zależy od rozpoznania odpowiedniego zdarzenia; nie zastępuje powiadomień z gry.",
+      "faq_a_32": "Tak, w Ustawieniach → Powiadomienia. Wybierz dźwięk, odtwórz podgląd i włącz dostępne alerty osobno dla areny, inwazji i obrony. Każdy alert zależy od rozpoznania odpowiedniego zdarzenia; nie zastępuje powiadomień z gry.",
       "faq_q_33": "Dlaczego brakuje mojej głównej broni lub jest ona przestarzała?",
       "faq_a_33": "Wyświetlana broń pochodzi z aktywnej ręki w ostatnim odczytanym zapisie, a nie z ciągłego rozpoznawania ekranu. Gdy gra zapisze zmianę wyposażenia, zatrzymaj śledzenie i odśwież postacie w grze. Nierozpoznany sprzęt pozostaje niedostępny. W nazwie używany jest obsługiwany język katalogu, a językiem zastępczym jest angielski."
     },
@@ -440,7 +440,7 @@
       "faq_q_31": "Как работают обновления приложений?",
       "faq_a_31": "Установка Microsoft Store проверяет наличие обновлений через Магазин. После подтверждения обновления трекер ждет завершения текущего боя, а затем предлагает установку. Доступность зависит от Магазина; автоматический перезапуск не гарантируется. Сделайте резервную копию своих данных перед серьезным обновлением. Версия для разработчиков обновляется отдельно. После подтверждения обновление необходимо установить, чтобы продолжить пользоваться трекером.",
       "faq_q_32": "Могу ли я включить звуковые оповещения?",
-      "faq_a_32": "Да, в Настройки → Общие. Выберите звук, воспроизведите предварительный просмотр и включите доступные оповещения отдельно для арены, вторжения и защиты. Каждое оповещение зависит от распознавания соответствующего события; оно не заменяет уведомления игры.",
+      "faq_a_32": "Да, в Настройки → Уведомления. Выберите звук, воспроизведите предварительный просмотр и включите доступные оповещения отдельно для арены, вторжения и защиты. Каждое оповещение зависит от распознавания соответствующего события; оно не заменяет уведомления игры.",
       "faq_q_33": "Почему мое основное оружие отсутствует или устарело?",
       "faq_a_33": "Отображаемое оружие берется из активной руки при последнем прочтении сохраненной копии, а не из непрерывного распознавания экрана. После того, как игра сохранит смену снаряжения, прекратите отслеживание и обновите игровых персонажей. Неопознанное оборудование остается недоступным. В имени используется поддерживаемый язык каталога, в качестве резервного варианта используется английский."
     },
@@ -508,7 +508,7 @@
       "faq_q_31": "アプリケーションのアップデートはどのように行われますか?",
       "faq_a_31": "Microsoft Store のインストールでは、ストアを通じて更新プログラムがチェックされます。アップデートが確認されると、トラッカーは進行中の戦闘が終了するのを待ってからインストールを提案します。入手可能かどうかはストアによって異なります。自動再起動は保証されません。メジャーアップデートの前にデータをバックアップしてください。開発版は別途更新されます。 更新が確認された場合、トラッカーの利用を続けるには更新が必要です。",
       "faq_q_32": "サウンドアラートを有効にできますか?",
-      "faq_a_32": "はい、[設定] → [一般] で可能です。サウンドを選択し、プレビューを再生し、アリーナ、侵略、防御ごとに利用可能なアラートを有効にします。各アラートは、対応するイベントの認識に依存します。ゲームの通知に代わるものではありません。",
+      "faq_a_32": "はい、[設定] → [通知] で可能です。サウンドを選択し、プレビューを再生し、アリーナ、侵略、防御ごとに利用可能なアラートを有効にします。各アラートは、対応するイベントの認識に依存します。ゲームの通知に代わるものではありません。",
       "faq_q_33": "私のメイン武器が見つからない、または古いのはなぜですか?",
       "faq_a_33": "表示される武器は、継続的な画面認識ではなく、最後に読み取られた保存コピーのアクティブなハンドから取得されます。ゲームが装備の変更を保存した後、追跡を停止し、ゲーム キャラクターを更新します。認識されない機器は引き続き利用できません。この名前には、サポートされているカタログ言語が使用され、フォールバックとして英語が使用されます。"
     },
@@ -576,7 +576,7 @@
       "faq_q_31": "애플리케이션 업데이트는 어떻게 작동하나요?",
       "faq_a_31": "Microsoft Store 설치는 Store를 통해 업데이트를 확인합니다. 업데이트가 확인되면 추적기는 진행 중인 전투가 완료될 때까지 기다린 다음 설치를 제안합니다. 이용 가능 여부는 매장에 따라 다릅니다. 자동 재시작은 보장되지 않습니다. 주요 업데이트 전에 데이터를 백업하세요. 개발 버전은 별도로 업데이트됩니다. 업데이트가 확인되면 트래커를 계속 사용하려면 업데이트해야 합니다.",
       "faq_q_32": "소리 알림을 활성화할 수 있나요?",
-      "faq_a_32": "예, 설정 → 일반에서 가능합니다. 소리를 선택하고, 미리보기를 재생하고, 경기장, 침입, 방어에 대해 별도로 사용 가능한 경고를 활성화하세요. 각 경고는 해당 이벤트의 인식에 따라 달라집니다. 게임의 알림을 대체하지는 않습니다.",
+      "faq_a_32": "예, 설정 → 알림에서 가능합니다. 소리를 선택하고, 미리보기를 재생하고, 경기장, 침입, 방어에 대해 별도로 사용 가능한 경고를 활성화하세요. 각 경고는 해당 이벤트의 인식에 따라 달라집니다. 게임의 알림을 대체하지는 않습니다.",
       "faq_q_33": "내 주요 무기가 없거나 오래된 이유는 무엇입니까?",
       "faq_a_33": "표시된 무기는 연속 화면 인식이 아닌 마지막 저장 복사본 읽기의 활성 손에서 나옵니다. 게임에서 장비 변경 사항을 저장한 후 추적을 중지하고 게임 캐릭터를 새로 고칩니다. 인식되지 않은 장비는 계속 사용할 수 없습니다. 이름은 지원되는 카탈로그 언어를 사용하며 대체 언어는 영어입니다."
     },
@@ -644,7 +644,7 @@
       "faq_q_31": "应用程序更新如何进行？",
       "faq_a_31": "Microsoft Store 安装会通过 Store 检查更新。一旦确认更新，跟踪器就会等待正在进行的战斗结束，然后提供安装。可用性取决于商店；不保证自动重启。在重大更新之前备份您的数据。开发版本单独更新。 确认有更新后，必须完成更新才能继续使用追踪器。",
       "faq_q_32": "我可以启用声音警报吗？",
-      "faq_a_32": "是的，在“设置”→“常规”中。选择声音、播放预览并分别为竞技场、入侵和防御启用可用警报。每个警报都取决于对相应事件的识别；它不会取代游戏的通知。",
+      "faq_a_32": "是的，在“设置”→“通知”中。选择声音、播放预览并分别为竞技场、入侵和防御启用可用警报。每个警报都取决于对相应事件的识别；它不会取代游戏的通知。",
       "faq_q_33": "为什么我的主要武器丢失或过时了？",
       "faq_a_33": "显示的武器来自上次保存副本读取中的活动手，而不是连续屏幕识别。游戏保存装备变更后，停止追踪并刷新游戏角色。无法识别的设备仍然不可用。该名称使用受支持的目录语言，并以英语作为后备语言。"
     },
@@ -712,7 +712,7 @@
       "faq_q_31": "應用程式更新如何進行？",
       "faq_a_31": "Microsoft Store 安裝會透過 Store 檢查更新。一旦確認更新，追蹤器就會等待正在進行的戰鬥結束，然後提供安裝。可用性取決於商店；不保證自動重新啟動。在重大更新之前備份您的資料。開發版本單獨更新。 確認有更新後，必須完成更新才能繼續使用追蹤器。",
       "faq_q_32": "我可以啟用聲音警報嗎？",
-      "faq_a_32": "是的，在「設定」→「一般」中。選擇聲音、播放預覽並分別為競技場、入侵和防禦啟用可用警報。每個警報都取決於對相應事件的識別；它不會取代遊戲的通知。",
+      "faq_a_32": "是的，在「設定」→「通知」中。選擇聲音、播放預覽並分別為競技場、入侵和防禦啟用可用警報。每個警報都取決於對相應事件的識別；它不會取代遊戲的通知。",
       "faq_q_33": "為什麼我的主要武器遺失或過時了？",
       "faq_a_33": "顯示的武器來自上次保存副本讀取中的活動手，而不是連續螢幕識別。遊戲保存裝備變更後，停止追蹤並刷新遊戲角色。無法辨識的設備仍然不可用。此名稱使用受支援的目錄語言，並以英語作為後備語言。"
     },
@@ -780,7 +780,7 @@
       "faq_q_31": "การอัปเดตแอปพลิเคชันทำงานอย่างไร",
       "faq_a_31": "การติดตั้ง Microsoft Store จะตรวจสอบการอัปเดตผ่าน Store เมื่อการอัปเดตได้รับการยืนยันแล้ว ตัวติดตามจะรอให้การต่อสู้ดำเนินไปจนเสร็จสิ้น จากนั้นจึงเสนอการติดตั้ง ความพร้อมใช้งานขึ้นอยู่กับร้านค้า ไม่รับประกันการรีสตาร์ทอัตโนมัติ สำรองข้อมูลของคุณก่อนการอัปเดตครั้งใหญ่ เวอร์ชันการพัฒนาได้รับการอัปเดตแยกต่างหาก เมื่อยืนยันว่ามีอัปเดตแล้ว ต้องอัปเดตเพื่อใช้งานตัวติดตามต่อไป",
       "faq_q_32": "ฉันสามารถเปิดใช้งานเสียงเตือนได้หรือไม่?",
-      "faq_a_32": "ใช่ ในการตั้งค่า → ทั่วไป เลือกเสียง เล่นตัวอย่าง และเปิดใช้งานการแจ้งเตือนแยกกันสำหรับสนามประลอง การบุกรุก และการป้องกัน การแจ้งเตือนแต่ละครั้งจะขึ้นอยู่กับการรับรู้เหตุการณ์ที่เกี่ยวข้อง มันไม่ได้แทนที่การแจ้งเตือนของเกม",
+      "faq_a_32": "ใช่ ในการตั้งค่า → การแจ้งเตือน เลือกเสียง เล่นตัวอย่าง และเปิดใช้งานการแจ้งเตือนแยกกันสำหรับสนามประลอง การบุกรุก และการป้องกัน การแจ้งเตือนแต่ละครั้งจะขึ้นอยู่กับการรับรู้เหตุการณ์ที่เกี่ยวข้อง มันไม่ได้แทนที่การแจ้งเตือนของเกม",
       "faq_q_33": "เหตุใดอาวุธหลักของฉันจึงหายไปหรือล้าสมัย?",
       "faq_a_33": "อาวุธที่แสดงมาจากมือที่ใช้งานอยู่ในการอ่านสำเนาบันทึกครั้งล่าสุด ไม่ใช่การจดจำหน้าจออย่างต่อเนื่อง หลังจากที่เกมบันทึกการเปลี่ยนแปลงอุปกรณ์ ให้หยุดติดตามและรีเฟรชตัวละครในเกม อุปกรณ์ที่ไม่รู้จักยังคงไม่พร้อมใช้งาน ชื่อนี้ใช้ภาษาแค็ตตาล็อกที่รองรับ โดยมีภาษาอังกฤษเป็นทางเลือก"
     },
@@ -848,7 +848,7 @@
       "faq_q_31": "كيف تعمل تحديثات التطبيق؟",
       "faq_a_31": "يتحقق تثبيت Microsoft Store من التحديثات من خلال المتجر. بمجرد تأكيد التحديث، ينتظر جهاز التعقب حتى انتهاء المعركة المستمرة ثم يعرض التثبيت. يعتمد التوفر على المتجر؛ إعادة التشغيل التلقائي غير مضمونة. قم بعمل نسخة احتياطية من بياناتك قبل التحديث الرئيسي. يتم تحديث نسخة التطوير بشكل منفصل. بعد تأكيد توفر التحديث، يجب تثبيته لمواصلة استخدام المتتبع.",
       "faq_q_32": "هل يمكنني تفعيل التنبيهات الصوتية؟",
-      "faq_a_32": "نعم، في الإعدادات → عام. اختر صوتًا وقم بتشغيل معاينة وقم بتمكين التنبيهات المتاحة بشكل منفصل للساحة والغزو والدفاع. ويعتمد كل تنبيه على التعرف على الحدث المقابل؛ ولا يحل محل إشعارات اللعبة.",
+      "faq_a_32": "نعم، في الإعدادات → الإشعارات. اختر صوتًا وقم بتشغيل معاينة وقم بتمكين التنبيهات المتاحة بشكل منفصل للساحة والغزو والدفاع. ويعتمد كل تنبيه على التعرف على الحدث المقابل؛ ولا يحل محل إشعارات اللعبة.",
       "faq_q_33": "لماذا سلاحي الرئيسي مفقود أو قديم؟",
       "faq_a_33": "السلاح المعروض يأتي من اليد النشطة في آخر حفظ للنسخة المقروءة، وليس التعرف المستمر على الشاشة. بعد أن تقوم اللعبة بحفظ تغيير المعدات، توقف عن التتبع وقم بتحديث شخصيات اللعبة. المعدات غير المعترف بها لا تزال غير متوفرة. يستخدم الاسم لغة كتالوج مدعومة، مع اللغة الإنجليزية كلغة احتياطية."
     },
@@ -916,7 +916,7 @@
       "faq_q_31": "How do application updates work?",
       "faq_a_31": "A Microsoft Store installation checks for updates through the Store. Once an update is confirmed, the tracker waits for an ongoing fight to finish and then offers installation. Availability depends on the Store; automatic restart is not guaranteed. Back up your data before a major update. The development version is updated separately. Once confirmed, the update is required to continue using the tracker.",
       "faq_q_32": "Can I enable sound alerts?",
-      "faq_a_32": "Yes, in Settings → General. Choose a sound, play a preview and enable the available alerts separately for arena, invasion and defense. Each alert depends on recognition of the corresponding event; it does not replace the game's notifications.",
+      "faq_a_32": "Yes, in Settings → Notifications. Choose a sound, play a preview and enable the available alerts separately for arena, invasion and defense. Each alert depends on recognition of the corresponding event; it does not replace the game's notifications.",
       "faq_q_33": "Why is my main weapon missing or outdated?",
       "faq_a_33": "The displayed weapon comes from the active hand in the last save copy read, not continuous screen recognition. After the game saves an equipment change, stop tracking and refresh the characters. Unrecognized equipment remains unavailable. The name uses a supported catalog language, with English as the fallback."
     },
@@ -984,7 +984,7 @@
       "faq_q_31": "¿Cómo funcionan las actualizaciones de la aplicación?",
       "faq_a_31": "Una instalación de Microsoft Store busca actualizaciones a través de la Tienda. Una vez que se confirma una actualización, el rastreador espera a que finalice una pelea en curso y luego ofrece la instalación. La disponibilidad depende de la Tienda; El reinicio automático no está garantizado. Haga una copia de seguridad de sus datos antes de una actualización importante. La versión de desarrollo se actualiza por separado. Una vez confirmada, la actualización es necesaria para seguir usando el tracker.",
       "faq_q_32": "¿Puedo habilitar alertas sonoras?",
-      "faq_a_32": "Sí, en Configuración → General. Elija un sonido, reproduzca una vista previa y habilite las alertas disponibles por separado para arena, invasión y defensa. Cada alerta depende del reconocimiento del evento correspondiente; no reemplaza las notificaciones del juego.",
+      "faq_a_32": "Sí, en Configuración → Notificaciones. Elija un sonido, reproduzca una vista previa y habilite las alertas disponibles por separado para arena, invasión y defensa. Cada alerta depende del reconocimiento del evento correspondiente; no reemplaza las notificaciones del juego.",
       "faq_q_33": "¿Por qué mi arma principal falta o está desactualizada?",
       "faq_a_33": "El arma mostrada proviene de la mano activa en la última copia guardada leída, no del reconocimiento continuo de pantalla. Después de que el juego guarde un cambio de equipo, deje de rastrear y actualice los personajes del juego. El equipo no reconocido sigue sin estar disponible. El nombre utiliza un idioma de catálogo admitido, con el inglés como alternativa."
     },
@@ -1052,7 +1052,7 @@
       "faq_q_31": "¿Cómo funcionan las actualizaciones de la aplicación?",
       "faq_a_31": "Una instalación de Microsoft Store busca actualizaciones a través de la Tienda. Una vez que se confirma una actualización, el rastreador espera a que finalice una pelea en curso y luego ofrece la instalación. La disponibilidad depende de la Tienda; El reinicio automático no está garantizado. Haga una copia de seguridad de sus datos antes de una actualización importante. La versión de desarrollo se actualiza por separado. Una vez confirmada, la actualización es necesaria para seguir usando el tracker.",
       "faq_q_32": "¿Puedo habilitar alertas sonoras?",
-      "faq_a_32": "Sí, en Configuración → General. Elija un sonido, reproduzca una vista previa y habilite las alertas disponibles por separado para arena, invasión y defensa. Cada alerta depende del reconocimiento del evento correspondiente; no reemplaza las notificaciones del juego.",
+      "faq_a_32": "Sí, en Configuración → Notificaciones. Elija un sonido, reproduzca una vista previa y habilite las alertas disponibles por separado para arena, invasión y defensa. Cada alerta depende del reconocimiento del evento correspondiente; no reemplaza las notificaciones del juego.",
       "faq_q_33": "¿Por qué mi arma principal falta o está desactualizada?",
       "faq_a_33": "El arma mostrada proviene de la mano activa en la última copia guardada leída, no del reconocimiento continuo de pantalla. Después de que el juego guarde un cambio de equipo, deja de rastrear y actualiza los personajes del juego. El equipo no reconocido sigue sin estar disponible. El nombre utiliza un idioma de catálogo admitido, con el inglés como alternativa."
     },
@@ -1120,7 +1120,7 @@
       "faq_q_31": "Hoe werken applicatie-updates?",
       "faq_a_31": "Een Microsoft Store-installatie controleert via de Store op updates. Zodra een update is bevestigd, wacht de tracker tot een doorlopend gevecht is afgelopen en biedt vervolgens de installatie aan. Beschikbaarheid is afhankelijk van de winkel; automatische herstart is niet gegarandeerd. Maak een back-up van uw gegevens vóór een grote update. De ontwikkelingsversie wordt afzonderlijk bijgewerkt. Zodra de update is bevestigd, moet je deze installeren om de tracker te blijven gebruiken.",
       "faq_q_32": "Kan ik geluidswaarschuwingen inschakelen?",
-      "faq_a_32": "Ja, in Instellingen → Algemeen. Kies een geluid, speel een preview af en schakel de beschikbare waarschuwingen afzonderlijk in voor arena, invasie en verdediging. Elke waarschuwing is afhankelijk van de herkenning van de bijbehorende gebeurtenis; het vervangt de meldingen van het spel niet.",
+      "faq_a_32": "Ja, in Instellingen → Meldingen. Kies een geluid, speel een preview af en schakel de beschikbare waarschuwingen afzonderlijk in voor arena, invasie en verdediging. Elke waarschuwing is afhankelijk van de herkenning van de bijbehorende gebeurtenis; het vervangt de meldingen van het spel niet.",
       "faq_q_33": "Waarom ontbreekt mijn hoofdwapen of is het verouderd?",
       "faq_a_33": "Het weergegeven wapen is afkomstig van de actieve hand in de laatste opgeslagen kopie die is gelezen, en niet van continue schermherkenning. Nadat het spel een uitrustingswijziging heeft opgeslagen, stopt u met het volgen en vernieuwt u de spelkarakters. Niet-herkende apparatuur blijft onbeschikbaar. De naam gebruikt een ondersteunde catalogustaal, met Engels als alternatief."
     },
@@ -1188,7 +1188,7 @@
       "faq_q_31": "Uygulama güncellemeleri nasıl çalışır?",
       "faq_a_31": "Microsoft Store kurulumu, Mağaza aracılığıyla güncellemeleri kontrol eder. Bir güncelleme onaylandıktan sonra izleyici, devam eden mücadelenin bitmesini bekler ve ardından kurulum teklifinde bulunur. Stok durumu Mağazaya bağlıdır; otomatik yeniden başlatma garanti edilmez. Büyük bir güncellemeden önce verilerinizi yedekleyin. Geliştirme sürümü ayrı olarak güncellenir. Güncelleme doğrulandıktan sonra takip uygulamasını kullanmaya devam etmek için yüklenmesi gerekir.",
       "faq_q_32": "Sesli uyarıları etkinleştirebilir miyim?",
-      "faq_a_32": "Evet, Ayarlar → Genel'te. Bir ses seçin, bir önizleme oynatın ve arena, istila ve savunma için ayrı ayrı mevcut uyarıları etkinleştirin. Her uyarı ilgili olayın tanınmasına bağlıdır; oyunun bildirimlerinin yerini almaz.",
+      "faq_a_32": "Evet, Ayarlar → Bildirimler'de. Bir ses seçin, bir önizleme oynatın ve arena, istila ve savunma için ayrı ayrı mevcut uyarıları etkinleştirin. Her uyarı ilgili olayın tanınmasına bağlıdır; oyunun bildirimlerinin yerini almaz.",
       "faq_q_33": "Ana silahım neden eksik veya güncelliğini yitirmiş?",
       "faq_a_33": "Görüntülenen silah, sürekli ekran tanımadan değil, son kaydedilen kopya okumasındaki aktif elden gelir. Oyun bir ekipman değişikliğini kaydettikten sonra izlemeyi bırakın ve oyun karakterlerini yenileyin. Tanınmayan ekipman kullanılamaz durumda kalır. Ad, İngilizce'nin geri dönüş olduğu desteklenen bir katalog dilini kullanıyor."
     },
@@ -1256,7 +1256,7 @@
       "faq_q_31": "Як працюють оновлення програми?",
       "faq_a_31": "Інсталяція Microsoft Store перевіряє наявність оновлень через магазин. Після підтвердження оновлення трекер чекає завершення поточного бою, а потім пропонує встановлення. Наявність залежить від магазину; автоматичний перезапуск не гарантується. Зробіть резервну копію даних перед великим оновленням. Версія розробки оновлюється окремо. Після підтвердження оновлення потрібно встановити, щоб продовжити користуватися трекером.",
       "faq_q_32": "Чи можу я увімкнути звукові сповіщення?",
-      "faq_a_32": "Так, у Налаштуваннях → Загальне. Виберіть звук, відтворіть попередній перегляд і ввімкніть доступні сповіщення окремо для арени, вторгнення та захисту. Кожне сповіщення залежить від розпізнавання відповідної події; воно не замінює сповіщення гри.",
+      "faq_a_32": "Так, у Налаштуваннях → Сповіщення. Виберіть звук, відтворіть попередній перегляд і ввімкніть доступні сповіщення окремо для арени, вторгнення та захисту. Кожне сповіщення залежить від розпізнавання відповідної події; воно не замінює сповіщення гри.",
       "faq_q_33": "Чому моя основна зброя відсутня або застаріла?",
       "faq_a_33": "Відображена зброя походить від активної руки в останньому збереженому читанні, а не безперервне розпізнавання екрана. Після того, як гра збереже зміну обладнання, припиніть відстеження та оновіть ігрових персонажів. Нерозпізнане обладнання залишається недоступним. У назві використовується підтримувана мова каталогу з англійською як резервною."
     },
@@ -1324,7 +1324,7 @@
       "faq_q_31": "Jak fungují aktualizace aplikací?",
       "faq_a_31": "Instalace Microsoft Store zkontroluje aktualizace prostřednictvím obchodu. Jakmile je aktualizace potvrzena, sledovač počká na dokončení probíhajícího boje a poté nabídne instalaci. Dostupnost závisí na Obchodě; automatický restart není zaručen. Před velkou aktualizací zálohujte svá data. Vývojová verze se aktualizuje samostatně. Po potvrzení je aktualizace nutná, abyste mohli tracker dále používat.",
       "faq_q_32": "Mohu povolit zvuková upozornění?",
-      "faq_a_32": "Ano, v Nastavení → Obecné. Vyberte zvuk, přehrajte ukázku a povolte dostupné výstrahy zvlášť pro arénu, invazi a obranu. Každá výstraha závisí na rozpoznání odpovídající události; nenahrazuje notifikace hry.",
+      "faq_a_32": "Ano, v Nastavení → Oznámení. Vyberte zvuk, přehrajte ukázku a povolte dostupné výstrahy zvlášť pro arénu, invazi a obranu. Každá výstraha závisí na rozpoznání odpovídající události; nenahrazuje notifikace hry.",
       "faq_q_33": "Proč moje hlavní zbraň chybí nebo je zastaralá?",
       "faq_a_33": "Zobrazená zbraň pochází z aktivní ruky při posledním čtení uložené kopie, nikoli z nepřetržitého rozpoznávání obrazovky. Poté, co hra uloží změnu vybavení, zastavte sledování a obnovte herní postavy. Nerozpoznané zařízení zůstává nedostupné. Název používá podporovaný jazyk katalogu s angličtinou jako záložním řešením."
     },
@@ -1392,7 +1392,7 @@
       "faq_q_31": "Cum funcționează actualizările aplicației?",
       "faq_a_31": "O instalare Microsoft Store verifică actualizările prin Magazin. Odată ce o actualizare este confirmată, trackerul așteaptă să se termine o luptă în curs și apoi oferă instalarea. Disponibilitatea depinde de Magazin; repornirea automată nu este garantată. Faceți o copie de rezervă a datelor înainte de o actualizare majoră. Versiunea de dezvoltare este actualizată separat. După confirmare, actualizarea este necesară pentru a continua să folosiți trackerul.",
       "faq_q_32": "Pot activa alertele sonore?",
-      "faq_a_32": "Da, în Setări → General. Alegeți un sunet, redați o previzualizare și activați alertele disponibile separat pentru arenă, invazie și apărare. Fiecare alertă depinde de recunoașterea evenimentului corespunzător; nu înlocuiește notificările jocului.",
+      "faq_a_32": "Da, în Setări → Notificări. Alegeți un sunet, redați o previzualizare și activați alertele disponibile separat pentru arenă, invazie și apărare. Fiecare alertă depinde de recunoașterea evenimentului corespunzător; nu înlocuiește notificările jocului.",
       "faq_q_33": "De ce arma mea principală lipsește sau este învechită?",
       "faq_a_33": "Arma afișată provine din mâna activă în ultima copie salvată citită, nu recunoașterea continuă a ecranului. După ce jocul salvează o schimbare de echipament, opriți urmărirea și reîmprospătați personajele jocului. Echipamentul nerecunoscut rămâne indisponibil. Numele folosește o limbă de catalog acceptată, cu engleza ca alternativă."
     },
@@ -1460,7 +1460,7 @@
       "faq_q_31": "Hogyan működnek az alkalmazásfrissítések?",
       "faq_a_31": "A Microsoft Store telepítése az Áruházban keres frissítéseket. A frissítés megerősítése után a nyomkövető megvárja a folyamatban lévő küzdelem befejezését, majd felajánlja a telepítést. Az elérhetőség az Áruháztól függ; az automatikus újraindítás nem garantált. A nagyobb frissítés előtt készítsen biztonsági másolatot adatairól. A fejlesztői verziót külön frissítjük. A frissítés megerősítése után a tracker további használatához telepíteni kell azt.",
       "faq_q_32": "Engedélyezhetem a hangjelzéseket?",
-      "faq_a_32": "Igen, a Beállítások → Általános menüpontban. Válasszon egy hangot, játsszon le egy előnézetet, és külön engedélyezze az elérhető riasztásokat az arénához, az invázióhoz és a védelemhez. Minden riasztás a megfelelő esemény felismerésétől függ; nem helyettesíti a játék értesítéseit.",
+      "faq_a_32": "Igen, a Beállítások → Értesítések menüpontban. Válasszon egy hangot, játsszon le egy előnézetet, és külön engedélyezze az elérhető riasztásokat az arénához, az invázióhoz és a védelemhez. Minden riasztás a megfelelő esemény felismerésétől függ; nem helyettesíti a játék értesítéseit.",
       "faq_q_33": "Miért hiányzik vagy elavult a fő fegyverem?",
       "faq_a_33": "A megjelenített fegyver az utolsó mentési példány aktív leosztásából származik, nem pedig a folyamatos képernyőfelismerés. Miután a játék elmentette a felszerelésmódosítást, állítsa le a követést, és frissítse a játék karaktereit. A fel nem ismert berendezések továbbra sem állnak rendelkezésre. A név egy támogatott katalógusnyelvet használ, tartalékként az angolt."
     },
@@ -1528,7 +1528,7 @@
       "faq_q_31": "Πώς λειτουργούν οι ενημερώσεις εφαρμογών;",
       "faq_a_31": "Μια εγκατάσταση του Microsoft Store ελέγχει για ενημερώσεις μέσω του Store. Μόλις επιβεβαιωθεί μια ενημέρωση, ο ιχνηλάτης περιμένει να ολοκληρωθεί ένας συνεχιζόμενος αγώνας και στη συνέχεια προσφέρει την εγκατάσταση. Η διαθεσιμότητα εξαρτάται από το Κατάστημα. η αυτόματη επανεκκίνηση δεν είναι εγγυημένη. Δημιουργήστε αντίγραφα ασφαλείας των δεδομένων σας πριν από μια σημαντική ενημέρωση. Η έκδοση ανάπτυξης ενημερώνεται ξεχωριστά. Μόλις επιβεβαιωθεί η ενημέρωση, απαιτείται εγκατάστασή της για να συνεχίσετε να χρησιμοποιείτε το tracker.",
       "faq_q_32": "Μπορώ να ενεργοποιήσω τις ηχητικές ειδοποιήσεις;",
-      "faq_a_32": "Ναι, στις Ρυθμίσεις → Γενικά. Επιλέξτε έναν ήχο, παίξτε μια προεπισκόπηση και ενεργοποιήστε τις διαθέσιμες ειδοποιήσεις ξεχωριστά για αρένα, εισβολή και άμυνα. Κάθε ειδοποίηση εξαρτάται από την αναγνώριση του αντίστοιχου συμβάντος. δεν αντικαθιστά τις ειδοποιήσεις του παιχνιδιού.",
+      "faq_a_32": "Ναι, στις Ρυθμίσεις → Ειδοποιήσεις. Επιλέξτε έναν ήχο, παίξτε μια προεπισκόπηση και ενεργοποιήστε τις διαθέσιμες ειδοποιήσεις ξεχωριστά για αρένα, εισβολή και άμυνα. Κάθε ειδοποίηση εξαρτάται από την αναγνώριση του αντίστοιχου συμβάντος. δεν αντικαθιστά τις ειδοποιήσεις του παιχνιδιού.",
       "faq_q_33": "Γιατί το κύριο όπλο μου λείπει ή είναι ξεπερασμένο;",
       "faq_a_33": "Το εμφανιζόμενο όπλο προέρχεται από το ενεργό χέρι στην τελευταία ανάγνωση αντιγράφου αποθήκευσης και όχι από τη συνεχή αναγνώριση οθόνης. Αφού το παιχνίδι αποθηκεύσει μια αλλαγή εξοπλισμού, σταματήστε την παρακολούθηση και ανανεώστε τους χαρακτήρες του παιχνιδιού. Ο μη αναγνωρισμένος εξοπλισμός παραμένει μη διαθέσιμος. Το όνομα χρησιμοποιεί μια υποστηριζόμενη γλώσσα καταλόγου, με τα Αγγλικά ως εναλλακτική."
     },
@@ -1596,7 +1596,7 @@
       "faq_q_31": "Bagaimana cara kerja pembaruan aplikasi?",
       "faq_a_31": "Penginstalan Microsoft Store memeriksa pembaruan melalui Store. Setelah pembaruan dikonfirmasi, pelacak menunggu pertarungan yang sedang berlangsung selesai dan kemudian menawarkan instalasi. Ketersediaan tergantung pada Toko; restart otomatis tidak dijamin. Cadangkan data Anda sebelum pembaruan besar. Versi pengembangan diperbarui secara terpisah. Setelah pembaruan dikonfirmasi tersedia, pembaruan harus dipasang untuk terus menggunakan tracker.",
       "faq_q_32": "Bisakah saya mengaktifkan peringatan suara?",
-      "faq_a_32": "Ya, di Pengaturan → Umum. Pilih suara, putar pratinjau, dan aktifkan peringatan yang tersedia secara terpisah untuk arena, invasi, dan pertahanan. Setiap peringatan bergantung pada pengenalan peristiwa terkait; itu tidak menggantikan notifikasi game.",
+      "faq_a_32": "Ya, di Pengaturan → Notifikasi. Pilih suara, putar pratinjau, dan aktifkan peringatan yang tersedia secara terpisah untuk arena, invasi, dan pertahanan. Setiap peringatan bergantung pada pengenalan peristiwa terkait; itu tidak menggantikan notifikasi game.",
       "faq_q_33": "Mengapa senjata utama saya hilang atau ketinggalan jaman?",
       "faq_a_33": "Senjata yang ditampilkan berasal dari tangan aktif pada salinan penyimpanan terakhir yang dibaca, bukan pengenalan layar terus menerus. Setelah game menyimpan pergantian peralatan, hentikan pelacakan dan segarkan karakter game. Peralatan yang tidak dikenali tetap tidak tersedia. Nama tersebut menggunakan bahasa katalog yang didukung, dengan bahasa Inggris sebagai penggantinya."
     },
@@ -1664,7 +1664,7 @@
       "faq_q_31": "Cập nhật ứng dụng hoạt động như thế nào?",
       "faq_a_31": "Cài đặt Microsoft Store sẽ kiểm tra các bản cập nhật thông qua Store. Sau khi bản cập nhật được xác nhận, trình theo dõi sẽ đợi cuộc chiến đang diễn ra kết thúc rồi mới đưa ra cài đặt. Tính khả dụng tùy thuộc vào Cửa hàng; tự động khởi động lại không được đảm bảo. Sao lưu dữ liệu của bạn trước khi có bản cập nhật lớn. Phiên bản phát triển được cập nhật riêng. Sau khi xác nhận có bản cập nhật, bạn phải cập nhật để tiếp tục sử dụng tracker.",
       "faq_q_32": "Tôi có thể bật cảnh báo âm thanh không?",
-      "faq_a_32": "Có, trong Cài đặt → Chung. Chọn âm thanh, phát bản xem trước và bật các cảnh báo có sẵn riêng biệt cho đấu trường, cuộc xâm lược và phòng thủ. Mỗi cảnh báo phụ thuộc vào việc nhận biết sự kiện tương ứng; nó không thay thế các thông báo của trò chơi.",
+      "faq_a_32": "Có, trong Cài đặt → Thông báo. Chọn âm thanh, phát bản xem trước và bật các cảnh báo có sẵn riêng biệt cho đấu trường, cuộc xâm lược và phòng thủ. Mỗi cảnh báo phụ thuộc vào việc nhận biết sự kiện tương ứng; nó không thay thế các thông báo của trò chơi.",
       "faq_q_33": "Tại sao vũ khí chính của tôi bị thiếu hoặc lỗi thời?",
       "faq_a_33": "Vũ khí được hiển thị đến từ bàn tay đang hoạt động trong lần đọc bản sao lưu cuối cùng, không phải nhận dạng màn hình liên tục. Sau khi trò chơi lưu thay đổi trang bị, hãy dừng theo dõi và làm mới nhân vật trong trò chơi. Thiết bị không được công nhận vẫn không có sẵn. Tên sử dụng ngôn ngữ danh mục được hỗ trợ, với tiếng Anh là ngôn ngữ dự phòng."
     },
@@ -1732,7 +1732,7 @@
       "faq_q_31": "एप्लिकेशन अपडेट कैसे काम करते हैं?",
       "faq_a_31": "Microsoft Store इंस्टॉलेशन स्टोर के माध्यम से अपडेट की जाँच करता है। एक बार अपडेट की पुष्टि हो जाने के बाद, ट्रैकर चल रही लड़ाई खत्म होने का इंतजार करता है और फिर इंस्टॉलेशन की पेशकश करता है। उपलब्धता स्टोर पर निर्भर करती है; स्वचालित पुनरारंभ की गारंटी नहीं है. किसी बड़े अपडेट से पहले अपने डेटा का बैकअप लें। विकास संस्करण अलग से अद्यतन किया जाता है. अपडेट उपलब्ध होने की पुष्टि के बाद, ट्रैकर का उपयोग जारी रखने के लिए अपडेट इंस्टॉल करना आवश्यक है।",
       "faq_q_32": "क्या मैं ध्वनि अलर्ट सक्षम कर सकता हूँ?",
-      "faq_a_32": "हां, सेटिंग्स → सामान्य में। एक ध्वनि चुनें, एक पूर्वावलोकन चलाएं और क्षेत्र, आक्रमण और रक्षा के लिए अलग से उपलब्ध अलर्ट सक्षम करें। प्रत्येक चेतावनी संबंधित घटना की पहचान पर निर्भर करती है; यह गेम की सूचनाओं को प्रतिस्थापित नहीं करता है.",
+      "faq_a_32": "हां, सेटिंग्स → सूचनाएँ में। एक ध्वनि चुनें, एक पूर्वावलोकन चलाएं और क्षेत्र, आक्रमण और रक्षा के लिए अलग से उपलब्ध अलर्ट सक्षम करें। प्रत्येक चेतावनी संबंधित घटना की पहचान पर निर्भर करती है; यह गेम की सूचनाओं को प्रतिस्थापित नहीं करता है.",
       "faq_q_33": "मेरा मुख्य हथियार गुम या पुराना क्यों है?",
       "faq_a_33": "प्रदर्शित हथियार अंतिम सेव कॉपी रीड में सक्रिय हाथ से आता है, निरंतर स्क्रीन पहचान से नहीं। गेम द्वारा उपकरण परिवर्तन सहेजने के बाद, ट्रैकिंग बंद करें और गेम पात्रों को रीफ्रेश करें। गैर-मान्यताप्राप्त उपकरण अनुपलब्ध रहते हैं. नाम एक समर्थित कैटलॉग भाषा का उपयोग करता है, जिसका फ़ॉलबैक अंग्रेजी है।"
     },
@@ -1800,7 +1800,7 @@
       "faq_q_31": "Hur fungerar programuppdateringar?",
       "faq_a_31": "En Microsoft Store-installation söker efter uppdateringar via Store. När en uppdatering har bekräftats väntar spåraren på att en pågående kamp ska avslutas och erbjuder sedan installation. Tillgänglighet beror på butiken; automatisk omstart kan inte garanteras. Säkerhetskopiera dina data innan en större uppdatering. Utvecklingsversionen uppdateras separat. När uppdateringen har bekräftats måste den installeras för att fortsätta använda trackern.",
       "faq_q_32": "Kan jag aktivera ljudvarningar?",
-      "faq_a_32": "Ja, i Inställningar → Allmänt. Välj ett ljud, spela en förhandsvisning och aktivera de tillgängliga varningarna separat för arena, invasion och försvar. Varje varning beror på att den motsvarande händelsen identifieras; det ersätter inte spelets aviseringar.",
+      "faq_a_32": "Ja, i Inställningar → Aviseringar. Välj ett ljud, spela en förhandsvisning och aktivera de tillgängliga varningarna separat för arena, invasion och försvar. Varje varning beror på att den motsvarande händelsen identifieras; det ersätter inte spelets aviseringar.",
       "faq_q_33": "Varför saknas mitt huvudvapen eller är föråldrat?",
       "faq_a_33": "Det visade vapnet kommer från den aktiva handen i den senaste sparade kopian som lästes, inte kontinuerlig skärmigenkänning. När spelet har sparat en utrustningsbyte, sluta spåra och uppdatera spelkaraktärerna. Okänd utrustning förblir otillgänglig. Namnet använder ett katalogspråk som stöds, med engelska som reserv."
     },
@@ -1868,7 +1868,7 @@
       "faq_q_31": "Hvordan fungerer applikationsopdateringer?",
       "faq_a_31": "En Microsoft Store-installation søger efter opdateringer via butikken. Når en opdatering er bekræftet, venter trackeren på, at en igangværende kamp er færdig og tilbyder derefter installation. Tilgængelighed afhænger af butikken; automatisk genstart er ikke garanteret. Sikkerhedskopier dine data før en større opdatering. Udviklingsversionen opdateres separat. Når opdateringen er bekræftet, skal den installeres for at fortsætte med at bruge trackeren.",
       "faq_q_32": "Kan jeg aktivere lydadvarsler?",
-      "faq_a_32": "Ja, i Indstillinger → Generelt. Vælg en lyd, afspil en forhåndsvisning og aktiver de tilgængelige alarmer separat for arena, invasion og forsvar. Hver advarsel afhænger af genkendelse af den tilsvarende hændelse; det erstatter ikke spillets meddelelser.",
+      "faq_a_32": "Ja, i Indstillinger → Notifikationer. Vælg en lyd, afspil en forhåndsvisning og aktiver de tilgængelige alarmer separat for arena, invasion og forsvar. Hver advarsel afhænger af genkendelse af den tilsvarende hændelse; det erstatter ikke spillets meddelelser.",
       "faq_q_33": "Hvorfor mangler mit hovedvåben eller er forældet?",
       "faq_a_33": "Det viste våben kommer fra den aktive hånd i den sidste gemte kopi læst, ikke kontinuerlig skærmgenkendelse. Når spillet har gemt et udstyrsskift, skal du stoppe med at spore og opdatere spilfigurerne. Ugenkendt udstyr forbliver utilgængeligt. Navnet bruger et understøttet katalogsprog, med engelsk som reserve."
     },
@@ -1936,7 +1936,7 @@
       "faq_q_31": "Hvordan fungerer applikasjonsoppdateringer?",
       "faq_a_31": "En Microsoft Store-installasjon ser etter oppdateringer gjennom Store. Når en oppdatering er bekreftet, venter trackeren på at en pågående kamp skal fullføres og tilbyr deretter installasjon. Tilgjengelighet avhenger av butikken; automatisk omstart er ikke garantert. Sikkerhetskopier dataene dine før en større oppdatering. Utviklingsversjonen oppdateres separat. Når oppdateringen er bekreftet, må den installeres for å fortsette å bruke trackeren.",
       "faq_q_32": "Kan jeg aktivere lydvarsler?",
-      "faq_a_32": "Ja, i Innstillinger → Generelt. Velg en lyd, spill av en forhåndsvisning og aktiver de tilgjengelige varslene separat for arena, invasjon og forsvar. Hvert varsel avhenger av gjenkjennelse av den tilsvarende hendelsen; det erstatter ikke spillets varsler.",
+      "faq_a_32": "Ja, i Innstillinger → Varsler. Velg en lyd, spill av en forhåndsvisning og aktiver de tilgjengelige varslene separat for arena, invasjon og forsvar. Hvert varsel avhenger av gjenkjennelse av den tilsvarende hendelsen; det erstatter ikke spillets varsler.",
       "faq_q_33": "Hvorfor mangler hovedvåpenet mitt eller er utdatert?",
       "faq_a_33": "Det viste våpenet kommer fra den aktive hånden i den siste lagrede kopien som ble lest, ikke kontinuerlig skjermgjenkjenning. Etter at spillet har lagret en utstyrsendring, stopp sporingen og oppdater spillkarakterene. Ukjent utstyr forblir utilgjengelig. Navnet bruker et støttet katalogspråk, med engelsk som reserve."
     },
@@ -2004,7 +2004,7 @@
       "faq_q_31": "Kuinka sovelluspäivitykset toimivat?",
       "faq_a_31": "Microsoft Store -asennus tarkistaa päivitykset Storen kautta. Kun päivitys on vahvistettu, seurantalaite odottaa jatkuvan taistelun päättymistä ja tarjoaa sitten asennuksen. Saatavuus riippuu Kaupasta; automaattista uudelleenkäynnistystä ei taata. Varmuuskopioi tietosi ennen suurta päivitystä. Kehitysversio päivitetään erikseen. Kun päivitys on vahvistettu, se on asennettava, jotta seurantasovelluksen käyttöä voi jatkaa.",
       "faq_q_32": "Voinko ottaa äänihälytykset käyttöön?",
-      "faq_a_32": "Kyllä, kohdassa Asetukset → Yleistä. Valitse ääni, toista esikatselu ja ota käyttöön saatavilla olevat hälytykset erikseen areenalle, hyökkäykselle ja puolustukselle. Jokainen hälytys riippuu vastaavan tapahtuman tunnistamisesta; se ei korvaa pelin ilmoituksia.",
+      "faq_a_32": "Kyllä, kohdassa Asetukset → Ilmoitukset. Valitse ääni, toista esikatselu ja ota käyttöön saatavilla olevat hälytykset erikseen areenalle, hyökkäykselle ja puolustukselle. Jokainen hälytys riippuu vastaavan tapahtuman tunnistamisesta; se ei korvaa pelin ilmoituksia.",
       "faq_q_33": "Miksi pääaseeni puuttuu tai on vanhentunut?",
       "faq_a_33": "Näytetty ase tulee aktiivisesta kädestä viimeksi luetussa tallennuskopiossa, ei jatkuvasta näytöntunnistuksesta. Kun peli on tallentanut varustemuutoksen, lopeta seuraaminen ja päivitä pelihahmot. Tunnistamattomat laitteet eivät ole käytettävissä. Nimessä käytetään tuettua luettelokieltä, ja vaihtoehtona on englanti."
     },
@@ -2072,7 +2072,7 @@
       "faq_q_31": "Como funcionam as atualizações das aplicações?",
       "faq_a_31": "Uma instalação da Microsoft Store verifica as atualizações através da Store. Assim que uma atualização é confirmada, o rastreador aguarda o fim de uma luta em curso e, em seguida, oferece a instalação. A disponibilidade depende da Loja; o reinício automático não é garantido. Faça uma cópia de segurança dos seus dados antes de uma atualização importante. A versão de desenvolvimento é atualizada em separado. Após a confirmação, a atualização é necessária para continuar a utilizar o tracker.",
       "faq_q_32": "Posso ativar os alertas sonoros?",
-      "faq_a_32": "Sim, em Definições → Geral. Escolha um som, reproduza uma pré-visualização e ative os alertas disponíveis em separado para arena, invasão e defesa. Cada alerta depende do reconhecimento do evento correspondente; não substitui as notificações do jogo.",
+      "faq_a_32": "Sim, em Definições → Notificações. Escolha um som, reproduza uma pré-visualização e ative os alertas disponíveis em separado para arena, invasão e defesa. Cada alerta depende do reconhecimento do evento correspondente; não substitui as notificações do jogo.",
       "faq_q_33": "Porque é que a minha arma principal está em falta ou desatualizada?",
       "faq_a_33": "A arma apresentada vem da mão ativa na última cópia guardada lida, e não do reconhecimento contínuo do ecrã. Assim que o jogo guardar uma mudança de equipamento, pare de rastrear e atualize as personagens do jogo. Os equipamentos não reconhecidos permanecem indisponíveis. O nome utiliza um idioma de catálogo compatível, com o inglês como substituto."
     }

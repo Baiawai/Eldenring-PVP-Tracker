@@ -67,6 +67,20 @@ class ErrorReportsTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM pending').fetchone()[0], 0)
         self.assertFalse(error_reports.enabled())
 
+    def test_fixed_diagnostics_keep_distinct_causes_without_changing_other_deduplication(self):
+        for message in ('diagnostic=browser:uncaught source=app.js line=42',
+                        'diagnostic=browser:uncaught source=app.js line=42',
+                        'diagnostic=browser:unhandled_rejection',
+                        'diagnostic=browser:uncaught source=app.js line=43'):
+            error_reports._enqueue(error_reports._payload('application', 'browser', RuntimeError(message)))
+        with closing(sqlite3.connect(self.path)) as db:
+            rows = db.execute('SELECT payload FROM pending').fetchall()
+        self.assertEqual(len(rows), 3)
+        details = [json.loads(row[0])['details'] for row in rows]
+        self.assertTrue(any('browser:unhandled_rejection' in item for item in details))
+        self.assertTrue(any('line=42' in item for item in details))
+        self.assertTrue(any('line=43' in item for item in details))
+
     def test_queue_is_bounded(self):
         for status in range(100, 100 + error_reports.MAX_PENDING + 5):
             error_reports._enqueue(error_reports._payload('steam_login', 'http', status=status))

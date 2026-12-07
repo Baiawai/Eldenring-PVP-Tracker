@@ -1,5 +1,6 @@
 from contextlib import closing
 import base64
+from dataclasses import replace
 import io
 from pathlib import Path
 import sqlite3
@@ -69,6 +70,65 @@ class CharacterProfilesTest(unittest.TestCase):
         self.assertEqual(result['characters'][0]['candidates'], [])
         self.assertFalse(result['legacy_association_required'])
         self.assertEqual(self.path.read_bytes(), before)
+
+    def test_conflicting_save_names_require_confirmation_of_the_exact_pair(self):
+        original = save(character())
+        ident = profiles.select(self.path, original, 0)
+        first = save(replace(character(), summary_name='Autre nom'))
+        def candidate(summary):
+            return profiles.observe(self.path, summary)['characters'][0]['candidates'][0]['match']
+
+        # A stale menu with a newer name must not identify an old slot merely
+        # because the slot still has the stored profile's name.
+        self.assertEqual(candidate(first), 'ambiguous')
+        with self.assertRaisesRegex(profiles.CharacterProfileError, 'confirmation_required'):
+            profiles.select(self.path, first, 0, existing_id=ident)
+        self.assertEqual(profiles.select(self.path, first, 0, existing_id=ident,
+                                         confirm_ambiguous=True), ident)
+        self.assertEqual(candidate(first), 'consistent_unverified')
+        second = save(replace(character(), summary_name='Un autre nom'))
+        self.assertEqual(candidate(second), 'ambiguous')
+        with self.assertRaisesRegex(profiles.CharacterProfileError, 'confirmation_required'):
+            profiles.select(self.path, second, 0, existing_id=ident)
+        self.assertEqual(profiles.select(self.path, second, 0, existing_id=ident,
+                                         confirm_ambiguous=True), ident)
+        self.assertEqual(candidate(second), 'consistent_unverified')
+        self.assertEqual(candidate(first), 'ambiguous')
+
+        # The confirmation also covers both values, not just the menu name.
+        changed_slot = save(replace(character(name='Nom modifié'), summary_name='Un autre nom'))
+        self.assertEqual(candidate(changed_slot), 'ambiguous')
+
+        # Once the two save records agree again, discard the acknowledgement;
+        # a later recurrence of the same disagreement must be confirmed again.
+        self.assertEqual(profiles.select(self.path, original, 0, existing_id=ident), ident)
+        self.assertNotIn('name_mismatch_ack', profiles.selected(self.path))
+        self.assertEqual(candidate(second), 'ambiguous')
+
+    def test_legacy_auto_match_refuses_name_conflict_without_ignoring_other_slots(self):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('UPDATE tabel_user SET name=?,userLevel=?,victory=?,combats=?',
+                       (encrypt('Joueur fictif'), encrypt('50'), encrypt('1'), encrypt('1')))
+        conflict = save(replace(character(), summary_name='Autre nom'))
+        self.assertIsNone(profiles.legacy_unique_slot(self.path, conflict))
+        with self.assertRaisesRegex(profiles.CharacterProfileError, 'legacy_auto_match_changed'):
+            profiles.select(self.path, conflict, 0, associate_legacy=True, automatic_legacy=True)
+        self.assertIsNone(profiles.selected(self.path))
+        # A conflicting duplicate still prevents a different, consistent slot
+        # from appearing to be a unique legacy match.
+        duplicate = save(character(), replace(character(slot=1), summary_name='Autre nom'))
+        self.assertIsNone(profiles.legacy_unique_slot(self.path, duplicate))
+
+    def test_historical_avatar_preview_never_guesses_a_conflicting_name(self):
+        image = jpeg()
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('UPDATE tabel_user SET name=?,base64=?,userLevel=? WHERE id=1',
+                       (encrypt('Joueur fictif'), encrypt(image), encrypt('50')))
+        conflict = save(replace(character(), summary_name='Autre nom'))
+        self.assertEqual(profiles.avatar_previews(self.path, conflict), {})
+        self.assertEqual(profiles.avatar_previews(self.path, save(character())), {0: image})
+        duplicate = save(character(), replace(character(slot=1), summary_name='Autre nom'))
+        self.assertEqual(profiles.avatar_previews(self.path, duplicate), {})
 
     def test_local_rename_proof_and_stats_work_without_public_protocol(self):
         from application import character_stats

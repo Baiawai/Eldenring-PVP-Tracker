@@ -48,6 +48,12 @@ class SteamPeerCommandLoopTests(unittest.TestCase):
     def test_etw_start_stop_is_idempotent(self):
         self.run_case('start-stop', self.etw_harness)
 
+    def test_event_thread_state_tracks_start_and_return_without_changing_running(self):
+        self.run_case('event-thread-return', self.etw_harness)
+
+    def test_event_thread_failure_is_recorded_and_propagated(self):
+        self.run_case('event-thread-failed', self.etw_harness)
+
     def run_case(self, scenario, harness=None):
         result = subprocess.run([str(harness or self.harness), scenario], capture_output=True, text=True,
                                 errors='replace', timeout=10)

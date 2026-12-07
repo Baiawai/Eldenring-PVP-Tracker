@@ -1,3 +1,11 @@
+// Older cached templates may not include the early diagnostics script yet.
+(function () {
+    if (window.trackerBrowserDiagnosticsReady || document.querySelector('script[src*="/browser-diagnostics.js"]')) return;
+    const script = document.createElement('script');
+    script.src = '/static/browser-diagnostics.js';
+    document.head.appendChild(script);
+})();
+
 // Load the current notification styles even when the server cached an older template.
 ['sidebar-notifications.css', 'event-banners.css', 'sidebar-minimal-grace.css', 'character-data-scope.css'].forEach(function (filename) {
     const path = '/static/' + filename;
@@ -113,6 +121,58 @@
     else mount();
 })();
 
+// Add shortcut actions even when the running server has an older cached template.
+(function () {
+    const settings = document.querySelector('.contente_settings[setting="0"]');
+    if (!settings || settings.querySelector('#shortcut_desktop')) return;
+    const tr = (key, fallback) => window.uiT ? window.uiT(key, fallback) : fallback;
+    const messages = {
+        created:['shortcut_created', 'Raccourci créé.'],
+        already_available:['shortcut_already_available', 'L’application est déjà disponible dans le menu Démarrer.'],
+        already_exists:['shortcut_already_exists', 'Un fichier portant ce nom existe déjà.'],
+        unavailable:['shortcut_unavailable', 'Cette option n’est pas disponible sur cet appareil.'],
+        failed:['shortcut_error', 'Impossible de créer le raccourci. Réessayez.']
+    };
+    const actions = [
+        {target:'desktop', label:'shortcut_desktop_label', fallback:'Raccourci sur le bureau'},
+        {target:'start_menu', label:'shortcut_start_menu_label', fallback:'Raccourci dans le menu Démarrer'}
+    ];
+    actions.forEach(function (action) {
+        const row = document.createElement('div'); row.className = 'form_single shortcut-setting';
+        const label = document.createElement('span'); label.className = 'form_single_left'; label.id = 'shortcut_' + action.target + '_label';
+        const right = document.createElement('div'); right.className = 'form_single_right';
+        const button = document.createElement('button'); button.type = 'button'; button.id = 'shortcut_' + action.target;
+        button.setAttribute('aria-labelledby', label.id + ' ' + button.id);
+        const status = document.createElement('span'); status.id = button.id + '_status'; status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+        button.setAttribute('aria-describedby', status.id);
+        right.append(button, status); row.append(label, right); settings.appendChild(row);
+        action.labelElement = label; action.button = button; action.statusElement = status; action.result = null; action.busy = false;
+        button.addEventListener('click', async function () {
+            if (action.busy) return;
+            action.busy = true; action.result = null; render();
+            try {
+                const response = await fetch('/shortcuts', {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body:JSON.stringify({target:action.target})});
+                const data = await response.json().catch(() => ({}));
+                if (response.ok && data.ok === true && (data.status === 'created' || data.status === 'already_available')) action.result = data.status;
+                else if (data.error === 'already_exists' || data.error === 'unavailable') action.result = data.error;
+                else action.result = response.status === 404 ? 'unavailable' : 'failed';
+            } catch (_) { action.result = 'failed'; }
+            finally { action.busy = false; render(); }
+        });
+    });
+    function render() {
+        actions.forEach(function (action) {
+            action.labelElement.textContent = tr(action.label, action.fallback);
+            action.button.textContent = action.busy ? tr('shortcut_creating', 'Création…') : tr('shortcut_create', 'Créer');
+            action.button.disabled = action.busy;
+            const message = messages[action.result];
+            action.statusElement.textContent = message ? tr(message[0], message[1]) : '';
+        });
+    }
+    document.addEventListener('ui-language-change', render);
+    render();
+})();
+
 // Adapt a running server's cached settings template before binding the tabs.
 (function () {
     const nav = document.querySelector('.contente_header_settings');
@@ -134,6 +194,44 @@
         if (fallback && !tab.dataset.i18nAriaFr) tab.dataset.i18nAriaFr = fallback;
         if (!tab.getAttribute('aria-label') && fallback) tab.setAttribute('aria-label', window.uiT && key ? window.uiT(key, fallback) : fallback);
     });
+    // Add Notifications for a server still serving a cached settings template.
+    if (!nav.querySelector('[menu="10"]')) {
+        const tab = document.createElement('button');
+        tab.type = 'button'; tab.className = 'btn_menu_settings notifications-settings-tab';
+        tab.setAttribute('menu', '10');
+        tab.dataset.i18nAria = 'settings_tab_notifications';
+        tab.dataset.i18nAriaFr = 'Notifications';
+        tab.setAttribute('aria-label', window.uiT ? window.uiT('settings_tab_notifications', 'Notifications') : 'Notifications');
+        const icon = document.createElement('img'); icon.src = '/static/icon-notifications-bronze.svg'; icon.alt = '';
+        tab.appendChild(icon);
+        const generalTab = nav.querySelector('[menu="0"]');
+        nav.insertBefore(tab, generalTab ? generalTab.nextSibling : nav.firstChild);
+    }
+    let notificationSettings = parent.querySelector('.contente_settings[setting="10"]');
+    if (!notificationSettings) {
+        notificationSettings = document.createElement('section');
+        notificationSettings.className = 'contente_settings hide notification-settings';
+        notificationSettings.setAttribute('setting', '10');
+        notificationSettings.dataset.i18nAria = 'settings_tab_notifications';
+        notificationSettings.dataset.i18nAriaFr = 'Notifications';
+        notificationSettings.setAttribute('aria-label', window.uiT ? window.uiT('settings_tab_notifications', 'Notifications') : 'Notifications');
+        const generalSettings = parent.querySelector('.contente_settings[setting="0"]');
+        if (generalSettings) generalSettings.after(notificationSettings);
+        else parent.appendChild(notificationSettings);
+    }
+    const generalSettings = parent.querySelector('.contente_settings[setting="0"]');
+    if (generalSettings) {
+        ['notify_monitor_error', 'notify_game_hidden', 'notify_monitor_stop', 'tracking_notifications_status',
+         'sound_defense_invader', 'sound_arena_assembled', 'sound_invasion_started', 'sound_effect', 'sound_notifications_status'].forEach(function (id) {
+            const element = generalSettings.querySelector('#' + id);
+            if (!element) return;
+            if (id === 'sound_defense_invader') {
+                const title = generalSettings.querySelector('.sound-settings-title');
+                if (title) notificationSettings.appendChild(title);
+            }
+            notificationSettings.appendChild(element.closest('.form_single') || element);
+        });
+    }
     if (!nav.querySelector('[menu="8"]')) {
         const tab = document.createElement('button');
         tab.type = 'button'; tab.className = 'btn_menu_settings overlay-settings-tab';
@@ -204,8 +302,16 @@
         nav.querySelectorAll('button.btn_menu_settings[menu]').forEach(function (tab) {
             tab.setAttribute('aria-pressed', String(tab.classList.contains('active_setting')));
         });
+        const active = nav.querySelector('.btn_menu_settings.active_setting');
+        if (active && nav.clientWidth) {
+            const navRect = nav.getBoundingClientRect();
+            const tabRect = active.getBoundingClientRect();
+            nav.style.setProperty('--settings-marker', ((tabRect.left - navRect.left + tabRect.width / 2 + nav.scrollLeft) / nav.clientWidth * 100) + '%');
+        }
     }
     new MutationObserver(syncSettingsButtons).observe(nav, {subtree:true, childList:true, attributes:true, attributeFilter:['class']});
+    if (window.ResizeObserver) new ResizeObserver(syncSettingsButtons).observe(nav);
+    window.addEventListener('resize', syncSettingsButtons);
     syncSettingsButtons();
     // A template cached before the overlay existed has no script tag for it.
     document.addEventListener('DOMContentLoaded', function () {
@@ -1052,6 +1158,37 @@ function refreshMonitorStatus() {
 }
 refreshMonitorStatus();
 setInterval(refreshMonitorStatus, 3000);
+// Used when an explicit character-consent action must stop a running session.
+// Resolve only once the stop request has completed; the caller separately waits
+// for the monitor worker to release its character lock.
+window.trackerStopForConsent = function () {
+    return new Promise(function (resolve, reject) {
+        if (trackerDisconnected || !start_ready) { reject(new Error('stop_unavailable')); return; }
+        start_ready = false;
+        monitorStatusGeneration++;
+        sendTrackerAction($, {
+            url: '/stop', type: 'POST', contentType: 'application/json',
+            success: function (response) {
+                if (!response || response.request !== 'success') { start_ready = true; reject(new Error('stop_failed')); return; }
+                clearInterval(runApp);
+                stopPreviewPolling();
+                $('#start').removeClass('active').text(text_active[0]);
+                trackingFavicon.setRunning(false);
+                $('.preview_img_profil').css('display', 'none');
+                $('#capture_img_profil').show();
+                $('.monitor-status').remove();
+                resetGameSessionNotice(false);
+                sidebarTracking = false;
+                renderSidebar();
+                $('.cadreStats').append($('<p class="elden-off simple tracking-stopped-event">').text(text_active[1]));
+                $('.live_on').addClass('live_off').removeClass('live_on');
+                start_ready = true;
+                resolve();
+            },
+            error: function () { start_ready = true; reject(new Error('stop_failed')); }
+        });
+    });
+};
 $("#start").click(function(){
     if (trackerDisconnected) { showTrackerDisconnected(); return; }
     if(start_ready == true){
