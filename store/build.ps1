@@ -2,7 +2,7 @@ param(
     [string]$Identity,
     [string]$Publisher,
     [string]$PublisherDisplay,
-    [string]$Version = '1.0.20.0',
+    [string]$Version = '1.0.21.0',
     [string]$TesseractDir = '',
     [string]$MakeAppx = '',
     [string]$OutputDir = '',

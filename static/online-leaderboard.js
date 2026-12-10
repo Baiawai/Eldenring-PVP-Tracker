@@ -438,7 +438,7 @@
     if (!r.ok) {
       if (r.status === 404 || r.status === 405) throw Error('restart_required');
       const details = await r.json().catch(() => ({}));
-      const error = Error(['not_configured', 'pending_events', 'active_match', 'pending_operations', 'invalid_data', 'tracking_running', 'fresh_consent_required', 'character_consent_initialization_required', 'steam_account_history_conflict', 'observation_withdrawal_pending', 'observation_identity_in_use'].includes(details.error) ? details.error : 'request');
+      const error = Error(['not_configured', 'pending_events', 'active_match', 'pending_operations', 'invalid_data', 'tracking_running', 'fresh_consent_required', 'character_consent_initialization_required', 'steam_account_history_conflict', 'observation_withdrawal_pending', 'observation_identity_in_use', 'participation_disabled'].includes(details.error) ? details.error : 'request');
       error.diagnostic = details;
       throw error;
     }
@@ -522,8 +522,13 @@
       const result = await call('steam-status?observe=1');
       if (generation !== steamCheckGeneration || !enabled) return;
       steamConnection = result.connected === true ? 'connected' : 'disconnected';
-    } catch (_) {
+    } catch (error) {
       if (generation !== steamCheckGeneration || !enabled) return;
+      if (error.message === 'participation_disabled') {
+        steamConnection = 'disconnected'; renderSteamConnection();
+        await settings();
+        return;
+      }
       steamConnection = 'unavailable';
     }
     renderSteamConnection();
@@ -543,7 +548,7 @@
       } catch (error) {
         // A stale or unreadable credential can prevent the observation route
         // from succeeding. The explicit login route can safely recover it.
-        if (['restart_required', 'not_configured', 'observation_withdrawal_pending', 'observation_identity_in_use'].includes(error.message)) throw error;
+        if (['restart_required', 'not_configured', 'observation_withdrawal_pending', 'observation_identity_in_use', 'participation_disabled'].includes(error.message)) throw error;
       }
       if (existing && typeof existing.confirmation_pending !== 'boolean') throw Error('restart_required');
       if (generation !== loginGeneration) return;
@@ -599,6 +604,10 @@
     } catch (error) {
       if (generation !== loginGeneration) return;
       try { popup.close(); } catch (_) {}
+      if (error.message === 'participation_disabled') {
+        await handleParticipationDisabled();
+        return;
+      }
       steamConnection = 'unavailable'; renderSteamConnection();
       if (['steam_account_history_conflict', 'observation_withdrawal_pending', 'observation_identity_in_use'].includes(error.message)) { steamStep(error.message); return; }
       steamDiagnostic = error.diagnostic || null;
@@ -614,7 +623,16 @@
   }
   async function settings(showCompleted = true) {
     const generation = ++settingsGeneration;
-    try { const s = await call('settings'); if (generation !== settingsGeneration) return null; if (Number.isInteger(s.steam_observation_conflicts) && s.steam_observation_conflicts >= 0) observationConflictNotice.hidden = s.steam_observation_conflicts === 0; updateParticipationNotice(s); updateServerCooldown(s); transitionNonce = typeof s.transition_nonce === 'string' ? s.transition_nonce : ''; serverMove.hidden = s.migration_available !== true; serverConsentReview.hidden = s.server_consent_required !== true || s.transition_blocked === true; enabled = s.enabled; setRankingParticipation(enabled === true && s.server_consent_required !== true); eventReview.hidden = true; supportsObservation = s.steam_status_observe === true; if (typeof s.language_shared === 'boolean') languageAllowed = s.language_shared; pending = s.state === 'delete_pending'; steamCheck.checked = s.steam_consent === true; renderCharacterControls(); if (enabled && s.configured !== false && supportsObservation && s.server_consent_required !== true) refreshSteamConnection(); else { ++steamCheckGeneration; if (!enabled) steamConnection = 'disconnected'; else if (s.configured === false || s.server_consent_required === true) steamConnection = 'unavailable'; else if (s.state === 'success') steamConnection = 'connected'; else if (steamConnection === 'checking') steamConnection = 'unavailable'; renderSteamConnection(); } show(s.partial_identity === true ? 'partial_identity' : (s.transition_blocked === true ? 'server_transition_blocked' : (s.migration_available === true ? 'server_move_required' : (s.server_consent_required === true ? 'fresh_consent_required' : (enabled && s.configured === false ? 'not_configured' : (s.steam_remove_pending && s.state !== 'syncing' ? 'steam_remove_pending' : (!showCompleted && s.state === 'success' ? '' : s.state))))))); return s; } catch (_) { return null; }
+    try { const s = await call('settings'); if (generation !== settingsGeneration) return null; if (Number.isInteger(s.steam_observation_conflicts) && s.steam_observation_conflicts >= 0) observationConflictNotice.hidden = s.steam_observation_conflicts === 0; updateParticipationNotice(s); updateServerCooldown(s); transitionNonce = typeof s.transition_nonce === 'string' ? s.transition_nonce : ''; serverMove.hidden = s.migration_available !== true; serverConsentReview.hidden = s.server_consent_required !== true || s.transition_blocked === true; enabled = s.enabled; setRankingParticipation(enabled === true && s.server_consent_required !== true); eventReview.hidden = true; supportsObservation = s.steam_status_observe === true; if (typeof s.language_shared === 'boolean') languageAllowed = s.language_shared; pending = s.state === 'delete_pending'; if (pending) { enabled = false; setRankingParticipation(false); } steamCheck.checked = s.steam_consent === true; renderCharacterControls(); if (enabled && s.configured !== false && supportsObservation && s.server_consent_required !== true) refreshSteamConnection(); else { ++steamCheckGeneration; if (!enabled) steamConnection = 'disconnected'; else if (s.configured === false || s.server_consent_required === true) steamConnection = 'unavailable'; else if (s.state === 'success') steamConnection = 'connected'; else if (steamConnection === 'checking') steamConnection = 'unavailable'; renderSteamConnection(); } show(s.partial_identity === true ? 'partial_identity' : (s.transition_blocked === true ? 'server_transition_blocked' : (s.migration_available === true ? 'server_move_required' : (s.server_consent_required === true ? 'fresh_consent_required' : (enabled && s.configured === false ? 'not_configured' : (s.steam_remove_pending && s.state !== 'syncing' ? 'steam_remove_pending' : (!showCompleted && s.state === 'success' ? '' : s.state))))))); return s; } catch (_) { return null; }
+  }
+  async function handleParticipationDisabled() {
+    ++loginGeneration; ++steamCheckGeneration;
+    startedParticipation = false; recoveryMode = false; loginPopup = null;
+    enabled = false; setRankingParticipation(false);
+    steamConnection = 'disconnected'; renderSteamConnection();
+    if (dialog.open) dialog.close();
+    show('disabled');
+    await settings();
   }
   async function watchSync(s) {
     show(s.state);
@@ -827,6 +845,7 @@
       const response = await fetch('/online-leaderboard/steam-confirm', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({code:input.value.trim()})});
       if (!response.ok) {
         const details = await response.json().catch(() => ({}));
+        if (details.error === 'participation_disabled') { await handleParticipationDisabled(); return; }
         steamStep(['steam_account_history_conflict', 'observation_withdrawal_pending', 'observation_identity_in_use'].includes(details.error) ? details.error : response.status === 400 ? 'invalid_code' : 'offline');
         return;
       }

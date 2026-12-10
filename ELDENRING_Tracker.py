@@ -267,6 +267,8 @@ character_service_instance = character_service.CharacterService(
     init.database_user, functions, online_leaderboard, on_selection_status=_character_selection_status,
     namespace=_LEADERBOARD_NAMESPACE)
 character_service.register_routes(app, character_service_instance)
+from application import support_diagnostics
+support_diagnostics.register_routes(app, character_service_instance)
 
 
 @app.route('/local-migration-status', methods=['GET'])

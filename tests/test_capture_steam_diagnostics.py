@@ -20,20 +20,95 @@ class CaptureDiagnosticsTests(unittest.TestCase):
         clock = Mock(return_value=10.0)
         worker = Mock()
         worker.frame.side_effect = OSError('capture_frame_timeout')
-        session = capture_backend.CaptureSession(worker_factory=Mock(return_value=worker), clock=clock)
         state = {'pid': 22, 'client': [10, 20, 110, 100]}
         display = {'x': 0, 'y': 0, 'width': 200, 'height': 160}
         screen = Image.new('RGB', (200, 160), 'red')
-        with patch.object(capture_backend.capture_display, 'window_state', return_value=state), \
+        with patch.object(capture_backend, '_wgc_disabled_by_windows_version', return_value=False), \
+             patch.object(capture_backend.capture_display, 'window_state', return_value=state), \
              patch.object(capture_backend.capture_display, 'overlay_blocks', return_value=False), \
              patch.object(capture_backend.capture_display, 'foreground_game', return_value=True), \
              patch.object(capture_backend.capture_display, 'capture', return_value=screen), \
              patch.object(capture_backend.capture_display, 'game_geometry', return_value=['screen']), \
              patch.object(error_log, 'record_diagnostic') as record:
+            session = capture_backend.CaptureSession(worker_factory=Mock(return_value=worker), clock=clock)
             self.assertEqual(session.capture(42, display).backend, 'screen')
             self.assertEqual(session.capture(42, display).backend, 'screen')
-        record.assert_called_once_with('capture_wgc', 'timeout', category='timeout', code=None)
+        record.assert_called_once_with('capture_wgc', 'frame_timeout', category='timeout', code=None, fallback='screen')
         worker.close.assert_called_once()
+
+    def test_wgc_reasons_use_only_recognized_fixed_labels(self):
+        cases = {
+            'capture_frame_timeout': 'frame_timeout', 'stale_capture_frame': 'stale_frame',
+            'geometry_mismatch': 'geometry_mismatch', 'blank_frame': 'blank_frame',
+            'invalid_capture_frame': 'invalid_capture_frame', 'invalid_border_status': 'invalid_border_status',
+            'capture_worker_unavailable': 'worker_unavailable', 'capture_worker_closed': 'worker_closed',
+            'capture_worker_failed': 'worker_failed',
+        }
+        for detail, expected in cases.items():
+            with self.subTest(detail=detail):
+                self.assertEqual(capture_backend._failure_reason(OSError(detail)), expected)
+        self.assertEqual(capture_backend._failure_reason(OSError('private game title')), 'failed')
+
+    def test_black_and_wrong_sized_wgc_frames_are_reported_separately(self):
+        state = {'pid': 22, 'client': [10, 20, 110, 100]}
+        for frame, expected in ((Image.new('RGB', (100, 80)), 'blank_frame'),
+                                (Image.new('RGB', (80, 80), 'red'), 'geometry_mismatch')):
+            with self.subTest(expected=expected), \
+                 patch.object(capture_backend, '_wgc_disabled_by_windows_version', return_value=False), \
+                 patch.object(capture_backend.capture_display, 'window_state', return_value=state), \
+                 patch.object(capture_backend.capture_display, 'overlay_blocks', return_value=False), \
+                 patch.object(capture_backend.capture_display, 'foreground_game', return_value=False), \
+                 patch.object(error_log, 'record_diagnostic') as record:
+                worker = Mock()
+                worker.frame.return_value = frame
+                session = capture_backend.CaptureSession(worker_factory=Mock(return_value=worker))
+                self.assertIsNone(session.capture(42, None))
+                record.assert_called_once_with('capture_wgc', expected, category='other', code=None, fallback='waiting')
+
+    def test_wgc_fallback_reports_waiting_when_game_loses_foreground_during_capture(self):
+        worker = Mock()
+        worker.frame.side_effect = OSError('capture_frame_timeout')
+        with patch.object(capture_backend, '_wgc_disabled_by_windows_version', return_value=False), \
+             patch.object(capture_backend.capture_display, 'window_state', return_value={'pid': 22, 'client': [10, 20, 110, 100]}), \
+             patch.object(capture_backend.capture_display, 'overlay_blocks', return_value=False), \
+             patch.object(capture_backend.capture_display, 'foreground_game', side_effect=[True, False]), \
+             patch.object(capture_backend.capture_display, 'capture', return_value=Image.new('RGB', (200, 160))), \
+             patch.object(error_log, 'record_diagnostic') as record:
+            session = capture_backend.CaptureSession(worker_factory=Mock(return_value=worker))
+            self.assertIsNone(session.capture(42, {'x': 0, 'y': 0, 'width': 200, 'height': 160}))
+        record.assert_called_once_with('capture_wgc', 'frame_timeout', category='timeout', code=None, fallback='waiting')
+
+    def test_wgc_failure_records_actual_fallback_state_and_recovers_locally(self):
+        for foreground, screen_error, expected in ((False, None, 'waiting'), (True, OSError('private'), 'failed')):
+            with self.subTest(foreground=foreground), \
+                 patch.object(capture_backend, '_wgc_disabled_by_windows_version', return_value=False), \
+                 patch.object(capture_backend.capture_display, 'window_state', return_value={'pid': 22, 'client': [10, 20, 110, 100]}), \
+                 patch.object(capture_backend.capture_display, 'overlay_blocks', return_value=False), \
+                 patch.object(capture_backend.capture_display, 'foreground_game', return_value=foreground), \
+                 patch.object(capture_backend.capture_display, 'capture', side_effect=screen_error) as screen, \
+                 patch.object(error_log, 'record_diagnostic') as record:
+                worker = Mock()
+                worker.frame.side_effect = OSError('stale_capture_frame')
+                session = capture_backend.CaptureSession(worker_factory=Mock(return_value=worker), clock=lambda: 10)
+                self.assertIsNone(session.capture(42, {'x': 0, 'y': 0, 'width': 200, 'height': 160}))
+                record.assert_called_once_with('capture_wgc', 'stale_frame', category='timeout', code=None, fallback=expected)
+                self.assertEqual(screen.call_count, int(foreground))
+
+        worker = Mock()
+        worker.frame.side_effect = [OSError('blank_frame'), Image.new('RGB', (100, 80), 'red')]
+        now = [10.0]
+        with patch.object(capture_backend, '_wgc_disabled_by_windows_version', return_value=False), \
+             patch.object(capture_backend.capture_display, 'window_state', return_value={'pid': 22, 'client': [10, 20, 110, 100]}), \
+             patch.object(capture_backend.capture_display, 'overlay_blocks', return_value=False), \
+             patch.object(capture_backend.capture_display, 'foreground_game', return_value=False), \
+             patch.object(error_log, 'record_diagnostic') as record:
+            session = capture_backend.CaptureSession(worker_factory=Mock(return_value=worker), clock=lambda: now[0])
+            self.assertIsNone(session.capture(42, None))
+            now[0] = 41.0
+            self.assertEqual(session.capture(42, None).backend, 'wgc')
+            self.assertEqual(record.call_count, 2)
+            record.assert_any_call('capture_wgc', 'blank_frame', category='other', code=None, fallback='waiting')
+            record.assert_any_call('capture_wgc', 'recovered', report=False)
 
     def test_screen_capture_only_reports_a_continuous_long_failure(self):
         clock = Mock(side_effect=[0, 29, 30, 31, 32, 33, 63])

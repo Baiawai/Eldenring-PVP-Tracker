@@ -78,6 +78,34 @@ class CharacterServiceTests(unittest.TestCase):
                 'confirm_ambiguous': False, 'associate_legacy': True,
                 'snapshot_token': status['snapshot_token'], 'ranking_consent': False}
 
+    def test_refresh_diagnostic_records_only_fixed_codes_and_clears_after_retry(self):
+        self.fake.failures = ['copy_unavailable'] * 3
+        with patch('application.character_service.time.sleep'), \
+             patch.object(self.service, '_notify_selection_status', side_effect=lambda value: value):
+            self.service.refresh()
+            self.assertEqual(self.service.diagnostic_status(), {
+                'state': 'copy_error', 'stage': 'snapshot', 'reason': 'copy_unavailable'})
+            self.fake.failures = ['private-account-name']
+            self.service.refresh()
+            self.assertEqual(self.service.diagnostic_status()['reason'], 'other')
+            with patch.object(self.service, '_update_selected_if_safe'), \
+                 patch.object(self.service, '_auto_associate_legacy'), \
+                 patch.object(self.service, '_migrate_legacy_consent'):
+                self.service.refresh()
+            self.assertEqual(self.service.diagnostic_status(), {
+                'state': 'ready', 'stage': None, 'reason': None})
+
+    def test_refresh_diagnostic_masks_exception_text_and_status_failure(self):
+        self.service.parse = Mock(side_effect=OSError('private path or name'))
+        with patch.object(self.service, '_notify_selection_status', side_effect=lambda value: value):
+            self.service.refresh()
+        self.assertEqual(self.service.diagnostic_status(), {
+            'state': 'error', 'stage': 'parse_save', 'reason': 'os_error'})
+        with patch.object(self.service, '_status_locked', return_value={'state': 'error'}):
+            self.service._state = 'ready'
+            self.assertEqual(self.service.diagnostic_status(), {
+                'state': 'error', 'stage': 'status', 'reason': 'unavailable'})
+
     def test_development_never_migrates_the_public_consent(self):
         self.service.namespace = LeaderboardNamespace.development('http://127.0.0.1:8000')
         self.service._scope = {'namespace': self.service.namespace}

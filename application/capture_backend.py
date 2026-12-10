@@ -14,14 +14,25 @@ logger = logging.getLogger(__name__)
 
 def _failure_reason(error):
     """Use fixed labels; capture exceptions can contain private paths."""
+    detail = error.args[0] if error.args and isinstance(error.args[0], str) else ''
+    known = {
+        'capture_frame_timeout': 'frame_timeout',
+        'stale_capture_frame': 'stale_frame',
+        'geometry_mismatch': 'geometry_mismatch',
+        'blank_frame': 'blank_frame',
+        'invalid_capture_frame': 'invalid_capture_frame',
+        'invalid_border_status': 'invalid_border_status',
+        'capture_worker_unavailable': 'worker_unavailable',
+        'capture_worker_closed': 'worker_closed',
+        'capture_worker_failed': 'worker_failed',
+    }
+    if detail in known:
+        return known[detail]
     if isinstance(error, TimeoutError):
         return 'timeout'
-    detail = error.args[0] if error.args and isinstance(error.args[0], str) else ''
-    if detail in ('capture_frame_timeout', 'stale_capture_frame'):
-        return 'timeout'
-    if detail in ('geometry_mismatch', 'blank_frame', 'invalid_capture_frame', 'invalid_border_status') or isinstance(error, ValueError):
+    if isinstance(error, ValueError):
         return 'invalid_data'
-    if detail in ('capture_worker_unavailable', 'capture_worker_closed') or isinstance(error, ImportError):
+    if isinstance(error, ImportError):
         return 'unavailable'
     return 'failed'
 
@@ -94,6 +105,7 @@ class CaptureSession:
         self._overlay_owner = None
         self._screen_failure_since = None
         self._screen_failure_reported = False
+        self._wgc_failed = False
         self.status = {'backend': 'waiting', 'reason': ''}
 
     def close(self):
@@ -110,13 +122,19 @@ class CaptureSession:
         self.close()
         self._retry_at = self._clock() + 30
         self.status = {'backend': 'waiting', 'reason': reason}
+        self._wgc_failed = True
         logger.warning('Window capture unavailable (%s); foreground screen fallback enabled', reason)
+
+    def _report_failure(self, error):
         diagnostic = _failure_reason(error)
+        fallback = ('screen' if self.status['backend'] == 'screen' else
+                    'failed' if self.status['reason'] == 'screen_unavailable' else 'waiting')
         error_log.record_diagnostic('capture_wgc', diagnostic,
-                                    category='timeout' if diagnostic == 'timeout' else 'other',
-                                    code=getattr(error, 'winerror', None))
+                                    category='timeout' if diagnostic in ('timeout', 'frame_timeout', 'stale_frame') else 'other',
+                                    code=getattr(error, 'winerror', None), fallback=fallback)
 
     def capture(self, hwnd, display, overlay_blocked=False):
+        wgc_error = None
         state = capture_display.window_state(hwnd)
         overlay_blocked = overlay_blocked or bool(state and capture_display.overlay_blocks(hwnd))
         owner = (hwnd, state['pid']) if state else None
@@ -157,13 +175,26 @@ class CaptureSession:
                     if max(high for low, high in image.getextrema()) <= 2:
                         raise OSError('blank_frame')
                     self.status = {'backend': 'wgc', 'reason': ''}
+                    if self._wgc_failed:
+                        # Recovery is useful locally but must not create an
+                        # additional error report for the administrator.
+                        error_log.record_diagnostic('capture_wgc', 'recovered', report=False)
+                        self._wgc_failed = False
                     self._screen_failure_since = None
                     self._screen_failure_reported = False
                     return CapturedFrame(image, ['wgc', hwnd, state['pid'], *state['client']], 'wgc')
             except (OSError, RuntimeError, ValueError, ImportError) as error:
                 self._failed('wgc_unavailable', error)
+                wgc_error = error
         # Recheck foreground immediately before and after desktop capture.
         # A failed WGC session must never turn the user's browser into game OCR.
+        try:
+            return self._capture_fallback(hwnd, display)
+        finally:
+            if wgc_error is not None:
+                self._report_failure(wgc_error)
+
+    def _capture_fallback(self, hwnd, display):
         if display and capture_display.foreground_game(hwnd):
             try:
                 image = capture_display.capture(display)

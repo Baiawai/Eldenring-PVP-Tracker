@@ -64,6 +64,35 @@ with patch.object(module.character_service_instance, 'status', return_value={'st
     character_status.assert_called_once_with()
 assert character_client.post('/characters/refresh', json={}, headers={'Origin':'https://example.com'}).status_code == 403
 
+# Support diagnostics use the same local-session and origin checks as the
+# rest of the app. A synthetic log keeps this integration check independent
+# from both the user's log and any Store fallback directory.
+diagnostic_paths = ('/diagnostics/characters', '/diagnostics/log', '/diagnostics/log/raw')
+diagnostic_client = module.app.test_client()
+for path in diagnostic_paths:
+    assert diagnostic_client.get(path).status_code == 403, path
+assert diagnostic_client.get('/').status_code == 200
+for path in diagnostic_paths:
+    assert diagnostic_client.get(path, headers={'Origin': 'https://example.com'}).status_code == 403, path
+synthetic_log = Path(os.environ['APPDATA']) / 'synthetic-support.log'
+synthetic_log.write_text('fixture private log entry\n', encoding='utf-8')
+with patch('application.error_log.selected_log', return_value=(synthetic_log, True)), \
+     patch.object(module.character_service_instance, 'diagnostic_status', return_value={
+         'state': 'copy_error', 'stage': 'snapshot', 'reason': 'source_changed',
+         'private_name': 'fixture player name'}):
+    for path in diagnostic_paths:
+        response = diagnostic_client.get(path)
+        assert response.status_code == 200, (path, response.status_code)
+        assert response.mimetype == 'text/plain', path
+        assert 'no-store' in response.headers.get('Cache-Control', ''), path
+    assert 'fixture private log entry' in diagnostic_client.get('/diagnostics/log/raw').get_data(as_text=True)
+    assert 'fixture private log entry' not in diagnostic_client.get('/diagnostics/log').get_data(as_text=True)
+    character_report = diagnostic_client.get('/diagnostics/characters').get_data(as_text=True)
+    assert 'character_state=copy_error' in character_report
+    assert 'character_stage=snapshot' in character_report
+    assert 'character_reason=source_changed' in character_report
+    assert 'fixture player name' not in character_report
+
 # A copy still loading, an unconfirmed character, or failed recovery must
 # never start the capture worker (including starts requested by the tray).
 from application import character_recovery

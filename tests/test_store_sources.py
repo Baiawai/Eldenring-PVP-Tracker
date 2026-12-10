@@ -71,6 +71,7 @@ class StoreSourceTests(unittest.TestCase):
             self.assertFalse((modules / 'steam_game_launch.py').exists())
             self.assertFalse((modules / 'steam_launch_wrapper.py').exists())
             self.assertFalse((modules / 'store_smoke.py').exists())
+            self.assertTrue((modules / 'support_diagnostics.py').is_file())
             banned = ('127.0.0.1:8000', 'localhost:8000', 'elden-tracker-test.localhost',
                       'ELDEN_TRACKER_LOCAL_TEST', 'leaderboard-config.json', 'local-test-isolated.marker',
                       'local-test-steam-history-opt-in.json', 'local-test-steam-min-id.txt')
@@ -80,6 +81,7 @@ class StoreSourceTests(unittest.TestCase):
                 for phrase in banned:
                     self.assertNotIn(phrase, content, (path.name, phrase))
             entry = (staged / 'ELDENRING_Tracker.py').read_text(encoding='utf-8')
+            self.assertIn('from application import support_diagnostics', entry)
             self.assertIn('http://localhost:5000/', entry)
             self.assertIn('http://elden-tracker.localhost:5000/', entry)
             self.assertNotIn('from unittest.mock import patch', entry)

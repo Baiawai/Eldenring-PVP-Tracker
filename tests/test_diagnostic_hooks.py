@@ -1,5 +1,6 @@
 """Isolated checks for exception hooks; never use the user's diagnostics."""
 import logging
+import sys
 import types
 import unittest
 from unittest.mock import Mock, patch
@@ -94,6 +95,23 @@ class DiagnosticHookTests(unittest.TestCase):
                                  'synthetic', (), None, 'persist')
         with patch('application.error_log.record_diagnostic', side_effect=OSError('synthetic')):
             handler.handle(info)
+
+    def test_logged_exception_uses_allowlisted_trace_source_without_private_data(self):
+        handler = diagnostic_hooks.DiagnosticLogHandler()
+        try:
+            exec(compile("raise ValueError('private player and path')",
+                         'C:/private/steam_history.py', 'exec'))
+        except ValueError:
+            info = logging.LogRecord('application.synthetic', logging.ERROR,
+                                     'C:/private/unlisted.py', 123,
+                                     'private log %s', ('secret',), sys.exc_info())
+            with patch('application.error_log.record_diagnostic') as record:
+                handler.handle(info)
+        self.assertEqual(record.call_args.kwargs['source'], 'steam_history.py')
+        self.assertEqual(record.call_args.kwargs['line'], 1)
+        self.assertEqual(record.call_args.kwargs['exception'], 'ValueError')
+        self.assertNotIn('private', repr(record.call_args).lower())
+        self.assertNotIn('secret', repr(record.call_args).lower())
 
     def test_exception_hooks_preserve_prior_hooks_and_do_not_repeat_startup_report(self):
         old_sys, old_thread = Mock(), Mock()

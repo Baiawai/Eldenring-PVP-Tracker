@@ -81,6 +81,17 @@ class ErrorReportsTests(unittest.TestCase):
         self.assertTrue(any('line=42' in item for item in details))
         self.assertTrue(any('line=43' in item for item in details))
 
+    def test_capture_fallback_outcomes_are_distinct_and_bounded(self):
+        for fallback in ('screen', 'screen', 'failed', 'waiting'):
+            message = 'diagnostic=capture_wgc:blank_frame fallback=' + fallback
+            error_reports._enqueue(error_reports._payload('capture', 'other', RuntimeError(message)))
+        with closing(sqlite3.connect(self.path)) as db:
+            rows = db.execute('SELECT payload FROM pending').fetchall()
+        self.assertEqual(len(rows), 3)
+        details = [json.loads(row[0])['details'] for row in rows]
+        self.assertTrue(all(any('fallback=' + value in item for item in details)
+                            for value in ('screen', 'failed', 'waiting')))
+
     def test_queue_is_bounded(self):
         for status in range(100, 100 + error_reports.MAX_PENDING + 5):
             error_reports._enqueue(error_reports._payload('steam_login', 'http', status=status))

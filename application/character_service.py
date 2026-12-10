@@ -227,6 +227,7 @@ class CharacterService:
         self.parse = parse
         self._operation = threading.Lock()
         self._state = 'loading'
+        self._refresh_diagnostic = (None, None)
         self._accounts = []
         self._summary = None
         self._copy = None
@@ -473,6 +474,17 @@ class CharacterService:
         self._schedule_bundle_reconcile(result)
         return result
 
+    def diagnostic_status(self):
+        """Return fixed, non-identifying status codes from the latest refresh."""
+        with self._operation:
+            state = self._status_locked().get('state', 'error')
+            stage, reason = self._refresh_diagnostic
+            # Status itself can fail after a successful refresh. Do not attribute
+            # that error to an earlier snapshot operation.
+            if state != self._state:
+                stage, reason = 'status', 'unavailable'
+            return {'state': state, 'stage': stage, 'reason': reason}
+
     def _status_locked(self):
         try:
             selected = self._selected()
@@ -635,6 +647,8 @@ class CharacterService:
         with self._operation:
             self._summary = self._copy = self._digest = self._token = None
             self._accounts = []
+            self._refresh_diagnostic = (None, None)
+            stage = 'accounts'
             try:
                 self._accounts = self.snapshot.accounts()
                 if account_id is None and len(self._accounts) > 1:
@@ -648,6 +662,7 @@ class CharacterService:
                         self._state = 'account_selection_required'
                         return self._notify_selection_status(self._status_locked())
                 last_error = None
+                stage = 'snapshot'
                 for attempt in range(3):
                     try:
                         copied = self.snapshot.snapshot(account_id)
@@ -661,10 +676,12 @@ class CharacterService:
                 if last_error:
                     raise last_error
                 file = copied.path / 'ER0000.sl2'
+                stage = 'read_save'
                 if (self.snapshot._has_link_component(file) or not file.is_file() or
                         file.stat().st_size > 64 * 1024 * 1024):
                     raise elden_save_reader.SaveFormatError('Unsupported save copy')
                 data = file.read_bytes()
+                stage = 'parse_save'
                 summary = self.parse(data)
                 if str(summary.steam_id) != copied.account_id:
                     raise elden_save_reader.SaveFormatError('Save account mismatch')
@@ -673,6 +690,7 @@ class CharacterService:
                 # Compare the main save's bytes on subsequent actions. The
                 # snapshot fingerprint includes unrelated auxiliary files,
                 # whose changes do not alter the character being presented.
+                stage = 'profile'
                 observed = character_profiles.observe(self.database_path, summary)
                 self._update_selected_if_safe(summary, observed)
                 self._summary, self._copy = summary, file
@@ -690,10 +708,20 @@ class CharacterService:
                     logging.getLogger(__name__).warning('Legacy usage migration failed: %s', type(error).__name__)
             except self.snapshot.SnapshotError as error:
                 self._state = 'account_selection_required' if error.reason == 'account_selection_required' else 'no_save' if error.reason in ('no_save', 'account_unavailable') else 'copy_error'
+                reasons = {'source_unavailable', 'invalid_destination', 'unsupported_entry',
+                           'invalid_account', 'copy_unavailable', 'no_save',
+                           'account_selection_required', 'account_unavailable',
+                           'source_changed', 'copy_verification_failed'}
+                self._refresh_diagnostic = (stage, error.reason if error.reason in reasons else 'other')
             except elden_save_reader.SaveFormatError:
                 self._state = 'unsupported_save'
-            except (OSError, sqlite3.Error, ValueError, character_profiles.CharacterProfileError):
+                self._refresh_diagnostic = (stage, 'unsupported_save')
+            except (OSError, sqlite3.Error, ValueError, character_profiles.CharacterProfileError) as error:
                 self._state = 'error'
+                reason = ('database_error' if isinstance(error, sqlite3.Error) else
+                          'os_error' if isinstance(error, OSError) else
+                          'profile_error' if isinstance(error, character_profiles.CharacterProfileError) else 'value_error')
+                self._refresh_diagnostic = (stage, reason)
             return self._notify_selection_status(self._status_locked())
 
     def _migrate_legacy_consent(self):

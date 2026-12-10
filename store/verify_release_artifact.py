@@ -73,7 +73,7 @@ STORE_OBSERVATION_MODULES = frozenset((
     'application.steam_observation_consent', 'application.steam_observation_game_names',
     'application.steam_observation_store_scope',
 ))
-STORE_RUNTIME_MODULES = frozenset(('application.diagnostic_hooks', 'application.native_ping_protocol',
+STORE_RUNTIME_MODULES = frozenset(('application.diagnostic_hooks', 'application.support_diagnostics', 'application.native_ping_protocol',
                                    'application.native_ping_transport', 'application.native_ping_journal',
                                    'win32timezone'))
 # Two Spanish game locales share one OCR model.

@@ -252,6 +252,8 @@ Copy-TesseractRuntimeDlls -Source $Source -Destination $Destination
         with self.assertRaisesRegex(ValueError, 'Missing Store runtime modules'):
             verifier._check_packaged_modules(modules - {'application.diagnostic_hooks'})
         with self.assertRaisesRegex(ValueError, 'Missing Store runtime modules'):
+            verifier._check_packaged_modules(modules - {'application.support_diagnostics'})
+        with self.assertRaisesRegex(ValueError, 'Missing Store runtime modules'):
             verifier._check_packaged_modules(modules - {'application.native_ping_transport'})
         with self.assertRaisesRegex(ValueError, 'Missing Store runtime modules'):
             verifier._check_packaged_modules(modules - {'application.native_ping_journal'})

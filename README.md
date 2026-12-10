@@ -1,6 +1,6 @@
 # Elden Ring PvP Tracker
 
-Elden Ring PvP Tracker est une application Windows locale qui suit les combats PvP à partir des notifications affichées dans le jeu. Son interface s'ouvre dans le navigateur et les données sont conservées sur le PC. Version en préparation : **1.0.17.0**.
+Elden Ring PvP Tracker est une application Windows locale qui suit les combats PvP à partir des notifications affichées dans le jeu. Son interface s'ouvre dans le navigateur et les données sont conservées sur le PC. Version en préparation : **1.0.21.0**.
 
 ## Fonctionnalités
 
@@ -115,6 +115,10 @@ L'écran contenant la fenêtre du jeu est détecté automatiquement. La reconnai
 ### Profil et connexions Steam
 
 Au démarrage, le tracker recherche les sauvegardes PC dans `%APPDATA%\EldenRing`, puis copie le dossier du compte Steam choisi dans `game_save_snapshots` à côté de sa base de profil. Il lit uniquement cette copie et ne modifie pas la sauvegarde du jeu. Plusieurs comptes exigent un choix explicite. Si la copie ou sa lecture échoue, actualisez la liste depuis **Personnage** ; le suivi attend un personnage valide.
+
+Pour aider au diagnostic, ouvrez d'abord le tracker dans le navigateur, puis saisissez dans le même onglet l'adresse du tracker suivie de `/diagnostics/characters` ou `/diagnostics/log`. Conservez exactement le nom d'hôte et le port affichés : la session de `localhost` n'est pas celle de `127.0.0.1`. La première page fournit l'état des personnages et les codes techniques disponibles pour la dernière actualisation ; la seconde ne montre que les entrées reconnues du journal et omet les autres. Ces résumés ne contiennent ni noms de personnages ni chemins. Ils ne sont jamais envoyés automatiquement : l'utilisateur choisit de les copier et de les partager. Le motif d'actualisation est conservé en mémoire jusqu'au prochain essai ou au redémarrage.
+
+`/diagnostics/log/raw` permet de consulter au maximum les 64 derniers Kio du journal brut local. Il peut contenir des chemins, des noms ou d'autres informations personnelles : vérifiez son contenu avant de le partager. Ces pages nécessitent la session locale du tracker. Elles ne modifient pas les sauvegardes et ne remplacent pas une recherche de la cause ; certains journaux ou événements peuvent être absents.
 
 Choisissez un personnage parmi les emplacements occupés, puis utilisez **Personnage** après avoir arrêté le suivi pour en changer. Le nom, le niveau et la classe de départ proviennent de la sauvegarde ; celle-ci ne décrit pas nécessairement la classe actuelle du personnage. L'arme principale est déterminée depuis la main active de la sauvegarde copiée ; actualisez les personnages après une sauvegarde du jeu pour obtenir une modification d'équipement. Les noms sont disponibles dans les 15 langues du jeu, avec un repli en anglais pour les autres langues de l'interface. Un équipement incohérent ou absent du catalogue reste indisponible. La source et les limites du catalogue sont décrites dans [application/locales/weapon_names.README.md](application/locales/weapon_names.README.md).
 
@@ -298,16 +302,16 @@ Pour reproduire sans ouvrir l’application, modifier ses statistiques ou transm
 Le rapport doit être créé hors du dépôt. Il ne contient ni image ni texte reconnu. `--top` et `--bottom` permettent de mesurer une zone proportionnelle de l’image ; `--exe CHEMIN_EXE` teste le lecteur d’une compilation. Les modifications Python nécessitent une relance du tracker hors combat ; un rafraîchissement du navigateur seul ne charge pas ce moteur.
 
 
-## Préparation de la version 1.0.17.0
+## Préparation de la version 1.0.21.0
 
 La version de l’application, les métadonnées Windows et la valeur par défaut
-du build Store sont `1.0.17.0`. Les brouillons des [notes GitHub](release/github-notes-1.0.17.0.md)
-et des [notes Store](store/notes-de-version-1.0.17.0.md) couvrent les 30 langues ;
-ils doivent être relus et vérifiés sur le package avant publication.
+du build Store sont `1.0.21.0`. Le brouillon des [notes Store](store/notes-de-version-1.0.21.0.md)
+couvre les 30 langues ; il doit être relu et vérifié sur le package avant publication.
+Les [notes GitHub 1.0.17.0](release/github-notes-1.0.17.0.md) restent une archive de la version précédente.
 Les [notes de la version précédente](release/github-notes-1.0.15.0.md)
 et la [recette historique de migration](store/upgrade-rehearsal-1.0.12.0.txt) documentent
 les versions antérieures ; ils ne constituent pas une recette de
-la version corrective 1.0.17.0.
+la version corrective 1.0.21.0.
 
 Le dépôt public ne contient pas le contrat des chemins du serveur. Un checkout
 public fonctionne hors ligne ; les tests utilisent des routes fictives. Pour
@@ -321,7 +325,7 @@ restent appliqués. Voir [la politique de publication](SECURITY.md).
 Avant un commit ou une distribution :
 
 ```powershell
-.\.venv\Scripts\python.exe store/check_release_version.py --version 1.0.17.0
+.\.venv\Scripts\python.exe store/check_release_version.py --version 1.0.21.0
 .\.venv\Scripts\python.exe store/check_publication.py
 # Seulement sur le poste autorisé qui prépare le package officiel :
 .\.venv\Scripts\python.exe store/check_publication.py --require-contract

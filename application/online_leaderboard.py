@@ -298,8 +298,14 @@ class _BrowserLoginError(Exception):
     pass
 
 
+class _ParticipationDisabled(RuntimeError):
+    """The Steam action no longer has an active ranking authorization."""
+
+
 def _steam_failure(stage, error):
     """Report only a safe category and HTTP code, never request contents."""
+    if isinstance(error, _ParticipationDisabled):
+        return jsonify(error='participation_disabled'), 409
     reason = error.reason if isinstance(error, URLError) and not isinstance(error, HTTPError) else error
     if isinstance(error, _BrowserLoginError):
         category, http_status = 'browser', None
@@ -734,7 +740,7 @@ def _credentials(root):
     if namespace.origin is not None and root != namespace.origin:
         raise RuntimeError('server_changed')
     if not enabled or pending:
-        raise RuntimeError('disabled')
+        raise _ParticipationDisabled('disabled')
     if encrypted:
         if server != root:
             raise RuntimeError('server_changed')
@@ -1710,7 +1716,8 @@ def online_leaderboard_steam_login():
                         return jsonify(error=observation_error), 409
                     db.execute('UPDATE ' + _table('online_leaderboard') + ' SET previous_token=COALESCE(previous_token,token),uuid=NULL,token=NULL,server_url=NULL,server_consent_url=? WHERE id=1', (root,))
                 token = _credentials(root)
-            if not _settings()[0]:
+            settings = _settings()
+            if not settings[0] or settings[3]:
                 return jsonify(error='participation_disabled'), 409
             language = init.get_selected_language()
             selected = language if _language_permission() == 1 and language in _LANGUAGES else 'browser'
@@ -1735,7 +1742,8 @@ def online_leaderboard_steam_login():
             parsed = urlparse(url or '')
             if parsed.scheme != 'https' or parsed.netloc != 'steamcommunity.com' or parsed.path != '/openid/login' or not parsed.query or parsed.fragment:
                 raise ValueError('invalid_login_url')
-            if not _settings()[0]:
+            settings = _settings()
+            if not settings[0] or settings[3]:
                 return jsonify(error='participation_disabled'), 409
             automatic = result.get('confirmation_method') == 'proof'
             _AUTO_LOGIN_PROOF = proof if automatic else None
@@ -1847,6 +1855,8 @@ def online_leaderboard_steam_confirm():
                 # The saved pending token is retried before the next authenticated request.
                 pass
         return jsonify(connected=True)
+    except _ParticipationDisabled:
+        return jsonify(error='participation_disabled'), 409
     except HTTPError as error:
         return jsonify(error='invalid_code' if error.code == 422 else 'unavailable'), (400 if error.code == 422 else 503)
     except ValueError as error:

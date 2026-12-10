@@ -75,7 +75,10 @@ _DIAGNOSTIC_REASONS = {
     'initialization': frozenset(('request_exception', 'thread_exception', 'main_exception', 'logging_error',
                                  'finish_failed', 'fatal_error')),
     'browser': frozenset(('uncaught', 'unhandled_rejection', 'script_load_failed')),
-    'capture_wgc': frozenset(('failed', 'timeout', 'invalid_data', 'unavailable')),
+    'capture_wgc': frozenset(('failed', 'timeout', 'invalid_data', 'unavailable',
+                              'frame_timeout', 'stale_frame', 'geometry_mismatch', 'blank_frame',
+                              'invalid_capture_frame', 'invalid_border_status',
+                              'worker_unavailable', 'worker_closed', 'worker_failed', 'recovered')),
     'capture_screen': frozenset(('io_error',)),
     'capture_monitor': frozenset(('failed',)),
     'capture_ocr': frozenset(('failed', 'timeout', 'invalid_data', 'unavailable')),
@@ -156,7 +159,7 @@ def _send_fixed_report(stage, category, detail):
 
 
 def record_diagnostic(stage, reason, *, category='other', code=None, source=None,
-                      line=None, exception=None, report=True):
+                      line=None, exception=None, fallback=None, report=True):
     """Record a bounded diagnostic without serializing arbitrary data.
 
     The remote report is independent of local file availability and uses the
@@ -179,7 +182,9 @@ def record_diagnostic(stage, reason, *, category='other', code=None, source=None
             line = None
         if not isinstance(exception, str) or exception not in _DIAGNOSTIC_EXCEPTIONS:
             exception = None
-        key = (stage, reason, category, code, source, line, exception)
+        if stage != 'capture_wgc' or fallback not in ('screen', 'failed', 'waiting'):
+            fallback = None
+        key = (stage, reason, category, code, source, line, exception, fallback)
         fields = [f'diagnostic={stage}:{reason}']
         if source is not None:
             fields.append(f'source={source}')
@@ -189,6 +194,8 @@ def record_diagnostic(stage, reason, *, category='other', code=None, source=None
             fields.append(f'exception={exception}')
         if code is not None:
             fields.append(f'winerror={code}')
+        if fallback is not None:
+            fields.append(f'fallback={fallback}')
         detail = ' '.join(fields)
         now = time.monotonic()
         with _DIAGNOSTIC_LOCK:

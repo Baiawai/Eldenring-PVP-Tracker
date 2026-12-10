@@ -219,6 +219,48 @@ with tempfile.TemporaryDirectory(prefix='tracker-steam-login-test-', ignore_clea
                     assert expected in detail, (language, detail, expected)
             print('Safe diagnostic is visible in all 15 languages.')
             context.close()
+            # Another tab may withdraw participation between the settings
+            # response and the observation request. Do not start a login or
+            # report a browser failure for this expected state transition.
+            context = browser.new_context()
+            context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url + '/') else route.abort())
+            state = {'pending': False, 'status': 0, 'login': 0, 'diagnostic': 0}
+            def disabled_settings(route):
+                # Even inconsistent old settings must stop the status check
+                # when the server also declares a pending withdrawal.
+                route.fulfill(json={'enabled': True, 'configured': True,
+                                    'state': 'delete_pending' if state['pending'] else 'steam_login_required',
+                                    'steam_status_observe': True, 'steam_consent': False})
+            def disabled_status(route):
+                state['status'] += 1
+                if state['status'] == 1:
+                    route.fulfill(json={'connected': False, 'confirmation_pending': False})
+                else:
+                    state['pending'] = True
+                    route.fulfill(status=409, json={'error': 'participation_disabled'})
+            def unexpected_login(route):
+                state['login'] += 1
+                route.fulfill(status=500, json={})
+            def unexpected_diagnostic(route):
+                state['diagnostic'] += 1
+                route.fulfill(status=500, json={})
+            context.route('**/online-leaderboard/settings', disabled_settings)
+            context.route('**/online-leaderboard/steam-status?**', disabled_status)
+            context.route('**/online-leaderboard/steam-login', unexpected_login)
+            context.route('**/online-leaderboard/steam-browser-diagnostic', unexpected_diagnostic)
+            page = context.new_page()
+            page.add_init_script("window.open = () => ({closed:false, close(){this.closed=true}, location:{href:''}}); const showDialog=HTMLDialogElement.prototype.showModal; HTMLDialogElement.prototype.showModal=function(){if(this.id!=='character-dialog') showDialog.call(this)}")
+            page.goto(url, wait_until='load')
+            page.wait_for_function("() => document.querySelector('#online_steam_state') && document.querySelector('#online_steam_state').dataset.state === 'disconnected'", timeout=20000)
+            page.evaluate("() => document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close())")
+            page.evaluate("() => { document.querySelector('.sprit').style.pointerEvents='none'; document.querySelector('#menu_button_settings').click(); document.querySelector('.online-ranking-tab').click(); }")
+            page.locator('#online_steam_login_button').evaluate('(button) => button.click()')
+            page.wait_for_function("() => document.querySelector('#online_steam_state').dataset.state === 'inactive'", timeout=10000)
+            page.wait_for_timeout(500)
+            assert state['status'] == 2 and state['login'] == 0 and state['diagnostic'] == 0, state
+            assert page.locator('dialog.online-dialog').is_hidden()
+            print('Disabling participation during a Steam check ends the flow without a false diagnostic.')
+            context.close()
             browser.close()
     finally:
         server.terminate()

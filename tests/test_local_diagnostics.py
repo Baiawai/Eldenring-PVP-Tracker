@@ -67,6 +67,15 @@ class LocalDiagnosticTests(unittest.TestCase):
         self.assertFalse(error_log.record_diagnostic('browser', 'private name'))
         self.assertEqual(self.report.call_count, 1)
 
+    def test_capture_fallback_is_bounded_and_never_accepts_arbitrary_text(self):
+        self.assertTrue(error_log.record_diagnostic('capture_wgc', 'blank_frame', fallback='screen'))
+        self.assertEqual(str(self.report.call_args.args[2]), 'diagnostic=capture_wgc:blank_frame fallback=screen')
+        self.assertTrue(error_log.record_diagnostic('capture_wgc', 'blank_frame', fallback='private user'))
+        self.assertNotIn('private user', self.log.read_text(encoding='utf-8'))
+        self.assertNotIn('private user', str(self.report.call_args.args[2]))
+        self.assertTrue(error_log.record_diagnostic('capture_ocr', 'failed', fallback='screen'))
+        self.assertNotIn('fallback=', str(self.report.call_args.args[2]))
+
     def test_repeated_and_concurrent_events_are_bounded(self):
         def emit(_):
             return error_log.record_diagnostic('capture_wgc', 'failed')

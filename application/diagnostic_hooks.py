@@ -98,8 +98,9 @@ class DiagnosticLogHandler(logging.Handler):
                 record.funcName == '_run_monitor' and record.msg == 'Capture monitor failed: %s'):
             return
         exc_type = record.exc_info[0] if record.exc_info else None
-        _emit('logging_error', exc_type=exc_type, source=os.path.basename(record.pathname),
-              line=record.lineno)
+        tb = record.exc_info[2] if record.exc_info else None
+        _emit('logging_error', exc_type=exc_type, tb=tb,
+              source=os.path.basename(record.pathname), line=record.lineno)
 
 
 def register_flask_logger(name):
