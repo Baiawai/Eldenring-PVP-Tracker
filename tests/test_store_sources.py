@@ -85,6 +85,27 @@ class StoreSourceTests(unittest.TestCase):
             self.assertNotIn('from unittest.mock import patch', entry)
             self.assertNotIn('store_smoke', entry)
 
+    def test_private_ping_logger_exists_only_in_explicit_flight_sources(self):
+        for flight in (False, True):
+            with self.subTest(flight=flight), tempfile.TemporaryDirectory(prefix='store-source-test-') as tmp:
+                staged = prepare(ROOT, Path(tmp) / 'source', scoped_observations=True,
+                                 ping_diagnostic_flight=flight)
+                modules = staged / 'application'
+                self.assertEqual((modules / 'ping_flight_diagnostics.py').is_file(), flight)
+                peer = (modules / 'peer_tracking.py').read_text(encoding='utf-8')
+                tree = ast.parse(peer)
+                imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+                            and node.module == 'application' for alias in node.names}
+                self.assertEqual('ping_flight_diagnostics' in imported, flight)
+                self.assertIn('_PING_FLIGHT_ENABLED = ' +
+                              ('ping_flight_diagnostics.enabled()' if flight else 'False'), peer)
+                compile(peer, '<store-peer-tracking>', 'exec')
+
+    def test_invalid_ping_flight_flag_is_rejected(self):
+        with tempfile.TemporaryDirectory(prefix='store-source-test-') as tmp:
+            with self.assertRaisesRegex(ValueError, 'invalid Store source preparation'):
+                prepare(ROOT, Path(tmp) / 'source', ping_diagnostic_flight='yes')
+
     def test_release_rejects_smoke_argument_before_startup_and_data_access(self):
         with tempfile.TemporaryDirectory(prefix='store-source-test-') as tmp:
             staged = prepare(ROOT, Path(tmp) / 'source', scoped_observations=True)

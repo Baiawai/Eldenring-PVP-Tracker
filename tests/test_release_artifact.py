@@ -262,6 +262,21 @@ Copy-TesseractRuntimeDlls -Source $Source -Destination $Destination
         with self.assertRaisesRegex(ValueError, 'Development module'):
             verifier._check_packaged_modules(modules | {'application.store_smoke'})
 
+    def test_private_ping_logger_module_is_forbidden_in_public_executable(self):
+        modules = {'application.store_policy'} | verifier.STORE_OBSERVATION_MODULES | verifier.STORE_RUNTIME_MODULES
+        diagnostic = 'application.ping_flight_diagnostics'
+        verifier._check_packaged_modules(modules)
+        with self.assertRaisesRegex(ValueError, 'Private ping diagnostic module'):
+            verifier._check_packaged_modules(modules | {diagnostic})
+        with self.assertRaisesRegex(ValueError, 'Private ping diagnostic module'):
+            verifier._check_packaged_modules(modules, ping_diagnostic_flight=True)
+        verifier._check_packaged_modules(modules | {diagnostic}, ping_diagnostic_flight=True)
+
+    def test_public_package_rejects_unpacked_private_ping_logger(self):
+        self.write_package({'_internal/application/ping_flight_diagnostics.py': b'private'})
+        with self.assertRaisesRegex(ValueError, 'Private ping diagnostic module'):
+            verifier.verify(self.package)
+
     def test_browser_diagnostic_script_is_required_when_loaded_by_template(self):
         template = b'''<head><script src="{{ url_for('static', filename='browser-diagnostics.js') }}"></script></head>'''
         script = '_internal/static/browser-diagnostics.js'

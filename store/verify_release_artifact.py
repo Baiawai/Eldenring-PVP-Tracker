@@ -95,7 +95,10 @@ def _check_development_references(value):
             raise ValueError('Development endpoint or configuration reference in Store package')
 
 
-def _check_packaged_modules(names):
+def _check_packaged_modules(names, *, ping_diagnostic_flight=False):
+    private_ping = 'application.ping_flight_diagnostics'
+    if (private_ping in names) != bool(ping_diagnostic_flight):
+        raise ValueError('Private ping diagnostic module does not match Store package mode')
     if any(name == denied or name.startswith(denied + '.')
            for denied in DEVELOPMENT_MODULES for name in names):
         raise ValueError('Development module in Store package')
@@ -121,7 +124,7 @@ def _check_template_scripts(template, names):
         raise ValueError('Missing browser diagnostic script referenced by the template')
 
 
-def verify_store_executable(path):
+def verify_store_executable(path, *, ping_diagnostic_flight=False):
     """Read the PyInstaller archives; never run the executable being checked."""
     try:
         from PyInstaller.archive.readers import CArchiveReader
@@ -132,7 +135,7 @@ def verify_store_executable(path):
         _check_development_references(entry)
         pyz = archive.open_embedded_archive('PYZ.pyz')
         names = set(pyz.toc)
-        _check_packaged_modules(names)
+        _check_packaged_modules(names, ping_diagnostic_flight=ping_diagnostic_flight)
         for name in names:
             if name.startswith('application.'):
                 module = pyz.extract(name)
@@ -149,6 +152,8 @@ def verify(path, expected_identity=None, expected_publisher=None, *, ping_diagno
     with zipfile.ZipFile(path) as package:
         names = set(package.namelist())
         marker = '_internal/application/ping-flight-diagnostic.marker'
+        if not ping_diagnostic_flight and '_internal/application/ping_flight_diagnostics.py' in names:
+            raise ValueError('Private ping diagnostic module in public package')
         if (marker in names) != bool(ping_diagnostic_flight):
             raise ValueError('Ping diagnostic flight marker does not match the requested verification mode')
         missing = sorted(set(REQUIRED) - names)
@@ -190,7 +195,7 @@ def verify(path, expected_identity=None, expected_publisher=None, *, ping_diagno
             with package.open('EldenRingTracker.exe') as source, executable.open('wb') as target:
                 while chunk := source.read(1024 * 1024):
                     target.write(chunk)
-            verify_store_executable(executable)
+            verify_store_executable(executable, ping_diagnostic_flight=ping_diagnostic_flight)
         for name in names:
             lower = name.lower()
             if lower.startswith(('_internal/static/', '_internal/templates/', '_internal/application/locales/')) and lower.endswith(('.json', '.js', '.html', '.css', '.txt')):

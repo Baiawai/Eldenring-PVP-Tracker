@@ -1,7 +1,10 @@
 """Automatic WGC capture with a safe fallback. No game memory or files are accessed."""
 from dataclasses import dataclass
+import ctypes
+from ctypes import wintypes
 import logging
 import os
+import sys
 import time
 
 from application import capture_display, error_log
@@ -23,9 +26,47 @@ def _failure_reason(error):
     return 'failed'
 
 
+class _WindowsVersionInfo(ctypes.Structure):
+    # RTL_OSVERSIONINFOEXW. Product type separates client from server builds.
+    _fields_ = [('size', wintypes.DWORD), ('major', wintypes.DWORD),
+                ('minor', wintypes.DWORD), ('build', wintypes.DWORD),
+                ('platform', wintypes.DWORD), ('service_pack', wintypes.WCHAR * 128),
+                ('service_pack_major', wintypes.WORD), ('service_pack_minor', wintypes.WORD),
+                ('suite_mask', wintypes.WORD), ('product_type', wintypes.BYTE),
+                ('reserved', wintypes.BYTE)]
+
+
+def _windows_version_info():
+    """Query the actual OS version without a shell or compatibility manifest."""
+    info = _WindowsVersionInfo()
+    info.size = ctypes.sizeof(info)
+    get_version = ctypes.WinDLL('ntdll').RtlGetVersion
+    get_version.argtypes = [ctypes.POINTER(_WindowsVersionInfo)]
+    get_version.restype = ctypes.c_long
+    if get_version(ctypes.byref(info)) != 0:
+        raise OSError('Windows version unavailable')
+    return info.major, info.minor, info.build, info.product_type
+
+
+def _wgc_disabled_by_windows_version():
+    """Disable WGC on Windows 10 and when Windows cannot report its version."""
+    if sys.platform != 'win32':
+        return False
+    try:
+        major, minor, build, product_type = _windows_version_info()
+        if (any(type(value) is not int or value < 0 for value in (major, minor, build, product_type)) or
+                not major or not build or product_type not in (1, 2, 3)):
+            raise ValueError('Invalid Windows version')
+        return product_type == 1 and (major, minor) == (10, 0) and build < 22000
+    except (AttributeError, OSError, TypeError, ValueError):
+        # If Windows cannot report its version, prefer the existing screen
+        # capture to accidentally starting WGC with a permanent border.
+        return True
+
+
 def load(database=None):
     """Ignore the retired database preference; retain the emergency process override."""
-    if os.environ.get('ELDEN_TRACKER_CAPTURE_BACKEND') == 'screen':
+    if _wgc_disabled_by_windows_version() or os.environ.get('ELDEN_TRACKER_CAPTURE_BACKEND') == 'screen':
         return 'screen'
     return 'auto'
 
@@ -41,7 +82,10 @@ class CaptureSession:
     """Use fresh window frames; desktop fallback is strictly foreground-only."""
     def __init__(self, mode='auto', worker_factory=None, clock=time.monotonic):
         from application.wgc_capture import WindowCaptureWorker
-        self.mode = mode
+        # Enforce the policy even for callers that request auto directly,
+        # independently of the retired saved capture preference.
+        self._wgc_disabled_by_os = _wgc_disabled_by_windows_version()
+        self.mode = 'screen' if self._wgc_disabled_by_os else mode
         self._factory = worker_factory or WindowCaptureWorker
         self._clock = clock
         self._worker = None
@@ -94,7 +138,7 @@ class CaptureSession:
         if self._key != key:
             self.close()
             self._key = key
-        if self.mode == 'auto' and self._clock() >= self._retry_at:
+        if self.mode == 'auto' and not self._wgc_disabled_by_os and self._clock() >= self._retry_at:
             try:
                 if self._worker is None:
                     self._worker = self._factory(hwnd, state['pid'])

@@ -12,8 +12,9 @@ def _replace_once(source, old, new, label):
     return source.replace(old, new, 1)
 
 
-def prepare(root, destination, *, scoped_observations=False, diagnostic=False):
-    if type(scoped_observations) is not bool or type(diagnostic) is not bool:
+def prepare(root, destination, *, scoped_observations=False, diagnostic=False, ping_diagnostic_flight=False):
+    if (type(scoped_observations) is not bool or type(diagnostic) is not bool or
+            type(ping_diagnostic_flight) is not bool):
         raise ValueError('invalid Store source preparation')
     root, destination = Path(root).resolve(), Path(destination).resolve()
     if destination.exists() and any(destination.iterdir()):
@@ -27,12 +28,22 @@ def prepare(root, destination, *, scoped_observations=False, diagnostic=False):
                'steam_launch_txf.py', 'steam_launch_wrapper.py'}
     if not diagnostic:
         omitted.add('store_smoke.py')
+    if not ping_diagnostic_flight:
+        omitted.add('ping_flight_diagnostics.py')
     if scoped_observations:
         omitted.remove('steam_observation_export.py')
     for path in (root / 'application').glob('*.py'):
         if path.name in omitted:
             continue
         text = path.read_text(encoding='utf-8')
+        if path.name == 'peer_tracking.py' and not ping_diagnostic_flight:
+            # Public builds omit the private-flight logger entirely.
+            text = _replace_once(text,
+                'from application import native_ping_journal, native_ping_protocol, native_ping_transport, ping_flight_diagnostics',
+                'from application import native_ping_journal, native_ping_protocol, native_ping_transport',
+                'private ping diagnostic import')
+            text = _replace_once(text, '_PING_FLIGHT_ENABLED = ping_flight_diagnostics.enabled()',
+                                 '_PING_FLIGHT_ENABLED = False', 'private ping diagnostic flag')
         if path.name == 'functions.py':
             # The abandoned Steam writer is development-only. Keep its former
             # route inert for cached clients without pulling it into PyInstaller.

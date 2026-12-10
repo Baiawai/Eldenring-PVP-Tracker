@@ -18,7 +18,8 @@ validate_store_contract(*_load_contract())
 # directory; no user database, runtime image or development tool is copied.
 source_dir = prepare(root, tempfile.mkdtemp(prefix='tracker-store-source-', dir=CONF['workpath']),
                      scoped_observations=True,
-                     diagnostic=os.environ.get('TRACKER_STORE_DIAGNOSTIC_BUILD') == '1')
+                     diagnostic=os.environ.get('TRACKER_STORE_DIAGNOSTIC_BUILD') == '1',
+                     ping_diagnostic_flight=os.environ.get('TRACKER_STORE_PING_DIAGNOSTIC_FLIGHT') == '1')
 datas = store_static_entries(root)
 datas += [(str(root / 'templates'), 'templates')]
 datas += store_local_data_entries(root)

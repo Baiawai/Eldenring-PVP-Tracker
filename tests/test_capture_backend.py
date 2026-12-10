@@ -14,6 +14,7 @@ DISPLAY = {'x': 0, 'y': 0, 'width': 200, 'height': 160}
 
 class CaptureBackendTests(TestCase):
     def setUp(self):
+        patch.object(backend, '_wgc_disabled_by_windows_version', return_value=False).start()
         self.worker = Mock()
         self.worker.frame.return_value = Image.new('RGB', (100, 80), 'red')
         self.factory = Mock(return_value=self.worker)
@@ -116,3 +117,83 @@ class CaptureBackendTests(TestCase):
                 self.assertEqual(backend.load(db), 'screen')
             self.assertEqual(backend.load(db), 'auto')
             self.assertEqual(db.read_bytes(), previous)
+
+
+class WindowsCaptureSelectionTests(TestCase):
+    def test_windows_10_and_11_are_identified_by_actual_client_build(self):
+        cases = (
+            ((10, 0, 19045), 1, True),
+            ((10, 0, 21999), 1, True),
+            ((10, 0, 22000), 1, False),
+            ((10, 0, 26100), 1, False),
+            ((10, 0, 20348), 3, False),  # Windows Server
+            ((6, 3, 9600), 1, False),
+        )
+        for actual, product_type, expected in cases:
+            with self.subTest(actual=actual, product_type=product_type):
+                # The ordinary Python API may report an emulated build under
+                # compatibility settings; use the native OS result instead.
+                with patch.object(backend.sys, 'platform', 'win32'), \
+                     patch.object(backend, '_windows_version_info', return_value=(*actual, product_type)), \
+                     patch.object(backend.sys, 'getwindowsversion', side_effect=AssertionError('emulated version used'), create=True):
+                    self.assertEqual(backend._wgc_disabled_by_windows_version(), expected)
+
+    def test_windows_10_always_uses_foreground_screen_capture(self):
+        factory = Mock()
+        screen = Image.new('RGB', (200, 160), 'blue')
+        with patch.object(backend, '_wgc_disabled_by_windows_version', return_value=True), \
+             patch.dict(os.environ, {'ELDEN_TRACKER_CAPTURE_BACKEND': ''}), \
+             patch.object(backend.capture_display, 'window_state', return_value=STATE), \
+             patch.object(backend.capture_display, 'overlay_blocks', return_value=False) as overlay, \
+             patch.object(backend.capture_display, 'foreground_game', return_value=True) as foreground, \
+             patch.object(backend.capture_display, 'capture', return_value=screen) as capture, \
+             patch.object(backend.capture_display, 'game_geometry', return_value=['screen']):
+            self.assertEqual(backend.load(), 'screen')
+            session = backend.CaptureSession(mode='auto', worker_factory=factory)
+            self.addCleanup(session.close)
+            frame = session.capture(42, DISPLAY)
+            self.assertEqual(frame.backend, 'screen')
+            factory.assert_not_called()
+            overlay.return_value = True
+            self.assertIsNone(session.capture(42, DISPLAY))
+            self.assertEqual(capture.call_count, 1)
+            overlay.return_value = False
+            # Even a direct later mode change cannot turn WGC back on.
+            session.mode = 'auto'
+            foreground.return_value = False
+            self.assertIsNone(session.capture(42, DISPLAY))
+            self.assertEqual(capture.call_count, 1)
+            factory.assert_not_called()
+
+    def test_unknown_windows_version_prefers_screen_capture(self):
+        with patch.object(backend.sys, 'platform', 'win32'), \
+             patch.object(backend, '_windows_version_info', side_effect=OSError('unavailable')), \
+             patch.dict(os.environ, {'ELDEN_TRACKER_CAPTURE_BACKEND': ''}):
+            self.assertTrue(backend._wgc_disabled_by_windows_version())
+            self.assertEqual(backend.load(), 'screen')
+            self.assertEqual(backend.CaptureSession(worker_factory=Mock()).mode, 'screen')
+        for value in (None, (), (10, 0), ('10', '0', '19045', 1)):
+            with self.subTest(value=value), patch.object(backend.sys, 'platform', 'win32'), \
+                 patch.object(backend, '_windows_version_info', return_value=value):
+                self.assertTrue(backend._wgc_disabled_by_windows_version())
+
+    def test_non_windows_unknown_version_keeps_existing_selection(self):
+        with patch.object(backend.sys, 'platform', 'linux'), \
+             patch.object(backend, '_windows_version_info', side_effect=AssertionError('unexpected OS query')):
+            self.assertFalse(backend._wgc_disabled_by_windows_version())
+
+    def test_native_version_query_on_windows(self):
+        if backend.sys.platform != 'win32':
+            self.skipTest('Windows API is unavailable')
+        major, minor, build, product_type = backend._windows_version_info()
+        self.assertGreaterEqual(major, 6)
+        self.assertGreater(build, 0)
+        self.assertIn(product_type, (1, 2, 3))
+
+    def test_windows_11_keeps_automatic_wgc_selection(self):
+        with patch.object(backend, '_wgc_disabled_by_windows_version', return_value=False), \
+             patch.dict(os.environ, {'ELDEN_TRACKER_CAPTURE_BACKEND': ''}):
+            self.assertEqual(backend.load(), 'auto')
+            session = backend.CaptureSession(mode='auto', worker_factory=Mock())
+            self.addCleanup(session.close)
+            self.assertEqual(session.mode, 'auto')
