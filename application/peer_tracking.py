@@ -1053,7 +1053,7 @@ class _NativeElevationAttempt(_ElevationAttempt):
         else:
             journal.release()
 
-    def update_endpoints(self, peers):
+    def update_endpoints(self, peers, *, received=True):
         # A malformed message cannot preserve endpoints from a previous poll.
         safe = []
         if isinstance(peers, list) and len(peers) <= native_ping_protocol.MAX_PEERS:
@@ -1062,7 +1062,9 @@ class _NativeElevationAttempt(_ElevationAttempt):
                     safe.append({'id': peer['id'], 'ipv4': peer.get('ipv4'), 'port': peer.get('port')})
         with self._lock:
             if not self._cancelled:
-                self._endpoints_received = True
+                self._endpoints_received = received
+                if not received:
+                    self._steam_counts = None
                 if self._desired_endpoints != safe:
                     # Do not keep a previous endpoint's ping during the
                     # interval before the next TABLE acknowledgement.
@@ -1304,6 +1306,19 @@ class _NativeElevationAttempt(_ElevationAttempt):
                 self._release_if_finished(worker=True)
 
 
+def _start_steam_helper(command, directory):
+    """Read the helper's optional BOM, but never send one on its command pipe."""
+    process = subprocess.Popen(command, cwd=str(directory), stdout=subprocess.PIPE,
+        stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+        encoding='utf-8-sig', errors='replace',
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    # utf-8-sig is useful when reading stdout, but its encoder inserts a BOM
+    # before the first command. Console.In can decode that BOM as characters,
+    # causing the Steam reader to ignore private_endpoints_on.
+    process.stdin.reconfigure(encoding='utf-8')
+    return process
+
+
 def _worker():
     global _process, _ask_elevation, _auto_ping_pending, _command_writer, _last_elevation_failure, _upgrade_job
     log_probe = LogProbe()
@@ -1348,10 +1363,7 @@ def _worker():
         stopped_by_setting = False
         try:
             log = steam / 'logs' / 'ipc_SteamClient.log'
-            _process = subprocess.Popen([str(HELPER), str(log), str(os.getpid())],
-                cwd=str(HELPER.parent), stdout=subprocess.PIPE, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                text=True, encoding='utf-8-sig', errors='replace',
-                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            _process = _start_steam_helper([str(HELPER), str(log), str(os.getpid())], HELPER.parent)
             stream = _process.stdout
             with _command_lock:
                 def write_stdin(value):
@@ -1364,7 +1376,7 @@ def _worker():
                 # The replacement Steam process has forgotten its opt-in and
                 # its old endpoints no longer prove a current connection.
                 existing_job.merge([])
-                existing_job.update_endpoints([])
+                existing_job.update_endpoints([], received=False)
                 with _command_lock:
                     _command_writer('private_endpoints_on')
             for line in stream:
@@ -1509,7 +1521,7 @@ def _worker():
             if job is not None:
                 job.merge([])
                 if isinstance(job, _NativeElevationAttempt):
-                    job.update_endpoints([])
+                    job.update_endpoints([], received=False)
             with _command_lock:
                 _command_writer = None
             _clear_historical_avatar_requests()

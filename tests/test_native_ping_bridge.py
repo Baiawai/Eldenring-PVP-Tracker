@@ -155,6 +155,8 @@ class NativePingBridgeTests(unittest.TestCase):
     def test_restarted_steam_reader_reenables_private_endpoints(self):
         tracking = load_peer_tracking()
         job = tracking._NativeElevationAttempt(Path('.'), [])
+        job.update_endpoints([])
+        self.assertTrue(job.diagnostic_counts()['endpoints_received'])
         job.poll = lambda: (False, None, None, None, False)
         tracking._upgrade_job = job
         processes = []
@@ -172,6 +174,7 @@ class NativePingBridgeTests(unittest.TestCase):
                 tracking._worker()
         for process in processes:
             process.stdin.write.assert_any_call('private_endpoints_on\n')
+        self.assertFalse(job.diagnostic_counts()['endpoints_received'])
 
     def test_failed_native_job_disables_private_endpoints(self):
         tracking = load_peer_tracking()
