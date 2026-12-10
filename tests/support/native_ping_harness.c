@@ -53,6 +53,13 @@ int main(void) {
         native_ping_ingest(&event);
     }
     CHECK(peer->count==10 && peer->ping==30 && peer->average==30 && peer->jitter==0);
+#ifdef PING_FLIGHT_DIAGNOSTIC
+    CHECK(ctx.send==10 && ctx.receive==10 && ctx.matched_send==10 && ctx.matched_receive==10 && ctx.samples==10);
+    data[8]=9; data[4]=56;event.EventHeader.EventDescriptor.Opcode=10;native_ping_ingest(&event);
+    CHECK(ctx.send==11 && ctx.matched_send==10);
+    data[12]=9;data[4]=68;event.EventHeader.EventDescriptor.Opcode=11;native_ping_ingest(&event);
+    CHECK(ctx.receive==11 && ctx.matched_receive==10 && ctx.unmatched_receive==1 && ctx.samples==10);
+#endif
     ping_event(&ctx.state,endpoint,1,56,20000);
     ping_event(&ctx.state,endpoint,0,68,19999);CHECK(peer->count==10 && peer->outstanding==20000);
     ping_event(&ctx.state,endpoint,0,68,80000);CHECK(peer->count==10 && peer->outstanding==-1);

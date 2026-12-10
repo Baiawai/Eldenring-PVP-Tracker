@@ -23,14 +23,17 @@ class NativePingProtocolTests(unittest.TestCase):
             self.skipTest("set TRACKER_NATIVE_TEST_ZIG to the Zig compiler for native tests")
         with tempfile.TemporaryDirectory(prefix="tracker-native-ping-test-") as temp:
             temp_path = Path(temp)
-            exe = temp_path / "harness.exe"
             env = dict(os.environ, ZIG_GLOBAL_CACHE_DIR=os.environ.get("TRACKER_NATIVE_TEST_CACHE", str(temp_path / "global-cache")),
                        ZIG_LOCAL_CACHE_DIR=str(temp_path / "local-cache"))
-            subprocess.run([zig, "cc", "-target", "x86_64-windows-gnu", "-O2", "-Wall", "-Wextra",
-                            "-Wno-unused-function", str(ROOT / "tests/support/native_ping_harness.c"),
-                            "-o", str(exe)], check=True, env=env, timeout=180, capture_output=True)
-            result = subprocess.run([str(exe)], check=True, text=True, capture_output=True, timeout=15)
-            self.assertIn("synthetic protocol and event tests passed", result.stdout)
+            for flight in (False, True):
+                with self.subTest(ping_diagnostic_flight=flight):
+                    exe = temp_path / ("flight.exe" if flight else "public.exe")
+                    flags = ["-DPING_FLIGHT_DIAGNOSTIC=1"] if flight else []
+                    subprocess.run([zig, "cc", "-target", "x86_64-windows-gnu", "-O2", "-Wall", "-Wextra",
+                                    "-Wno-unused-function", *flags, str(ROOT / "tests/support/native_ping_harness.c"),
+                                    "-o", str(exe)], check=True, env=env, timeout=180, capture_output=True)
+                    result = subprocess.run([str(exe)], check=True, text=True, capture_output=True, timeout=15)
+                    self.assertIn("synthetic protocol and event tests passed", result.stdout)
 
     def test_stop_before_start_never_opens_an_etw_session(self):
         if sys.platform != "win32":

@@ -33,10 +33,11 @@ from application.geoip_country import country_code
 from application.runtime_paths import STORE_BUILD, database_path
 from application.steam_peer_enrichment import PeerCache
 from application.steam_log_diagnostics import LogProbe
-from application import native_ping_journal, native_ping_protocol, native_ping_transport
+from application import native_ping_journal, native_ping_protocol, native_ping_transport, ping_flight_diagnostics
 
 HELPER = Path(__file__).with_name('steam_peers') / 'TrackerSteamPeersV9.exe'
 NATIVE_PING_HELPER = Path(__file__).with_name('steam_peers') / 'TrackerPingNative.exe'
+_PING_FLIGHT_ENABLED = ping_flight_diagnostics.enabled()
 _lock = threading.Lock()
 # Serialize the published snapshots and their observer callbacks. A watchdog
 # expiry must never be delivered after a newer, healthy helper snapshot.
@@ -315,6 +316,7 @@ def _diagnostic():
         ping_detail = dict(_ping_diagnostic) if _ping_diagnostic is not None else None
         ping_progress = _ping_progress
         ping_event_thread = _ping_event_thread
+        ping_job = _upgrade_job
     auto = sys.modules.get('application.steam_log_auto')
     result = {'log': log, 'auto': auto.status() if auto is not None else 'unknown'}
     detail = getattr(auto, 'diagnostic_detail', None)
@@ -326,6 +328,9 @@ def _diagnostic():
         result['ping_progress'] = ping_progress
     if ping_event_thread is not None:
         result['ping_event_thread'] = ping_event_thread
+    if _PING_FLIGHT_ENABLED and isinstance(ping_job, _NativeElevationAttempt):
+        result['native_ping'] = ping_job.diagnostic_counts()
+        result['native_ping']['journal'] = ping_flight_diagnostics.status()
     return result
 
 
@@ -1005,6 +1010,34 @@ class _NativeElevationAttempt(_ElevationAttempt):
         self._sent_revision = -1
         self._journal = None
         self._hold_journal = False
+        self._endpoints_received = False
+        self._snapshot_count = 0
+        self._snapshot_ping_count = 0
+        self._steam_counts = None
+        self._etw_counts = None
+
+    def diagnostic_counts(self):
+        """Return anonymous, bounded, in-memory state, never endpoints or IDs."""
+        with self._lock:
+            return {**self._table.diagnostic,
+                    'endpoints_received': self._endpoints_received,
+                    'ready': self._ready.is_set(),
+                    'table_current': self._sent_revision == self._observation_revision,
+                    'snapshots': self._snapshot_count,
+                    'with_ping': self._snapshot_ping_count,
+                    'steam': dict(self._steam_counts) if self._steam_counts is not None else None,
+                    'etw': dict(self._etw_counts) if self._etw_counts is not None else None}
+
+    def update_steam_counts(self, counts):
+        names = ('modern', 'modern_ping', 'legacy', 'legacy_endpoint', 'legacy_relay',
+                 'modern_legacy', 'modern_legacy_endpoint', 'modern_legacy_relay')
+        if not isinstance(counts, dict) or any(type(counts.get(k)) is not int or
+                                               not 0 <= counts[k] <= 16 for k in names):
+            counts = None
+        else:
+            counts = {k: counts[k] for k in names}
+        with self._lock:
+            self._steam_counts = counts
 
     def _release_if_finished(self, *, worker=False, cleanup=False):
         super()._release_if_finished(worker=worker, cleanup=cleanup)
@@ -1029,10 +1062,12 @@ class _NativeElevationAttempt(_ElevationAttempt):
                     safe.append({'id': peer['id'], 'ipv4': peer.get('ipv4'), 'port': peer.get('port')})
         with self._lock:
             if not self._cancelled:
+                self._endpoints_received = True
                 if self._desired_endpoints != safe:
                     # Do not keep a previous endpoint's ping during the
                     # interval before the next TABLE acknowledgement.
                     self._metrics.clear()
+                    self._snapshot_ping_count = 0
                     self._observation_revision += 1
                 self._desired_endpoints = safe
         self._changed.set()
@@ -1045,6 +1080,7 @@ class _NativeElevationAttempt(_ElevationAttempt):
             if previous != self._current_ids:
                 self._table.retire(previous - self._current_ids)
                 self._metrics.clear()
+                self._snapshot_ping_count = 0
                 self._observation_revision += 1
         self._changed.set()
         return result
@@ -1216,6 +1252,13 @@ class _NativeElevationAttempt(_ElevationAttempt):
                     error_seen = True
                     self._writer_stop.set()
                     continue
+                if kind == native_ping_protocol.DIAGNOSTIC and self._ready.is_set():
+                    counts = native_ping_protocol.diagnostic_counts(payload)
+                    with self._lock:
+                        if (not self._cancelled and seq == self._table.seq and
+                                self._sent_revision == self._observation_revision):
+                            self._etw_counts = counts
+                    continue
                 if kind != native_ping_protocol.SNAPSHOT or not self._ready.is_set():
                     raise ValueError('invalid native ping message')
                 now = time.monotonic()
@@ -1226,6 +1269,9 @@ class _NativeElevationAttempt(_ElevationAttempt):
                         continue
                     metrics = self._table.snapshot(seq, payload)
                     if metrics is not None and self._sent_revision == self._observation_revision:
+                        self._snapshot_count = min(self._snapshot_count + 1, 65535)
+                        self._snapshot_ping_count = sum(
+                            value.get('ping') is not None for value in metrics.values())
                         self._metrics = {ident: (now, value) for ident, value in metrics.items()
                                          if ident in self._current_ids}
                         self._last_line_at = now
@@ -1337,6 +1383,8 @@ def _worker():
                             endpoint_job = _upgrade_job
                         if isinstance(endpoint_job, _NativeElevationAttempt):
                             endpoint_job.update_endpoints(data.get('peers'))
+                            if _PING_FLIGHT_ENABLED:
+                                endpoint_job.update_steam_counts(data.get('steam_counts'))
                         continue
                     if isinstance(data, dict) and data.get('type') == 'avatar':
                         _handle_historical_avatar(data)
@@ -1433,6 +1481,8 @@ def _worker():
                              lobby_owner_departed_at=data.get('lobby_owner_departed_at'),
                              lobby_owner_expired_revision=data.get('lobby_owner_expired_revision'),
                              lobby_owner_expired_at=data.get('lobby_owner_expired_at'))
+                    if _PING_FLIGHT_ENABLED and isinstance(job, _NativeElevationAttempt):
+                        ping_flight_diagnostics.record(job.diagnostic_counts())
                 except (ValueError, TypeError):
                     with _lock:
                         job = _upgrade_job

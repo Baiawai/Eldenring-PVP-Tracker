@@ -113,6 +113,24 @@ class ReleaseArtifactTests(unittest.TestCase):
             'languages': 3, 'sha256': hashlib.sha256(self.package.read_bytes()).hexdigest(),
         })
 
+    def test_ping_diagnostic_flight_requires_explicit_mode_and_matching_helpers(self):
+        from store.check_ping_flight_helpers import STEAM_MARKER, NATIVE_MARKER
+        self.helper.write_bytes(b'flight-steam' + STEAM_MARKER)
+        self.native_helper.write_bytes(b'flight-native' + NATIVE_MARKER)
+        updates = {'_internal/application/ping-flight-diagnostic.marker': b'private flight only\n',
+                   '_internal/application/steam_peers/TrackerSteamPeersV9.exe': self.helper.read_bytes(),
+                   '_internal/application/steam_peers/TrackerPingNative.exe': self.native_helper.read_bytes()}
+        self.write_package(updates)
+        with self.assertRaisesRegex(ValueError, 'diagnostic flight marker'):
+            verifier.verify(self.package)
+        result = verifier.verify(self.package, self.identity, self.publisher, ping_diagnostic_flight=True)
+        self.assertEqual(result['version'], self.version)
+        self.native_helper.write_bytes(b'non-instrumented-native')
+        updates['_internal/application/steam_peers/TrackerPingNative.exe'] = self.native_helper.read_bytes()
+        self.write_package(updates)
+        with self.assertRaisesRegex(ValueError, 'build modes'):
+            verifier.verify(self.package, ping_diagnostic_flight=True)
+
     def test_rejects_only_explicit_tesseract_training_dlls(self):
         for path in ('tesseract/libcommon_training.dll',
                      'Tesseract/LIBPANGO_TRAINING.DLL',

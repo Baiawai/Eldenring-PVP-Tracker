@@ -18,6 +18,19 @@ from test_store_ping import load_peer_tracking
 
 
 class NativePingBridgeTests(unittest.TestCase):
+    def test_steam_aggregate_rejects_private_or_unbounded_values(self):
+        tracking = load_peer_tracking()
+        job = tracking._NativeElevationAttempt(Path('.'), [])
+        counts = {'modern': 1, 'modern_ping': 0, 'legacy': 1,
+                  'legacy_endpoint': 1, 'legacy_relay': 0, 'modern_legacy': 0,
+                  'modern_legacy_endpoint': 0, 'modern_legacy_relay': 0, 'id': 'private'}
+        job.update_steam_counts(counts)
+        self.assertNotIn('private', repr(job.diagnostic_counts()))
+        self.assertEqual(job.diagnostic_counts()['steam']['legacy_endpoint'], 1)
+        counts['legacy'] = 999
+        job.update_steam_counts(counts)
+        self.assertIsNone(job.diagnostic_counts()['steam'])
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='native-ping-bridge-')
         self.addCleanup(self.tmp.cleanup)
@@ -64,6 +77,20 @@ class NativePingBridgeTests(unittest.TestCase):
              patch.object(job, '_close_native_resources'), patch.object(tracking, '_record_ping_diagnostic'):
             job._run()
         self.assertIsNone(self.journal.read())
+
+    def test_malformed_native_diagnostic_frame_is_rejected(self):
+        tracking = load_peer_tracking()
+        job = tracking._NativeElevationAttempt(Path('.'), [])
+        frames = [(protocol.HELLO, 0, b''), (protocol.READY, 0, b''),
+                  (protocol.DIAGNOSTIC, 1, b'bad')]
+        with patch.object(transport, 'open_channels', return_value=(Mock(), Mock(), None, self.record)), \
+             patch.object(tracking, '_native_ping_journal', return_value=self.journal), \
+             patch.object(transport, 'write_frame'), patch.object(protocol, 'read_frame', side_effect=frames), \
+             patch.object(job, '_send_commands'), patch.object(job, '_close_native_resources'), \
+             patch.object(tracking, '_record_ping_diagnostic'):
+            job._run()
+        self.assertEqual(job.poll()[1], 'unavailable')
+        self.assertIsNone(job.diagnostic_counts()['etw'])
 
     def test_crash_after_start_preserves_record_for_recovery(self):
         tracking = load_peer_tracking()
@@ -244,6 +271,8 @@ class NativePingBridgeTests(unittest.TestCase):
                             if token:
                                 result += protocol.RESULT.pack(token, 31, 0, 315, 27)
                             transport.write_frame(clients[0], protocol.frame(protocol.SNAPSHOT, seq, result))
+                            transport.write_frame(clients[0], protocol.frame(protocol.DIAGNOSTIC, seq,
+                                protocol.DIAGNOSTIC_COUNTERS.pack(12, 11, 10, 9, 8, 2)))
                         elif kind == protocol.STOP:
                             # A queued snapshot must not hide the subsequent
                             # proof that the collector stopped its session.
@@ -276,6 +305,31 @@ class NativePingBridgeTests(unittest.TestCase):
                     time.sleep(.02)
                 self.assertEqual(value['ping'], 31)
                 self.assertEqual(value['average_ping'], 31.5)
+                deadline = time.monotonic() + 5
+                while job.diagnostic_counts()['etw'] is None and time.monotonic() < deadline:
+                    time.sleep(.02)
+                self.assertEqual(job.diagnostic_counts()['etw']['samples'], 8)
+                from application.ping_flight_diagnostics import Recorder
+                recorder = Recorder(Path(self.tmp.name) / 'anonymous.jsonl')
+                recorder.submit(job.diagnostic_counts())
+                recorder.queue.join()
+                saved = json.loads(recorder.path.read_text(encoding='ascii'))
+                self.assertEqual(saved['counters']['etw']['matched_receive'], 9)
+                self.assertNotIn('synthetic', repr(saved))
+                with patch.object(tracking, '_upgrade_job', job), patch.object(tracking, '_PING_FLIGHT_ENABLED', True):
+                    diag = tracking._diagnostic()['native_ping']
+                self.assertEqual({key: diag[key] for key in ('visible', 'with_endpoint', 'accepted', 'ambiguous')},
+                                 {'visible': 1, 'with_endpoint': 1, 'accepted': 1, 'ambiguous': 0})
+                self.assertTrue(diag['ready'])
+                self.assertTrue(diag['endpoints_received'])
+                self.assertTrue(diag['table_current'])
+                self.assertGreater(diag['snapshots'], 0)
+                self.assertEqual(diag['with_ping'], 1)
+                self.assertNotIn('synthetic', repr(diag))
+                self.assertNotIn(str(0x01020304), repr(diag))
+                self.assertNotIn('1234', repr(diag))
+                job.update_endpoints([])
+                self.assertEqual(job.diagnostic_counts()['with_ping'], 0)
                 job.cancel()
                 self.assertTrue(done.wait(5))
                 helper.join(2)

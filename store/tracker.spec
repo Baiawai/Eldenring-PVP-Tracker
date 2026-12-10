@@ -38,6 +38,10 @@ datas += [(str(steam_peer_dir / 'amd64' / name), 'application/steam_peers/amd64'
           for name in steam_amd64_files]
 datas += [(str(root / 'application' / 'steam_logo.png'), 'application')]
 datas += [(str(root / 'store' / 'store-build.marker'), 'application')]
+if os.environ.get('TRACKER_STORE_PING_DIAGNOSTIC_FLIGHT') == '1':
+    ping_marker = source_dir / 'application' / 'ping-flight-diagnostic.marker'
+    ping_marker.write_text('private flight only\n', encoding='ascii')
+    datas += [(str(ping_marker), 'application')]
 datas += copy_metadata('windows-capture')
 # PyWinRT projections load their generated metadata from disk at runtime.
 winrt_modules = ['winrt.windows.applicationmodel', 'winrt.windows.services.store',

@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory=$true)][string]$ZigArchive,
-    [Parameter(Mandatory=$true)][string]$OutputPath
+    [Parameter(Mandatory=$true)][string]$OutputPath,
+    [switch]$PingDiagnosticFlight
 )
 $ErrorActionPreference = 'Stop'
 
@@ -33,7 +34,9 @@ try {
     $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $work 'global-cache'
     $env:ZIG_LOCAL_CACHE_DIR = Join-Path $work 'local-cache'
     $exe = Join-Path $work 'TrackerPingNative.exe'
-    & $zig cc -target x86_64-windows-gnu -O2 -nostdlib -g0 `
+    [string[]]$diagnosticFlags = @()
+    if ($PingDiagnosticFlight) { $diagnosticFlags += '-DPING_FLIGHT_DIAGNOSTIC=1' }
+    & $zig cc -target x86_64-windows-gnu -O2 -nostdlib -g0 @diagnosticFlags `
         -isystem (Join-Path $zigRoot 'lib\libc\include\x86_64-windows-gnu') `
         -isystem (Join-Path $zigRoot 'lib\libc\include\any-windows-any') `
         '-Wl,-e,WinMainCRTStartup' '-Wl,--subsystem,windows' `

@@ -20,6 +20,7 @@
 #define MSG_RECOVERED 19u
 #define MSG_HELLO 20u
 #define MSG_CLEANED 21u
+#define MSG_DIAGNOSTIC 22u
 
 typedef struct { uint8_t token[16]; uint32_t ipv4; uint16_t port; } ProtocolPeer;
 typedef struct { uint16_t count; ProtocolPeer peers[TRACKED_MAX]; } ProtocolTable;

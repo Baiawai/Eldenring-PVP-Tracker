@@ -10,6 +10,17 @@ MAGIC = b'EPG1'
 VERSION = 1
 TABLE, QUERY, STOP, START = 1, 2, 3, 4
 READY, SNAPSHOT, ERROR, RECOVERED, HELLO, CLEANED = 16, 17, 18, 19, 20, 21
+DIAGNOSTIC = 22
+DIAGNOSTIC_COUNTERS = struct.Struct('<6Q')
+DIAGNOSTIC_NAMES = ('udp_send', 'udp_receive', 'matched_send', 'matched_receive',
+                    'samples', 'unmatched_receive')
+
+
+def diagnostic_counts(payload):
+    """Decode only fixed anonymous counters from the native helper."""
+    if not isinstance(payload, bytes) or len(payload) != DIAGNOSTIC_COUNTERS.size:
+        raise ValueError('invalid native ping diagnostic')
+    return dict(zip(DIAGNOSTIC_NAMES, DIAGNOSTIC_COUNTERS.unpack(payload)))
 HEADER = struct.Struct('<4sHHIQ')
 COUNT = struct.Struct('<HH')
 ENTRY = struct.Struct('<16sIHH')
@@ -60,6 +71,10 @@ class PeerTable:
         self.seq = 0
         self._peers = {}
         self._retired = set()
+        # Aggregate counts only: the private endpoints and Steam identities
+        # must never be copied into diagnostics or logs.
+        self.diagnostic = {'visible': 0, 'with_endpoint': 0,
+                           'accepted': 0, 'ambiguous': 0}
 
     def retire(self, identities):
         # A disconnect/reconnect may occur between command-thread wakeups.
@@ -79,6 +94,10 @@ class PeerTable:
         endpoints = Counter(endpoint for ident, endpoint in candidates)
         wanted = {ident: endpoint for ident, endpoint in candidates
                   if ids[ident] == 1 and endpoints[endpoint] == 1}
+        self.diagnostic = {'visible': len(visible_ids),
+                           'with_endpoint': len(ids),
+                           'accepted': len(wanted),
+                           'ambiguous': len(ids.keys() - wanted.keys())}
         if (self.seq and not (self._retired & wanted.keys()) and
                 {ident: value[1] for ident, value in self._peers.items()} == wanted):
             self._retired.clear()

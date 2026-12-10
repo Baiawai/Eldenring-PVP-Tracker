@@ -31,6 +31,11 @@ typedef struct {
     ULONG stop_result;
 } Collector;
 static Collector app;
+#ifdef PING_FLIGHT_DIAGNOSTIC
+/* Build-time proof consumed by the Store artifact checker. Volatile keeps the
+   marker in the binary; it does not contain any runtime or user data. */
+static volatile const char flight_build_marker[] = "TRACKER_PING_FLIGHT_NATIVE_V1";
+#endif
 
 static size_t wlen(const WCHAR *s) { size_t n=0; while(s[n])n++; return n; }
 static int parse_u32(const WCHAR *s, DWORD *out) {
@@ -239,6 +244,9 @@ static int stop_trace(void) {
 }
 static int run_protocol(void) {
     uint8_t frame[FRAME_LIMIT],header[FRAME_HEADER];ProtocolHeader h;ProtocolTable next;size_t bytes;
+#ifdef PING_FLIGHT_DIAGNOSTIC
+    uint8_t diagnostic[48];
+#endif
     if(!send_frame(MSG_READY,0,NULL,0))return 0;
     for(;;) {
         if(!transfer(app.command,header,FRAME_HEADER,0,PARENT_TIMEOUT_MS))return 1;
@@ -250,8 +258,18 @@ static int run_protocol(void) {
             ReleaseSRWLockExclusive(&app.ping.lock);continue;
         }
         if(h.type==MSG_QUERY && h.length==0 && app.seq && h.seq==app.seq){
-            AcquireSRWLockExclusive(&app.ping.lock);bytes=write_snapshot(frame,app.seq,&app.table,&app.ping.state);ReleaseSRWLockExclusive(&app.ping.lock);
-            if(!transfer(app.data,frame,(DWORD)bytes,1,WRITE_TIMEOUT_MS))return 0;continue;
+            AcquireSRWLockExclusive(&app.ping.lock);bytes=write_snapshot(frame,app.seq,&app.table,&app.ping.state);
+#ifdef PING_FLIGHT_DIAGNOSTIC
+            write64(diagnostic,app.ping.send);write64(diagnostic+8,app.ping.receive);
+            write64(diagnostic+16,app.ping.matched_send);write64(diagnostic+24,app.ping.matched_receive);
+            write64(diagnostic+32,app.ping.samples);write64(diagnostic+40,app.ping.unmatched_receive);
+#endif
+            ReleaseSRWLockExclusive(&app.ping.lock);
+            if(!transfer(app.data,frame,(DWORD)bytes,1,WRITE_TIMEOUT_MS))return 0;
+#ifdef PING_FLIGHT_DIAGNOSTIC
+            if(!send_frame(MSG_DIAGNOSTIC,app.seq,diagnostic,sizeof(diagnostic)))return 0;
+#endif
+            continue;
         }
         send_error(1);return 0;
     }
@@ -270,6 +288,9 @@ void WinMainCRTStartup(void) {
     DWORD pid,init_result,wait,old_pid; uint64_t created,old_created; WCHAR base[64],old_nonce[33]; int ok=0,clean=1,started=0;
     HANDLE init_thread,wait_handles[2];
     Recovery recovery;TraceProperties query;
+#ifdef PING_FLIGHT_DIAGNOSTIC
+    if(flight_build_marker[0]!='T')ExitProcess(9);
+#endif
     app.consumer=INVALID_PROCESSTRACE_HANDLE;InitializeSRWLock(&app.ping.lock);
     if(!parse_args(&pid,&created,base,old_nonce,&old_pid,&old_created)||!verify_parent(pid,created))goto done;
     /* The fresh nonce avoids PID reuse; the SID hash binds the name to the

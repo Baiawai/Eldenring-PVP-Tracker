@@ -264,6 +264,10 @@ class TrackerSteamPeers {
                 seedCandidates.Clear();
                 var peers = new List<object>();
                 var privateEndpoints = new List<object>();
+#if PING_FLIGHT_DIAGNOSTIC
+                int diagModern = 0, diagModernPing = 0, diagLegacy = 0, diagLegacyEndpoint = 0, diagLegacyRelay = 0;
+                int diagModernLegacy = 0, diagModernLegacyEndpoint = 0, diagModernLegacyRelay = 0;
+#endif
                 DateTime ownerSnapshotAt = DateTime.UtcNow;
                 ulong lobbyOwner = lobbyOwners.Owner(ownerSnapshotAt);
                 double? lobbyOwnerSeenAt = lobbyOwners.SeenAt(ownerSnapshotAt);
@@ -312,6 +316,28 @@ class TrackerSteamPeers {
                         // avatars for other peers as sent: they may move into
                         // the visible set on the very next update.
                         if (peers.Count >= 16) continue;
+#if PING_FLIGHT_DIAGNOSTIC
+                        if (connected) {
+                            diagModern++;
+                            if (realtime.m_nPing >= 0) diagModernPing++;
+                            // Diagnostic-only query: never use this additional
+                            // state to change the live peer or ping decision.
+                            try {
+                                P2PSessionState_t diagnosticLegacy;
+                                if (SteamNetworking.GetP2PSessionState(sid, out diagnosticLegacy) &&
+                                    diagnosticLegacy.m_eP2PSessionError == 0 &&
+                                    (diagnosticLegacy.m_bConnecting != 0 || diagnosticLegacy.m_bConnectionActive != 0)) {
+                                    diagModernLegacy++;
+                                    if (diagnosticLegacy.m_nRemoteIP != 0 && diagnosticLegacy.m_nRemotePort != 0) diagModernLegacyEndpoint++;
+                                    if (diagnosticLegacy.m_bUsingRelay != 0) diagModernLegacyRelay++;
+                                }
+                            } catch (Exception) { }
+                        } else if (old) {
+                            diagLegacy++;
+                            if (legacy.m_nRemoteIP != 0 && legacy.m_nRemotePort != 0) diagLegacyEndpoint++;
+                            if (legacy.m_bUsingRelay != 0) diagLegacyRelay++;
+                        }
+#endif
                         string name;
                         TracePing("before_persona");
                         try { name = SteamFriends.GetFriendPersonaName(sid); }
@@ -383,8 +409,18 @@ class TrackerSteamPeers {
                             lobby_owner_expired_revision=lobbyOwners.ExpiredRevision(ownerSnapshotAt),
                             lobby_owner_expired_at=lobbyOwners.ExpiredAt(ownerSnapshotAt),
                             peers=peers });
-                if (!advanced && privateEndpointsEnabled)
+                if (!advanced && privateEndpointsEnabled) {
+#if PING_FLIGHT_DIAGNOSTIC
+                    Emit(new { type="private_endpoints", peers=privateEndpoints, steam_counts=new {
+                        modern=diagModern, modern_ping=diagModernPing, legacy=diagLegacy,
+                        legacy_endpoint=diagLegacyEndpoint, legacy_relay=diagLegacyRelay,
+                        modern_legacy=diagModernLegacy, modern_legacy_endpoint=diagModernLegacyEndpoint,
+                        modern_legacy_relay=diagModernLegacyRelay },
+                        diagnostic_build="TRACKER_PING_FLIGHT_STEAM_V1" });
+#else
                     Emit(new { type="private_endpoints", peers=privateEndpoints });
+#endif
+                }
                 TracePing("after_emit");
                 Thread.Sleep(1000);
             }

@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from application.version import APP_VERSION
+from store.check_ping_flight_helpers import check as check_ping_flight_helpers
 from store.static_assets import EXCLUDED_STATIC_ASSETS
 from store.local_data_assets import EXCLUDED_LOCAL_DATA
 
@@ -144,9 +145,12 @@ def verify_store_executable(path):
         raise ValueError('Unable to inspect the Store executable') from error
 
 
-def verify(path, expected_identity=None, expected_publisher=None):
+def verify(path, expected_identity=None, expected_publisher=None, *, ping_diagnostic_flight=False):
     with zipfile.ZipFile(path) as package:
         names = set(package.namelist())
+        marker = '_internal/application/ping-flight-diagnostic.marker'
+        if (marker in names) != bool(ping_diagnostic_flight):
+            raise ValueError('Ping diagnostic flight marker does not match the requested verification mode')
         missing = sorted(set(REQUIRED) - names)
         if missing:
             raise ValueError('Missing required package files: ' + ', '.join(missing))
@@ -233,6 +237,7 @@ def verify(path, expected_identity=None, expected_publisher=None):
         native_helper = '_internal/application/steam_peers/TrackerPingNative.exe'
         if package.read(native_helper) != (ROOT / 'application/steam_peers/TrackerPingNative.exe').read_bytes():
             raise ValueError('Package native ping helper differs from the checked source artifact')
+        check_ping_flight_helpers(package.read(helper), package.read(native_helper), ping_diagnostic_flight)
     digest = hashlib.sha256()
     with Path(path).open('rb') as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b''):
@@ -247,9 +252,10 @@ def main():
     parser.add_argument('package', type=Path)
     parser.add_argument('--identity')
     parser.add_argument('--publisher')
+    parser.add_argument('--ping-diagnostic-flight', action='store_true')
     args = parser.parse_args()
     try:
-        result = verify(args.package, args.identity, args.publisher)
+        result = verify(args.package, args.identity, args.publisher, ping_diagnostic_flight=args.ping_diagnostic_flight)
     except (OSError, ValueError, ET.ParseError, zipfile.BadZipFile) as exc:
         parser.exit(1, 'Release verification failed: ' + str(exc) + '\n')
     print(json.dumps(result, ensure_ascii=False, indent=2))

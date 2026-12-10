@@ -11,6 +11,14 @@ from application import native_ping_transport as transport
 
 
 class NativePingProtocolTests(unittest.TestCase):
+    def test_native_diagnostic_has_only_expected_aggregate_counters(self):
+        raw = protocol.DIAGNOSTIC_COUNTERS.pack(10, 9, 8, 7, 6, 2)
+        self.assertEqual(protocol.diagnostic_counts(raw), {
+            'udp_send': 10, 'udp_receive': 9, 'matched_send': 8,
+            'matched_receive': 7, 'samples': 6, 'unmatched_receive': 2})
+        with self.assertRaises(ValueError):
+            protocol.diagnostic_counts(raw + b'x')
+
     def test_table_and_result_round_trip(self):
         table = protocol.PeerTable()
         raw = table.update([{'id': 'a', 'ipv4': 0x01020304, 'port': 1234}], {'a'})
@@ -42,8 +50,23 @@ class NativePingProtocolTests(unittest.TestCase):
         peers = [{'id': 'a', 'ipv4': 1, 'port': 2}, {'id': 'b', 'ipv4': 1, 'port': 2}]
         raw = table.update(peers, {'a', 'b'})
         self.assertEqual(protocol.COUNT.unpack_from(raw, protocol.HEADER.size), (0, 0))
+        self.assertEqual(table.diagnostic, {'visible': 2, 'with_endpoint': 2,
+                                            'accepted': 0, 'ambiguous': 2})
         peers[1] = {'id': 'a', 'ipv4': 3, 'port': 4}
         self.assertIsNone(table.update(peers, {'a'}))
+        self.assertEqual(table.diagnostic, {'visible': 1, 'with_endpoint': 1,
+                                            'accepted': 0, 'ambiguous': 1})
+
+    def test_diagnostic_counts_missing_and_unique_endpoints_without_identifiers(self):
+        table = protocol.PeerTable()
+        table.update([{'id': 'private-player', 'ipv4': 16909060, 'port': 54321},
+                      {'id': 'missing', 'ipv4': None, 'port': 0}],
+                     {'private-player', 'missing', 'not-in-envelope'})
+        self.assertEqual(table.diagnostic, {'visible': 3, 'with_endpoint': 1,
+                                            'accepted': 1, 'ambiguous': 0})
+        self.assertNotIn('private-player', repr(table.diagnostic))
+        self.assertNotIn('16909060', repr(table.diagnostic))
+        self.assertNotIn('54321', repr(table.diagnostic))
 
     def test_disconnect_reconnect_between_table_sends_gets_a_new_token(self):
         table = protocol.PeerTable()
