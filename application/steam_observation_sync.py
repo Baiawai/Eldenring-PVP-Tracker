@@ -420,7 +420,7 @@ def _game_name_consent_cycle(namespace, context):
     def send(payload):
         guard = online._CHARACTER_SELECTION_LOCK
         if not guard.acquire(blocking=False):
-            raise RuntimeError('character_selection_busy')
+            raise steam_observation_export.ObservationStateChanged('character_selection_busy')
         try:
             with online._LOCK:
                 current = online._settings(namespace=namespace)
@@ -452,6 +452,7 @@ def _run(*, namespace=None):
     namespace = _namespace(namespace)
     progress = _ScanProgress()
     rate_limit = _RateLimit()
+    retry_at = 0.0
     while True:
         delay = 60
         context = None
@@ -461,13 +462,16 @@ def _run(*, namespace=None):
             # Withdrawals also run when participation has been disabled. They
             # still share the same server's Retry-After deadline.
             rate_context = context or ((namespace.origin,) if namespace is not None and namespace.origin else None)
-            remaining = rate_limit.remaining(rate_context, time.monotonic())
+            now = time.monotonic()
+            remaining = max(retry_at - now, rate_limit.remaining(rate_context, now))
             if remaining:
                 _wake.wait(min(remaining, 60))
                 _wake.clear()
                 continue
             try:
                 name_grants = _game_name_consent_cycle(namespace, context)
+            except steam_observation_export.ObservationStateChanged:
+                raise
             except Exception as error:
                 # The local observation sync must continue if the server does
                 # not yet understand this optional consent protocol.
@@ -503,7 +507,7 @@ def _run(*, namespace=None):
                                               namespace=namespace, installation=ident)
                 def send(items):
                     if not online._CHARACTER_SELECTION_LOCK.acquire(blocking=False):
-                        raise RuntimeError('character_selection_busy')
+                        raise steam_observation_export.ObservationStateChanged('character_selection_busy')
                     try:
                         with online._LOCK:
                             if not allowed():
@@ -533,6 +537,10 @@ def _run(*, namespace=None):
                 progress.complete(cursor, more, time.monotonic())
                 if more:
                     delay = 1
+        except steam_observation_export.ObservationStateChanged:
+            progress.failed()
+            delay = 5
+            retry_at = time.monotonic() + delay
         except Exception as error:
             logging.getLogger(__name__).exception('Unable to synchronize Steam observations')
             progress.failed()

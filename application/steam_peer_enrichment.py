@@ -1,4 +1,4 @@
-"""Bounded in-memory Steam avatar cache and current connection durations.
+"""Bounded in-memory Steam avatar cache, connection durations and live estimates.
 
 The helper supplies avatar images obtained through Steamworks; this module
 never performs network requests or writes personal data to disk.
@@ -11,6 +11,8 @@ from collections import OrderedDict
 from io import BytesIO
 
 from PIL import Image, UnidentifiedImageError
+
+from application.peer_network import NetworkWindow
 
 _MAX_AVATAR_BYTES = 128 * 1024
 _MAX_ENTRIES = 128
@@ -48,6 +50,7 @@ class PeerCache:
     def __init__(self):
         self._avatars = OrderedDict()
         self._started = {}
+        self._network = {}
         self._next_avatar_revision = 0
 
     def update(self, peers, now=None):
@@ -82,13 +85,33 @@ class PeerCache:
             clean['average_ping'] = _measurement(clean.get('average_ping'), 60000)
             clean['jitter'] = _measurement(clean.get('jitter'), 60000)
             clean['quality'] = _measurement(clean.get('quality'), 1)
+            remote = _measurement(clean.pop('remote_quality', None), 1)
+            sample = clean.pop('ping_sample', None)
+            if type(sample) is not int or not 0 < sample <= 2147483647:
+                sample = None
+            if sid not in self._network:
+                self._network[sid] = NetworkWindow()
+            self._network[sid].observe(now, clean['ping'], sample, clean['jitter'], clean['quality'], remote)
             clean['connected_seconds'] = max(0, int(now - self._started[sid]))
             clean['avatar_available'] = entry is not None
             clean['avatar_revision'] = entry[2] if entry else None
             result.append(clean)
         self._started = {sid: started for sid, started in self._started.items() if sid in current}
+        self._network = {sid: window for sid, window in self._network.items() if sid in current}
         while len(self._avatars) > _MAX_ENTRIES:
             self._avatars.popitem(last=False)
+        return result
+
+    def display_peers(self, peers, now=None):
+        """Add ephemeral estimates only to copies intended for the two UIs."""
+        now = time.monotonic() if now is None else now
+        result = []
+        for peer in peers:
+            item = dict(peer)
+            window = self._network.get(peer.get('id'))
+            if window is not None:
+                item['network'] = window.summary(now)
+            result.append(item)
         return result
 
     def avatar(self, sid, now=None):

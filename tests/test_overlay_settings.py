@@ -64,6 +64,7 @@ class OverlaySettingsTests(unittest.TestCase):
                 'show_status': True, 'show_mode': True, 'show_peers': True, 'show_event': True,
                 'show_avatars': True, 'show_player_name': True, 'show_role': True, 'show_tracker_user': True, 'show_steam_id': False, 'show_country': True, 'show_ping': True,
                 'show_ping_average': True, 'show_jitter': False, 'show_quality': False, 'show_duration': True,
+                'show_latency_risk': True, 'show_stability': True, 'show_ping_spikes': True, 'show_packet_delivery': True,
                 'show_player_count': False, 'show_rank': True, 'show_player_stats': True, 'show_player_tags': True, 'show_player_favourite': True,
                 'show_recent_results': False,
                 'text_color': '#c7c7c7', 'text_opacity': 50, 'visibility_mode': 'capture', 'event_style': 'styled',
@@ -341,6 +342,7 @@ class OverlaySettingsTests(unittest.TestCase):
             module = load_module(database)
             keys = ('show_avatars', 'show_player_name', 'show_role', 'show_steam_id', 'show_country', 'show_ping',
                     'show_ping_average', 'show_jitter', 'show_quality', 'show_duration',
+                    'show_latency_risk', 'show_stability', 'show_ping_spikes', 'show_packet_delivery',
                     'show_player_count', 'show_rank', 'show_player_stats', 'show_player_tags', 'show_player_favourite')
             for key in keys:
                 module.set_options({key: True})

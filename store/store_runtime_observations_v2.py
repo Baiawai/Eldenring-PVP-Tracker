@@ -200,7 +200,7 @@ def _consent_cycle(context):
     with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
         def send(command):
             if not online._CHARACTER_SELECTION_LOCK.acquire(blocking=False):
-                raise RuntimeError('character_selection_busy')
+                raise scope.CharacterSelectionBusy()
             try:
                 with online._LOCK:
                     latest = _settings_context()
@@ -329,6 +329,13 @@ def _run():
                         pending_pvp_revocation=_pending_pvp_revocation)
                 if more:
                     delay = 1
+        except (scope.CharacterSelectionBusy, export.ObservationStateChanged):
+            # Selection and sync share this guard. Contention is temporary;
+            # restart the scan later without acknowledging or sending the
+            # batch. Keep retry_until so frequent wake-ups cannot spin here.
+            cursor, policy = 0, None
+            delay = 5
+            retry_until = max(retry_until, time.monotonic() + delay)
         except Exception as error:
             logging.getLogger(__name__).exception('Unable to synchronize scoped Steam observations')
             cursor, policy = 0, None

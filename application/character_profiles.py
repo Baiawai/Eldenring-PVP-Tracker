@@ -24,6 +24,7 @@ import unicodedata
 import uuid
 
 from application.elden_save_reader import CharacterSummary, SaveSummary, _CLASS_KEYS
+from application.profile_name_layout import arabic_order_alias
 
 
 class CharacterProfileError(ValueError):
@@ -92,6 +93,12 @@ def _payload(summary, char):
                'name': char.name, 'level': char.level,
                'starting_class': char.starting_class, 'seconds_played': char.seconds_played,
                'main_weapon': char.main_weapon}
+    # A reversed Latin/Arabic pair can produce identical pixels. Retain only
+    # the conflict flag, not the other slot's name, in the encrypted profile.
+    alias = arabic_order_alias(unicodedata.normalize('NFC', char.name))
+    if alias and any(other.slot_index != char.slot_index and other.level == char.level
+                     and unicodedata.normalize('NFC', other.name) == alias for other in summary.characters):
+        payload['avatar_name_ambiguous'] = True
     if char.summary_name is not None:
         # An explicit selection confirms only this exact disagreement. The
         # encrypted profile stores a digest instead of a second character name.
@@ -889,7 +896,7 @@ def save_captured_avatar(db, character_id, profile):
         raise CharacterProfileError('character_selection_changed')
     selected = _decode(row[0])
     name, level, avatar = profile.get('name'), profile.get('level'), profile.get('avatar')
-    if (not isinstance(name, str) or not isinstance(selected.get('name'), str) or
+    if (selected.get('avatar_name_ambiguous') or not isinstance(name, str) or not isinstance(selected.get('name'), str) or
             unicodedata.normalize('NFC', name) != unicodedata.normalize('NFC', selected['name']) or
             type(level) is not int or level != selected.get('level')):
         raise CharacterProfileError('captured_character_mismatch')

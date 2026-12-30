@@ -166,6 +166,10 @@ def _unscoped_host_participant_witness(metadata, events, current_id, *, allow_un
     return witnessed
 
 
+class ObservationStateChanged(RuntimeError):
+    """Discard this unsent page and rebuild it from current local evidence."""
+
+
 class ObservationConflict(Exception):
     """The server identified observations conflicting with immutable identities."""
 
@@ -704,7 +708,7 @@ def sync_page(history, state, origin_key, after, *, decrypt, send, allowed, incl
                 _wire_observation(item), sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
                 for item in current if item['event_id'] in protected}
             if current_digests != protected or not allowed():
-                raise RuntimeError('steam_observation_evidence_changed')
+                raise ObservationStateChanged('steam_observation_evidence_changed')
         try:
             response = send([observation for observation, _ in changed])
         except HTTPError as error:

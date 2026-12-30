@@ -480,6 +480,9 @@ if getattr(sys, 'frozen', False) and len(sys.argv) == 3 and sys.argv[1] == '--di
     from application import online_leaderboard, ocr_runner, store_smoke
     with app.test_client() as client:
         response = client.get('/')
+        # A fresh profile has not opted into the leaderboard. Login must stop locally.
+        with patch.object(online_leaderboard, '_call') as login_call:
+            login = client.post('/online-leaderboard/steam-login')
         result = {'status': response.status_code, 'application_version': APP_VERSION,
                   'version_matches_interface': APP_VERSION.encode('utf-8') in response.data,
                   'steam_ping_store_auto': store_smoke.ping_automatic_request(peer_tracking),
@@ -487,7 +490,9 @@ if getattr(sys, 'frozen', False) and len(sys.argv) == 3 and sys.argv[1] == '--di
                   'interface': b'id="game_language"' in response.data and response.status_code == 200,
                   'store_mode': b'data-store-build="true"' in response.data,
                   'legacy_leaderboard_disabled': client.get('/syncMulti').status_code == 404,
-                  'steam_login_route': client.post('/online-leaderboard/steam-login').status_code == 503,
+                  'steam_login_route': (login.status_code == 409
+                                        and login.get_json(silent=True) == {'error': 'participation_disabled'}
+                                        and not login_call.called),
                   'production_leaderboard': online_leaderboard._base_url() == 'https://eldenringpvp.com',
                   'store_distribution_marker': online_leaderboard.STORE_BUILD}
         # Exercise the bundled OCR subprocess and its positioned-text output on

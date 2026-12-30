@@ -4,6 +4,7 @@ import sys
 import types
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
 from flask import Flask, got_request_exception
 
@@ -112,6 +113,39 @@ class DiagnosticHookTests(unittest.TestCase):
         self.assertEqual(record.call_args.kwargs['exception'], 'ValueError')
         self.assertNotIn('private', repr(record.call_args).lower())
         self.assertNotIn('secret', repr(record.call_args).lower())
+
+    def test_logged_http_exception_records_only_its_numeric_status(self):
+        handler = diagnostic_hooks.DiagnosticLogHandler()
+        try:
+            failure = HTTPError('https://private.invalid/private-token', 409, 'private user', {}, None)
+            failure.tracker_observation_reason = 'observation_consent_unavailable'
+            raise failure
+        except HTTPError as error:
+            info = logging.LogRecord('application.synthetic', logging.ERROR,
+                                     'C:/private/online_leaderboard.py', 123,
+                                     'secret %s', ('private',), sys.exc_info())
+            with patch('application.error_log.record_diagnostic') as record:
+                handler.handle(info)
+            error.close()
+        self.assertEqual(record.call_args.kwargs['category'], 'http')
+        self.assertEqual(record.call_args.kwargs['exception'], 'HTTPError')
+        self.assertEqual(record.call_args.kwargs['http_status'], 409)
+        self.assertEqual(record.call_args.kwargs['remote_reason'], 'observation_consent_unavailable')
+        self.assertNotIn('private', repr(record.call_args).lower())
+        self.assertNotIn('secret', repr(record.call_args).lower())
+
+    def test_scoped_store_error_keeps_fixed_source_without_message(self):
+        for source in ('steam_observation_store_scope.py', 'store_observation_policy.py'):
+            with self.subTest(source=source):
+                try:
+                    exec(compile("raise RuntimeError('private user and token')",
+                                 'C:/private/' + source, 'exec'))
+                except RuntimeError as error:
+                    with patch('application.error_log.record_diagnostic') as record:
+                        diagnostic_hooks.report_request_exception(None, error)
+                self.assertEqual(record.call_args.kwargs['source'], source)
+                self.assertEqual(record.call_args.kwargs['line'], 1)
+                self.assertNotIn('private', repr(record.call_args).lower())
 
     def test_exception_hooks_preserve_prior_hooks_and_do_not_repeat_startup_report(self):
         old_sys, old_thread = Mock(), Mock()

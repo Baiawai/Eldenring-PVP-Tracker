@@ -44,6 +44,21 @@ class PeerSnapshotHeartbeatTests(unittest.TestCase):
              patch.object(self.peers, '_diagnostic', return_value={}):
             return self.peers.passive_snapshot()
 
+    def test_both_displays_share_one_estimate_and_history_receives_no_network_window(self):
+        self.peer.update(ping=45, quality=.995, remote_quality=.965)
+        for index in range(5):
+            self.peer['ping_sample'] = index + 1
+            self.publish(100 + index)
+        expected = dict(risk=2, stability=0, spikes=0, samples=5, delivery=96.5)
+        for result in (self.snapshot(105), self.passive_snapshot(105)):
+            self.assertEqual(result['peers'][0]['network'], expected)
+            result['peers'][0]['network']['samples'] = 0
+        self.assertEqual(self.snapshot(106)['peers'][0]['network'], expected)
+        for _, peers, _ in self.observed:
+            self.assertFalse({'network', 'ping_sample', 'remote_quality'} & peers[0].keys())
+        self.assertIsNone(self.passive_snapshot(115)['peers'][0]['network']['risk'])
+        self.assertIsNone(self.snapshot(115)['peers'][0]['network']['delivery'])
+
     def test_owner_time_is_unchanged_while_helper_heartbeats_continue(self):
         self.publish(100)
         self.publish(125, seen_at=1000)
@@ -133,6 +148,34 @@ class PeerSnapshotHeartbeatTests(unittest.TestCase):
             with self.assertRaises(StopIteration):
                 self.peers._snapshot_watchdog()
         expire.assert_called_once_with()
+
+    def test_only_a_blocked_read_can_restart_the_current_unprivileged_reader(self):
+        p = self.peers
+        process = p._process = Mock()
+        process.poll.return_value = None
+        job = p._upgrade_job = Mock()
+        clock = [1]
+        def lines():
+            clock[0] += 1
+            self.assertFalse(p._restart_silent_reader())
+            yield 'healthy'
+            clock[0] += 32
+            p._process = Mock()
+            self.assertFalse(p._restart_silent_reader())
+            p._process = process
+            self.assertTrue(p._restart_silent_reader())
+            self.assertFalse(p._restart_silent_reader())
+            yield 'too late'
+        process.stdout = lines()
+        with patch.object(p.time, 'monotonic', side_effect=lambda: clock[0]):
+            reader = iter(p._SteamReader(process))
+            self.assertEqual(next(reader), 'healthy')
+            clock[0] += 120
+            self.assertFalse(p._restart_silent_reader())
+            self.assertEqual(list(reader), [])
+        self.assertIsNone(p._waiting_reader)
+        process.kill.assert_called_once()
+        job.cancel.assert_not_called()
 
 
 if __name__ == '__main__':

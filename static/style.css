@@ -2328,13 +2328,19 @@ font-family: optimus princeps;
 .steam-peer-quality.is-good::before { background:#82d7a1; }
 .steam-peer-quality.is-fair::before { background:#e6be72; }
 .steam-peer-quality.is-poor::before { background:#e07878; }
-.steam-peer-details { display:flex; flex-direction:column; gap:2px; color:#c0b8a5; font:18px/1.3 "Agmena Tracker",serif; overflow-wrap:anywhere; }
+.steam-peer-details { display:flex; flex-direction:column; grid-column:1 / -1; min-width:0; gap:2px; color:#c0b8a5; font:18px/1.3 "Agmena Tracker",serif; overflow-wrap:anywhere; text-wrap:balance; }
+.steam-peer-latency-risk { color:#b9b3a6; }
+.steam-peer-latency-risk::before { content:""; display:inline-block; width:7px; height:7px; margin-inline-end:5px; border-radius:50%; background:currentColor; vertical-align:middle; }
+.steam-peer-latency-risk[data-level="0"] { color:#85cda4; }
+.steam-peer-latency-risk[data-level="1"] { color:#e1c16e; }
+.steam-peer-latency-risk[data-level="2"] { color:#f39b57; }
+.steam-peer-latency-risk[data-level="3"] { color:#ee7777; }
 .steam-peer-game-name, .steam-peer-id, .steam-peer-encounters { color:#c0b8a5; font:18px/1.3 "Agmena Tracker",serif; overflow-wrap:anywhere; }
 .steam-peer-game-name { color:#fff; }
 .steam-peer-tracker-user { color:#d9c28e; font:18px/1.3 "Agmena Tracker",serif; overflow-wrap:anywhere; }
 .steam-peer-details:empty, .steam-peer-country:empty { display:none; }
 .steam-peer-country { grid-column:1 / -1; min-width:0; margin:0; }
-.steam-peer-country .ip-country, .steam-peer-info :is(.steam-peer-host, .steam-peer-quality, .steam-peer-details span) { margin-left:0; }
+.steam-peer-country .ip-country, .steam-peer-info :is(.steam-peer-host, .steam-peer-quality), .steam-peer-details span { margin-left:0; }
 .steam-peer-country .ip-country { max-width:100%; }
 .live .steam-peer-country img { display:block; flex:none; width:24px; height:18px; max-width:100%; object-fit:cover; box-shadow:none; }
 .live-preview { position: relative; }

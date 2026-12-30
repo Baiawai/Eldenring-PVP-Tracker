@@ -118,6 +118,11 @@ namespace SteamP2PInfo
 
             Running = false;
             kernelSession.Dispose();
+            // A new game can reuse this process and the same endpoint.
+            if (!eventThread.Join(5000)) throw new TimeoutException("ETW reader did not stop");
+            lock (lockObj) { pings.Clear(); }
+            kernelSession = null;
+            eventThread = null;
         }
 
         /// <summary>
@@ -148,16 +153,22 @@ namespace SteamP2PInfo
         }
 
         /// <summary>
-        /// Get the average ping to the provided endpoint, or -1 if none exists.
+        /// Read the last ping and its sample counter in the same critical section.
         /// Net ID given by (port << 32) | ipv4.
         /// </summary>
         /// <param name="netId"></param>
         /// <returns></returns>
-        public static double GetPing(ulong netId)
+        public static double GetPing(ulong netId, out int sample)
         {
             lock (lockObj)
             {
-                return pings.ContainsKey(netId) ? pings[netId].ping : -1;
+                PingInfo info;
+                if (pings.TryGetValue(netId, out info) && info.cnt > 0) {
+                    sample = info.cnt;
+                    return info.ping;
+                }
+                sample = 0;
+                return -1;
             }
         }
 

@@ -81,6 +81,7 @@
 .character-card-summary-help::after { content:attr(data-tooltip); position:absolute; z-index:5; bottom:calc(100% + 8px); inset-inline-start:0; box-sizing:border-box; width:min(260px,60vw); padding:9px 11px; border:1px solid #75603a; background:#161710; color:#ead6aa; box-shadow:0 4px 12px #0009; font-size:18px; line-height:1.35; text-align:start; white-space:normal; pointer-events:none; opacity:0; visibility:hidden; transition:opacity .15s ease; }
 .character-card-summary-help:hover::after, .character-card-summary-help:focus::after { opacity:1; visibility:visible; }
 .character-account, .character-identity { display:grid; gap:7px; margin:17px 0 0; color:#e4d2ad; }
+.character-account { max-width:420px; margin:0 0 18px; }
 .character-legacy-rename-name { display:grid; gap:7px; margin:17px 0 0; color:#e4d2ad; overflow-wrap:anywhere; }
 .character-legacy-stored-name { color:#f3dfaa; user-select:text; }
 .character-legacy-rename-name input { box-sizing:border-box; width:100%; max-width:100%; min-height:46px; padding:9px 12px; border:1px solid #75603a; border-radius:0; background:#171a12; color:#ead9b3; font:18px/1.35 var(--app-font,serif); }

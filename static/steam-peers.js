@@ -68,6 +68,29 @@
         const h = Math.floor(seconds / 3600), m = Math.floor(seconds / 60) % 60, s = seconds % 60;
         return [h, m, s].map(n => String(n).padStart(2, '0')).join(':');
     }
+    function renderNetwork(n, network) {
+        const {risk, stability, spikes, samples, delivery} = network || {};
+        const level = value => Number.isInteger(value) && value >= 0 && value <= 3;
+        const riskText = level(risk) ? [
+            tr('network_risk_0', 'Très faible'), tr('network_risk_1', 'Modéré'),
+            tr('network_risk_2', 'Élevé'), tr('network_risk_3', 'Très élevé')
+        ][risk] :
+            (samples ? tr('network_analyzing', 'Analyse en cours') : tr('network_unknown', 'Indéterminé'));
+        n.risk.hidden = !network || !visible('show_latency_risk');
+        n.risk.dataset.level = level(risk) ? String(risk) : 'unknown';
+        n.risk.textContent = tr('network_risk', 'Risque de latence') + ' · ' + riskText;
+        n.stability.hidden = !visible('show_stability') || !level(stability);
+        n.stability.textContent = n.stability.hidden ? '' : tr('network_stability', 'Stabilité') + ' · ' + [
+            tr('network_stability_0', 'Stable'), tr('network_stability_1', 'Variable'),
+            tr('network_stability_2', 'Instable'), tr('network_stability_3', 'Très instable')
+        ][stability];
+        n.spikes.hidden = !visible('show_ping_spikes') || !Number.isInteger(samples) || samples < 1 || samples > 10 ||
+            !Number.isInteger(spikes) || spikes < 0 || spikes > samples;
+        n.spikes.textContent = n.spikes.hidden ? '' : tr('network_spikes', 'Pics de latence') + ' · ' + spikes + '/' + samples;
+        n.delivery.hidden = !visible('show_packet_delivery') || !Number.isFinite(delivery) || delivery < 0 || delivery > 100;
+        n.delivery.textContent = n.delivery.hidden ? '' : tr('network_delivery', 'Paquets reçus dans l’ordre') + ' · ' +
+            delivery.toLocaleString(document.documentElement.lang || undefined, {maximumFractionDigits:1}) + ' %';
+    }
     function createCard(id) {
         const item = document.createElement('li');
         item.className = 'steam-peer-item';
@@ -94,10 +117,15 @@
         const duration = document.createElement('span'); duration.className = 'steam-peer-duration';
         const average = document.createElement('span'); average.className = 'steam-peer-ping-detail';
         const jitter = document.createElement('span'); jitter.className = 'steam-peer-jitter';
-        details.append(duration, average, jitter);
+        const risk = document.createElement('span'); risk.className = 'steam-peer-latency-risk';
+        const stability = document.createElement('span'); stability.className = 'steam-peer-stability';
+        const spikes = document.createElement('span'); spikes.className = 'steam-peer-ping-spikes';
+        const delivery = document.createElement('span'); delivery.className = 'steam-peer-packet-delivery';
+        details.append(duration, average, jitter, risk, stability, spikes, delivery, encounters);
         identity.append(avatar);
         heading.append(name, ping);
-        info.append(heading, gameName, hostRole, trackerUser, steamId, details, encounters); item.append(identity, info, country);
+        info.append(heading, gameName, hostRole, trackerUser, steamId);
+        item.append(identity, info, details, country);
         name.addEventListener('click', async function() {
             window.uiSetStatus(profileStatus);
             try {
@@ -107,7 +135,7 @@
             } catch (_) { window.uiSetStatus(profileStatus, 'steam_profile_error', 'Impossible d’ouvrir ce profil Steam.'); }
         });
         item._peerNodes = {identity, avatar, info, name, gameName, hostRole, trackerUser, steamId, ping, country,
-                           details, duration, average, jitter, encounters};
+                           details, risk, stability, spikes, delivery, duration, average, jitter, encounters};
         item._avatarState = {wanted:null, loaded:null, pending:false, nextTry:0, token:0};
         return item;
     }
@@ -160,8 +188,9 @@
         n.jitter.hidden = !visible('show_jitter');
         n.jitter.textContent = tr('steam_peer_jitter', 'Variation du ping') + ' : ' +
             (Number.isFinite(peer.jitter) && peer.jitter >= 0 && peer.jitter <= 60000 ? Math.round(peer.jitter) + ' ms' : '—');
-        n.details.hidden = n.duration.hidden && n.average.hidden && n.jitter.hidden;
+        renderNetwork(n, peer.network);
         n.encounters.hidden = !visible('show_player_stats');
+        n.details.hidden = Array.from(n.details.children).every(node => node.hidden);
         const count = Number.isSafeInteger(peer.encounters) && peer.encounters >= 0 ? peer.encounters : '—';
         n.encounters.textContent = tr('overlay_encounter_count', 'Nombre de rencontres') + ' : ' + count;
         // Read only the local cache. A new revision triggers one refresh;

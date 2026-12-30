@@ -86,11 +86,21 @@ body .app-content p.online-main-status button.online-profile-action:focus-visibl
 /* Ranking controls are styled together in leaderboard.css. */
 .cadre_multi .leaderboard-header .leaderboard-eyebrow { text-transform:uppercase; }
 
-.leaderboard-steam-link { display:inline-block; margin-top:10px; color:#e3cca1; font-size:18px; text-decoration:underline; }
+.leaderboard-profile-links {
+    display:flex; flex-wrap:wrap; justify-content:center; gap:8px; max-width:440px; margin:10px auto 0;
+}
+.leaderboard-profile-links a {
+    display:flex; align-items:center; justify-content:center; gap:6px; flex:1 1 132px;
+    box-sizing:border-box; min-width:0; max-width:100%; min-height:44px; padding:6px 10px;
+    border:1px solid #927849; border-radius:2px; background:linear-gradient(180deg,#30291c,#17140f);
+    color:#f0dfbd; font:inherit; font-size:18px; line-height:1.3; text-align:center;
+    text-decoration:none; overflow-wrap:anywhere;
+}
+.leaderboard-profile-links a::after { content:'↗' / ''; flex:none; color:#d5b375; font:18px/1 'Segoe UI Symbol',sans-serif; }
+.leaderboard-profile-links a:hover { border-color:#e9cb82; color:#fff3d0; background:#382f20; }
+.leaderboard-profile-links a:focus-visible { outline:2px solid #e1c487; outline-offset:3px; }
 .leaderboard-steam-unavailable { margin:10px 0 0; color:#c9b99a; font-size:18px; line-height:1.4; }
-.leaderboard-steam-link[hidden], .leaderboard-steam-unavailable[hidden] { display:none; }
-.leaderboard-history-notice { margin:10px 0 0; color:#c9b99a; font-size:18px; line-height:1.4; }
-.leaderboard-history-notice[hidden] { display:none; }
+.leaderboard-profile-links[hidden], .leaderboard-steam-unavailable[hidden] { display:none; }
 .sidebar-guidance .carde_info[info="online-leaderboard"] .carde_banner_info img {
   left: 22px;
   top: -22px;

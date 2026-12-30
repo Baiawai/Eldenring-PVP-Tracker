@@ -103,7 +103,8 @@ gate_status = {'state': 'loading', 'requires_selection': True, 'selected': None}
 def simulated_character_status():
     assert operation_lock.locked()
     return gate_status.copy()
-character_gate = types.SimpleNamespace(_operation=operation_lock, _status_locked=simulated_character_status)
+character_gate = types.SimpleNamespace(_operation=operation_lock, _status_locked=simulated_character_status,
+                                       _tracking_status_locked=simulated_character_status)
 with module.app.app_context(), \
      patch.object(functions, 'character_service', character_gate), \
      patch.object(functions, 'monitor_lock', gate_lock), \
@@ -1798,6 +1799,7 @@ for stopped in (functions._CaptureStopped(), RuntimeError('synthetic monitor err
         raise stopped
     with patch.object(functions, 'monitor', side_effect=stop_with_last_event), \
          patch.object(character_bootstrap, 'recover_after_monitor', side_effect=recover_stopped), \
+         patch.object(functions.peer_tracking, 'cancel_auto_ping') as cancel_ping, \
          patch.object(functions, 'record_detection'), \
          patch.object(functions, 'correct_invasion_no_result') as correction, \
          patch.object(functions.tracker_notifications, 'notify'), \
@@ -1806,6 +1808,7 @@ for stopped in (functions._CaptureStopped(), RuntimeError('synthetic monitor err
         functions.run_monitor = True
         functions.monitor_error = False
         functions._run_monitor()
+        cancel_ping.assert_called_once_with()
         assert observed == [(True, False, None)]
         assert functions.recent_invasion_no_result is None
         correction.assert_not_called()
@@ -3535,16 +3538,14 @@ with patch.object(init, 'database_setting', str(missing_settings)):
         missing_settings.unlink(missing_ok=True)
 
 # A capture is only written after confirming its one-time token, in isolated APPDATA.
-import win32gui
 before_profile = init.load_user()[0]
 fake_profile = {'name':'勇者', 'level':150, 'avatar':'image-test'}
-with patch.object(win32gui, 'FindWindow', return_value=42), \
-     patch.object(win32gui, 'GetForegroundWindow', return_value=42), \
-     patch.object(win32gui, 'IsIconic', return_value=False), \
-     patch.object(functions.capture_display, 'game_display', return_value=display), \
-     patch.object(functions.capture_display, 'capture', return_value='image'), \
-     patch.object(functions.profile_capture, 'read', return_value=fake_profile):
+with patch.object(functions.capture_display, 'capture_profile_frame', side_effect=[None, 'image']), \
+     patch.object(functions.profile_capture, 'read', return_value=fake_profile) as reader:
+    assert client.post('/profile-capture', data={'action':'read'}).get_json() == {'request':'waiting'}
+    reader.assert_not_called()
     captured = client.post('/profile-capture', data={'action':'read'}).get_json()
+    assert reader.call_args.kwargs['expected_name'] is None
     assert captured['profile'] == fake_profile and init.load_user()[0] == before_profile
     assert client.post('/profile-capture', data={'action':'save','token':'invalid'}).status_code == 400
     assert init.load_user()[0] == before_profile
@@ -3575,14 +3576,12 @@ Image.new('RGB', (3, 3), (60, 70, 80)).save(avatar_out, format='JPEG')
 encoded_avatar = base64.b64encode(avatar_out.getvalue()).decode('ascii')
 correct_profile = {'name':'Test Avatar', 'level':150, 'avatar':encoded_avatar}
 with patch.object(init, 'database_user', str(avatar_database)), \
-     patch.object(win32gui, 'FindWindow', return_value=42), \
-     patch.object(win32gui, 'GetForegroundWindow', return_value=42), \
-     patch.object(win32gui, 'IsIconic', return_value=False), \
-     patch.object(functions.capture_display, 'game_display', return_value=display), \
-     patch.object(functions.capture_display, 'capture', return_value='image'), \
+     patch.object(functions.capture_display, 'capture_profile_frame', return_value='image'), \
+     patch.object(functions, 'game_locale', 'jpnjp'), \
      patch.object(functions.profile_capture, 'read', return_value={**correct_profile, 'name':'Autre personnage'}) as reader:
     original_profile = init.load_user()[0]
     mismatch = client.post('/profile-capture', data={'action':'read'}).get_json()
+    reader.assert_called_once_with('image', 'jpn', expected_name='Test Avatar')
     response = client.post('/profile-capture', data={'action':'save', 'token':mismatch['token']})
     assert response.status_code == 409 and response.get_json()['reason'] == 'captured_character_mismatch'
     assert init.load_user()[0] == original_profile

@@ -1,6 +1,6 @@
 # Elden Ring PvP Tracker
 
-Elden Ring PvP Tracker est une application Windows locale qui suit les combats PvP à partir des notifications affichées dans le jeu. Son interface s'ouvre dans le navigateur et les données sont conservées sur le PC. Version en préparation : **1.0.21.0**.
+Elden Ring PvP Tracker est une application Windows locale qui suit les combats PvP à partir des notifications affichées dans le jeu. Son interface s'ouvre dans le navigateur et les données sont conservées sur le PC. La version **1.0.22.0** est en préparation.
 
 ## Fonctionnalités
 
@@ -70,7 +70,9 @@ Un environnement virtuel dépend de l'installation Python et de son chemin : rec
 
 Dans **Configuration → Overlay en jeu**, l'overlay facultatif affiche le mode détecté, les joueurs Steam actuellement détectés avec leur ping disponible et le dernier événement du suivi. Pour les nouveaux utilisateurs, « Affichage de l’overlay » est réglé sur la capture active avec le jeu au premier plan. Les installations existantes conservent leur mode d’affichage. Les autres choix permettent d’afficher l’overlay pendant une capture active même lorsque le jeu est en arrière-plan, tant que le suivi est lancé même en attente de capture, lorsque le jeu est au premier plan, lorsque sa fenêtre n’est pas réduite, ou tant que le tracker est ouvert. Les modes autorisant l’arrière-plan peuvent afficher l’overlay au-dessus des autres fenêtres. L'overlay est activé par défaut et peut être désactivé dans les réglages ; il ne prend pas le focus et laisse passer les clics. La fenêtre est externe au jeu et ne modifie pas celui-ci. Utilisez le jeu en mode fenêtré ou sans bordure : le plein écran exclusif peut masquer l'overlay. Les joueurs Steam ne sont pas nécessairement les personnages identifiés par l'OCR.
 
-Cette section permet de choisir la position dans l’un des quatre coins de l’écran du jeu, la largeur de l'overlay, la transparence et la couleur du fond, la transparence, la couleur et la taille du texte, l'arrondi et la couleur des bordures, ainsi que les informations à afficher. Le contour extérieur peut aussi être masqué. Elle permet aussi de régler les avatars, les dimensions et l'espacement des cartes et les couleurs du ping. La transparence du fond et celle du texte sont indépendantes. Avec le style « Avec bandeau », les victoires sont vertes et les états normaux du suivi sont dorés, comme dans le suivi principal ; le style « Minimaliste » conserve la couleur de texte configurée. Les réglages sont conservés localement et appliqués pendant le fonctionnement du tracker. Les avatars des joueurs détectés sont récupérés par Steamworks, mis en cache en mémoire et remplacés par une silhouette s'ils sont indisponibles. La durée de connexion commence à la première observation par le tracker ; elle repart si la détection est interrompue. Lorsque son affichage est activé, le nombre de rencontres indique si les données sont indisponibles.
+L’overlay se place par défaut en haut à droite de la zone de jeu, sous la barre de titre en mode fenêtré. Il reste dans le coin choisi quand vous déplacez la fenêtre, la redimensionnez ou la faites passer sur un autre écran.
+
+Cette section permet de choisir l’un des quatre coins de la fenêtre du jeu, la largeur de l'overlay, la transparence et la couleur du fond, la transparence, la couleur et la taille du texte, l'arrondi et la couleur des bordures, ainsi que les informations à afficher. Le contour extérieur peut aussi être masqué. Elle permet aussi de régler les avatars, les dimensions et l'espacement des cartes et les couleurs du ping. La transparence du fond et celle du texte sont indépendantes. Avec le style « Avec bandeau », les victoires sont vertes et les états normaux du suivi sont dorés, comme dans le suivi principal ; le style « Minimaliste » conserve la couleur de texte configurée. Les réglages sont conservés localement et appliqués pendant le fonctionnement du tracker. Les avatars des joueurs détectés sont récupérés par Steamworks, mis en cache en mémoire et remplacés par une silhouette s'ils sont indisponibles. La durée de connexion commence à la première observation par le tracker ; elle repart si la détection est interrompue. Lorsque son affichage est activé, le nombre de rencontres indique si les données sont indisponibles.
 
 Les options « Informations des joueurs » s'appliquent aux cartes de l'overlay et de l'application, à l'exception du rôle, dont le libellé concerne uniquement l'application, et du nom, du pays et du ping, dont les options concernent uniquement l'overlay. Dans l'application, ces trois informations restent affichées lorsqu'elles sont disponibles. Dans l'overlay, le rôle reconnu est indiqué par la couleur de la carte : allié, hôte et duelliste dorés, chasseur bleu, envahisseur rouge et allié adverse pourpre. L'association utilise les notifications confirmées et, lorsque leurs noms correspondent, un seul joueur Steam de ce nom. Lorsqu’un seul joueur Steam est détecté, le tracker peut aussi l’associer à un allié invoqué, à l’envahisseur d’une défense ou à l’hôte du monde envahi, même si son nom Steam diffère du nom en jeu. Le nom en jeu est présenté séparément : il apparaît seul dans l’overlay et avec le signe ≈ dans l’application. Cette association reste probable et limitée à la session ; elle ne modifie ni les identifiants Steam ni les noms de personnage. Si les joueurs présents sont déjà identifiés comme alliés en défense, le seul nouveau joueur Steam peut être associé à la notification confirmant l’arrivée d’un envahisseur. Une notification confirmée qui précède le profil Steam peut attendre celui-ci jusqu’à dix secondes ; ce délai n’est pas une attente obligatoire avant identification. Une connexion nouvellement observée dispose de sa propre fenêtre de rapprochement de 60 secondes. Les associations établies sont conservées tant que leur contexte reste valide. En défense, un chasseur n’est associé qu’après l’identification d’un envahisseur encore présent ; pour déduire son identité sans correspondance de nom, un seul nouveau joueur Steam distinct doit être apparu depuis cette identification, avant la notification confirmant l’arrivée du chasseur. Une invocation en cours ne confirme pas son arrivée. En duel d'arène, l'unique participant Steam observé et encore connecté est présenté comme duelliste si aucun autre pair n'a rendu la rencontre ambiguë. Les cartes dont le rôle est inconnu gardent leur couleur neutre. Le libellé du rôle dans l’application peut être masqué dans les réglages ; la couleur reste visible dans l’overlay. La ligne facultative avec le drapeau et le nom du pays indique le pays estimé à partir de l'adresse réseau si elle est disponible, et non la langue du joueur ; elle peut manquer ou être inexacte, notamment en cas de relais ou de VPN.
 
@@ -104,6 +106,8 @@ Pour éviter de perturber les captures, l'overlay reste masqué si Windows ne co
 
 ### Capture et reconnaissance
 
+Si la capture de fenêtre produit une image noire ou presque noire, le tracker utilise immédiatement la capture d'écran de secours lorsque le jeu est au premier plan, sans transmettre l'image noire à l'OCR. Il conserve le lecteur de fenêtre pendant une seconde pour lui permettre de reprendre ; si les images restent noires, il le ferme, signale le problème et réessaie après le délai habituel. En arrière-plan, la capture d'écran de secours reste désactivée.
+
 Les messages du jeu utilisés pour la reconnaissance proviennent du dépôt [HigorFr/Elden-Ring-Unpacked-msg](https://github.com/HigorFr/Elden-Ring-Unpacked-msg), dérivé de [elden-ring-data/msg](https://github.com/elden-ring-data/msg). Le tracker utilise une sélection de 66 messages pour chacune des 15 langues ; la provenance et les limites de vérification sont détaillées dans [application/locales/README.md](application/locales/README.md).
 
 Dans **Configuration → Capture**, la détection automatique de la zone de notification est active par défaut. Elle cherche les messages reconnus et prévoit une hauteur suffisante pour deux lignes ; si elle ne peut pas situer le message, elle analyse la zone centrale de l'image. Après reconnaissance d’une notification sur deux lignes, elle fixe automatiquement la zone : les messages suivants sur une seule ligne ne la modifient pas. Le passage entre Windows Graphics Capture et la capture de secours conserve ce verrouillage si la fenêtre sans bordure couvre exactement le même écran. Si le cadrage de la capture change, la détection reprend. Vous pouvez aussi désactiver le mode automatique pour définir les limites manuellement.
@@ -119,6 +123,10 @@ Au démarrage, le tracker recherche les sauvegardes PC dans `%APPDATA%\EldenRing
 Pour aider au diagnostic, ouvrez d'abord le tracker dans le navigateur, puis saisissez dans le même onglet l'adresse du tracker suivie de `/diagnostics/characters` ou `/diagnostics/log`. Conservez exactement le nom d'hôte et le port affichés : la session de `localhost` n'est pas celle de `127.0.0.1`. La première page fournit l'état des personnages et les codes techniques disponibles pour la dernière actualisation ; la seconde ne montre que les entrées reconnues du journal et omet les autres. Ces résumés ne contiennent ni noms de personnages ni chemins. Ils ne sont jamais envoyés automatiquement : l'utilisateur choisit de les copier et de les partager. Le motif d'actualisation est conservé en mémoire jusqu'au prochain essai ou au redémarrage.
 
 `/diagnostics/log/raw` permet de consulter au maximum les 64 derniers Kio du journal brut local. Il peut contenir des chemins, des noms ou d'autres informations personnelles : vérifiez son contenu avant de le partager. Ces pages nécessitent la session locale du tracker. Elles ne modifient pas les sauvegardes et ne remplacent pas une recherche de la cause ; certains journaux ou événements peuvent être absents.
+
+Pour les erreurs HTTP transmises par le système de diagnostic existant, le code numérique et, pour certains refus connus de synchronisation des observations, un motif technique issu d'une liste fixe permettent de distinguer les cas sans transmettre la réponse complète du service. Les autorisations et limites habituelles des signalements continuent de s'appliquer ; les anciens rapports ne contiennent pas rétroactivement ces précisions.
+
+Les nouveaux diagnostics de délai du lecteur Steam distinguent un état actif sans observation récente d'une attente trop longue à la fermeture du lecteur. Ils ne prouvent pas à eux seuls que le processus est bloqué ; les rapports antérieurs ne précisent pas cette phase.
 
 Choisissez un personnage parmi les emplacements occupés, puis utilisez **Personnage** après avoir arrêté le suivi pour en changer. Le nom, le niveau et la classe de départ proviennent de la sauvegarde ; celle-ci ne décrit pas nécessairement la classe actuelle du personnage. L'arme principale est déterminée depuis la main active de la sauvegarde copiée ; actualisez les personnages après une sauvegarde du jeu pour obtenir une modification d'équipement. Les noms sont disponibles dans les 15 langues du jeu, avec un repli en anglais pour les autres langues de l'interface. Un équipement incohérent ou absent du catalogue reste indisponible. La source et les limites du catalogue sont décrites dans [application/locales/weapon_names.README.md](application/locales/weapon_names.README.md).
 
@@ -144,7 +152,31 @@ Après accord, les statistiques locales existantes sont reprises une fois pour c
 
 Si l'accès à une ancienne installation est perdu, active la participation puis utilise **Récupérer une installation** dans cette même section. Confirme à nouveau le compte Steam avec le code affiché et choisis l'installation publiée à récupérer. Son ancien jeton sera révoqué, son score sera conservé et les combats en attente seront envoyés à la prochaine synchronisation.
 
-Au démarrage du suivi, les versions de développement et Store demandent automatiquement la mesure avancée du ping, qui peut nécessiter une autorisation administrateur Windows. Le lecteur Steam courant reste actif pendant la demande ; après refus ou échec, il continue à utiliser le ping Steam lorsqu'il est disponible. Certaines connexions ne fournissent aucune mesure. Une adresse affichée peut être celle d'un relais et sa géolocalisation est indicative.
+Au démarrage du suivi, les versions de développement et Store demandent automatiquement la mesure avancée du ping. Windows peut demander une autorisation administrateur. Si Elden Ring se ferme ou plante et que le suivi reste actif, le tracker suspend la mesure et garde le processus déjà autorisé en attente. Au retour du jeu, il reprend la mesure sans nouvelle demande et sans réutiliser les anciens pings.
+
+Une nouvelle autorisation peut être nécessaire si le processus de mesure s'est arrêté, si vous avez désactivé la détection P2P ou si vous avez quitté le tracker. Après un refus, le tracker ne renouvelle pas la demande pendant ce suivi. Pour réessayer manuellement une fois le jeu ouvert, utilisez **Configuration → P2P → Activer la mesure des pings**.
+
+Le lecteur Steam reste actif pendant la demande. Après un refus ou un échec, le tracker utilise le ping Steam lorsqu'il est disponible. Certaines connexions ne fournissent aucune mesure. Une adresse affichée peut être celle d'un relais et sa géolocalisation est indicative.
+
+### Comprendre la qualité de la connexion
+
+Dans **Configuration → Overlay en jeu → Informations des joueurs**, quatre réglages indépendants s’appliquent aux cartes du tracker et de l’overlay. Ils sont activés par défaut. Les calculs restent en mémoire, sans requête réseau supplémentaire. Ils décrivent la liaison entre les deux joueurs et ne permettent pas d’attribuer un ralentissement à l’un des deux.
+
+- **Risque de latence** affiche une pastille après cinq mesures. Le risque augmente dès qu’un indicateur se dégrade. Deux mesures successives doivent confirmer une amélioration.
+- **Stabilité** indique la régularité des dix dernières mesures de ping disponibles. Le tracker retient le plus grand écart-type entre sa série et celui du lecteur avancé quand ce dernier est disponible.
+- **Pics de latence** compte les mesures supérieures d’au moins 60 ms à la médiane de la série. Par exemple, « 2/10 » signifie que deux des dix dernières mesures ont atteint ce seuil.
+- **Paquets reçus dans l’ordre** indique la proportion annoncée par Steam. Si les deux sens sont connus, la carte affiche la valeur la plus faible. La ligne disparaît en l’absence de données. Le désordre des paquets peut aussi faire baisser ce pourcentage.
+
+Le niveau affiché correspond au risque le plus élevé parmi les critères disponibles. Ces seuils sont des repères pour la connexion en cours.
+
+| Risque | Ping médian | Écart-type | Pics | Paquets reçus dans l’ordre |
+|---|---:|---:|---:|---:|
+| Très faible | < 80 ms | < 10 ms | 0 | ≥ 99 % |
+| Modéré | 80 à moins de 130 ms | 10 à moins de 25 ms | 1 | 97 à moins de 99 % |
+| Élevé | 130 à moins de 180 ms | 25 à moins de 50 ms | 2 | 94 à moins de 97 % |
+| Très élevé | ≥ 180 ms | ≥ 50 ms | 3 ou plus | < 94 % |
+
+Le lecteur avancé distingue les nouvelles mesures même si le ping reste identique. Pour le ping Steam seul, chaque relevé contient l’estimation courante de Steam. Après dix secondes sans nouvelle mesure, le risque redevient indéterminé. Un changement de source ou le départ du joueur réinitialise la série.
 
 ### Historique et archives
 
@@ -285,7 +317,7 @@ Le 30 novembre 2026, un diagnostic WGC direct sur Elden Ring, avec l’overlay S
 
 Le suivi n’ajoute aucun délai entre les analyses. Un processus OCR distinct conserve désormais le modèle Tesseract chargé pendant la session, via son [API officielle](https://tesseract-ocr.github.io/tessdoc/APIExample.html). Les modèles embarqués, la zone, les pixels, le mode de reconnaissance et les positions des mots restent les mêmes ; les résultats et l’adaptation sont effacés entre les images. Aucun modèle plus léger ni réduction de résolution n’est utilisé. Les événements restent traités séquentiellement, sans file d’images anciennes. Le processus est fermé à l’arrêt du suivi et remplacé lors d’un changement de langue.
 
-Une panne, une bibliothèque indisponible ou un blocage du processus OCR provoque une nouvelle analyse de la même image par l’ancien lecteur Tesseract. Ce repli est journalisé et conservé pour cette session/langue, sans relancer un processus défaillant à chaque image. L’attente d’une réponse est bornée à dix secondes, initialisation comprise. `ELDEN_TRACKER_OCR_BACKEND=cli`, défini avant le lancement du tracker, force l’ancien lecteur pour un retour d’urgence sans modifier les données. Cette optimisation utilise les bibliothèques déjà distribuées avec Tesseract et ne demande aucune nouvelle permission Windows.
+Une panne, une bibliothèque indisponible ou un blocage du processus OCR provoque une nouvelle analyse de la même image par l’ancien lecteur Tesseract. Après dix secondes, la prochaine lecture principale peut relancer une fois le processus pour cette langue. Si la panne se répète, le lecteur classique reste actif jusqu’au changement de langue ou à la fin du suivi. L’attente d’une réponse est bornée à dix secondes, initialisation comprise. `ELDEN_TRACKER_OCR_BACKEND=cli`, défini avant le lancement du tracker, force l’ancien lecteur pour un retour d’urgence sans modifier les données. Cette optimisation utilise les bibliothèques déjà distribuées avec Tesseract et ne demande aucune nouvelle permission Windows.
 
 `.live-preview` reçoit chaque image avant l’OCR. Le cadre de notification arrive ensuite pour cette même révision, sans renvoyer l’image ni afficher le cadre d’une image précédente. La cadence dépend encore de la scène, de la langue, de la résolution et de la charge du PC ; elle n’est pas une fréquence garantie. Les protections Steam et le repli de WGC restent actifs.
 
@@ -302,16 +334,11 @@ Pour reproduire sans ouvrir l’application, modifier ses statistiques ou transm
 Le rapport doit être créé hors du dépôt. Il ne contient ni image ni texte reconnu. `--top` et `--bottom` permettent de mesurer une zone proportionnelle de l’image ; `--exe CHEMIN_EXE` teste le lecteur d’une compilation. Les modifications Python nécessitent une relance du tracker hors combat ; un rafraîchissement du navigateur seul ne charge pas ce moteur.
 
 
-## Préparation de la version 1.0.21.0
+## Préparation de la version 1.0.22.0
 
-La version de l’application, les métadonnées Windows et la valeur par défaut
-du build Store sont `1.0.21.0`. Le brouillon des [notes Store](store/notes-de-version-1.0.21.0.md)
-couvre les 30 langues ; il doit être relu et vérifié sur le package avant publication.
-Les [notes GitHub 1.0.17.0](release/github-notes-1.0.17.0.md) restent une archive de la version précédente.
-Les [notes de la version précédente](release/github-notes-1.0.15.0.md)
-et la [recette historique de migration](store/upgrade-rehearsal-1.0.12.0.txt) documentent
-les versions antérieures ; ils ne constituent pas une recette de
-la version corrective 1.0.21.0.
+La version de l’application, les métadonnées Windows et la version par défaut du script Store sont `1.0.22.0`. Les [notes Store](store/notes-de-version-1.0.22.0.md) et les [notes GitHub](release/github-notes-1.0.22.0.md) sont des brouillons à relire avant publication.
+
+Si le jeu redémarre pendant le suivi, le collecteur autorisé reste disponible et reprend ses mesures sur de nouvelles connexions. Le lecteur Steam ordinaire est remplacé si sa lecture reste bloquée pendant plus de 30 secondes. Une annulation de la demande Windows reste locale. En arène, une seconde détection du début du même duel ne crée pas de nouveau combat pour le personnage actif. Le tracker vérifie à nouveau les autorisations et les observations qui ont changé avant de réessayer une synchronisation.
 
 Le dépôt public ne contient pas le contrat des chemins du serveur. Un checkout
 public fonctionne hors ligne ; les tests utilisent des routes fictives. Pour
@@ -325,7 +352,7 @@ restent appliqués. Voir [la politique de publication](SECURITY.md).
 Avant un commit ou une distribution :
 
 ```powershell
-.\.venv\Scripts\python.exe store/check_release_version.py --version 1.0.21.0
+.\.venv\Scripts\python.exe store/check_release_version.py --version 1.0.22.0
 .\.venv\Scripts\python.exe store/check_publication.py
 # Seulement sur le poste autorisé qui prépare le package officiel :
 .\.venv\Scripts\python.exe store/check_publication.py --require-contract

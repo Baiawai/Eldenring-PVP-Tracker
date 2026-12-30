@@ -19,6 +19,10 @@ COUNTERS = ('victory', 'defeat', 'egality', 'combats', 'noResult', 'fight_exit',
             'abandon', 'maxVictory', 'maxDefeat', 'connexionError', 'gameExit')
 
 
+class ArenaMatchAlreadyActive(ValueError):
+    """A repeated arena start for the same selected character."""
+
+
 def _encrypt(value):
     from application.secur import encrypt_value
     return encrypt_value(value)
@@ -174,6 +178,8 @@ def record_delta(db, character_id, mode, args, *, independent_victory=False, act
     if not independent_victory:
         if args[3]:
             if state[0] is not None:
+                if mode == 'Arena' and state[0] == ident and tuple(args) == (0, 0, 0, 1, 0, 0, 1, 0, 0):
+                    raise ArenaMatchAlreadyActive('character_match_active')
                 raise ValueError('character_match_active')
             db.execute('UPDATE ' + state_table + ' SET active_character_id=?,last_no_result_character_id=NULL WHERE mode=?',
                        (ident, mode))

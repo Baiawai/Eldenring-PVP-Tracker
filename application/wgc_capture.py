@@ -45,6 +45,7 @@ class WindowCaptureWorker:
         self._error = False
         self._pending = False
         self._frame = None
+        self._received_at = None
         self._started = time.monotonic()
         self._requested = self._started
         self._last_timestamp = 0.0
@@ -71,6 +72,7 @@ class WindowCaptureWorker:
                 pixels = read_exact(self._process.stdout, size)
                 with self._condition:
                     self._frame = (timestamp, Image.frombytes('RGB', (width, height), pixels))
+                    self._received_at = time.monotonic()
                     self._pending = False
                     self._condition.notify_all()
         except (OSError, ValueError, struct.error):
@@ -82,6 +84,13 @@ class WindowCaptureWorker:
         with self._condition:
             if self._error or self._closed or self._process.poll() is not None:
                 raise OSError('capture_worker_unavailable')
+            # A reply can arrive during foreground OCR after the short wait
+            # below. A slow caller does not mean the renderer has frozen.
+            if (self._frame is not None and self._received_at is not None
+                    and time.monotonic() - self._received_at > MAX_AGE):
+                self._frame = None
+                self._received_at = None
+                self._last_fresh = time.monotonic()
             if self._frame is None and not self._pending:
                 self._pending = True
                 self._requested = time.monotonic()
@@ -90,6 +99,7 @@ class WindowCaptureWorker:
             if self._error:
                 raise OSError('capture_worker_failed')
             result, self._frame = self._frame, None
+            self._received_at = None
             if result is None:
                 # Allow native initialization, then fail if fresh frames cease.
                 limit = (ACCESS_TIMEOUT + 5 if self.border_status == 'pending' else 5.0) if not self._last_timestamp else 1.5

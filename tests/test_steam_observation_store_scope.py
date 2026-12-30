@@ -147,6 +147,22 @@ class StoreObservationScopeTests(unittest.TestCase):
         self.assertTrue(selection.acquire(blocking=False))
         selection.release()
 
+    def test_scoped_send_defers_when_selection_lock_is_busy_without_sending(self):
+        sent = []
+        selection = threading.Lock()
+        wire = [{'observation_character_id': self.owner, 'observation_global_epoch': self.epochs[0],
+                 'observation_character_epoch': self.epochs[1]}]
+        kwargs = {'selection_lock': selection, 'synchronization_lock': threading.RLock(),
+                  'context': ('synthetic',), 'current_context': lambda: ('synthetic',),
+                  'acknowledged_grants': lambda: {self.owner: self.epochs},
+                  'send_scoped_v2': lambda items: (sent.append(items) or {'observation_consent_supported': True})}
+        with selection:
+            with self.assertRaises(steam_observation_store_scope.CharacterSelectionBusy):
+                steam_observation_store_scope.send_guarded(wire, **kwargs)
+            self.assertEqual(sent, [])
+        steam_observation_store_scope.send_guarded(wire, **kwargs)
+        self.assertEqual(sent, [wire])
+
     def test_scoped_transport_uses_fixed_store_origin_and_no_old_fallback(self):
         steam_id = '76561198000000001'
         online = SimpleNamespace(_base_url=Mock(return_value='https://eldenringpvp.com'),

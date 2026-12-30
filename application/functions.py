@@ -59,6 +59,7 @@ from application import retention
 from application import tracker_notifications
 from application import sound_notifications
 from application import character_view
+from application.character_stats import ArenaMatchAlreadyActive
 from application import steam_log_auto
 from application.invasion_search import SearchVisibility
 from application.invasion_host_window import InvasionHostWindow
@@ -1297,6 +1298,13 @@ def _auto_lock_notification(located, crop_recognized):
     return True
 
 
+def _cancel_monitor_ping():
+    try:
+        peer_tracking.cancel_auto_ping()
+    except Exception:
+        app.logger.exception('Unable to cancel automatic ping')
+
+
 def _run_monitor():
     global run_monitor, monitor_ready, monitor_error, monitor_error_detail, steam_overlay_open, capture_available
     global recent_invasion_no_result
@@ -1323,6 +1331,8 @@ def _run_monitor():
             app.logger.exception('Unable to save capture error log')
     finally:
         run_monitor = False
+        # A capture failure can end tracking without going through /stop.
+        _cancel_monitor_ping()
         if capture_session is not None:
             capture_session.close()
         # A stopped worker can no longer receive the follow-up OCR message.
@@ -1382,7 +1392,7 @@ def start():
         service._operation.acquire()
     try:
         if service is not None:
-            status = service._status_locked()
+            status = service._tracking_status_locked()
             selected = status.get('selected')
             if (status.get('state') != 'ready' or status.get('requires_selection') or
                     not selected or not selected.get('id')):
@@ -1437,6 +1447,7 @@ def start():
             app.logger.exception('Unable to schedule tracker activity heartbeat')
     except Exception:
         run_monitor = False
+        _cancel_monitor_ping()
         monitor_lock.release()
         raise
     return jsonify({"request": "success"})
@@ -1449,7 +1460,7 @@ def stop():
     global tampo_text
     tampo_text = ""
     run_monitor = False
-    peer_tracking.cancel_auto_ping()
+    _cancel_monitor_ping()
     reset_monitor_state()
     # Writes run in a separate worker; stopping tracking may wait briefly so
     # its already-measured pings are not discarded at normal shutdown.
@@ -3196,7 +3207,9 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
             emit_tracking_event(message, unexpected=True)
             return
         
-        if kmp_search(detect_text_active[10], text_simple) != -1 and cant_fight == False:
+        # A lobby error cannot end a duel. Otherwise the next start would
+        # collide with the active character match still held in SQLite.
+        if not fight and not cant_fight and kmp_search(detect_text_active[10], text_simple) != -1:
             cant_fight = True
             fight = False
             wait_fighter = False
@@ -3271,6 +3284,17 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
         #    début du combat
             # If the assembly notification was missed, the confirmed start
             # is the fallback; never play both for the same duel.
+            try:
+                apply_score(0, 0, 0, 1, 0, 0, 1, 0, 0)
+            except ArenaMatchAlreadyActive:
+                # The score transaction rolled back. Reattach only to the same
+                # character and preserve the original Steam session and image.
+                fight = True
+                stape = max(1, stape)
+                fighter_find = fighters_exit = fighter_exit = False
+                wait_fighter = want_annul = cant_fight = connexion_error = False
+                mod_launch = 0
+                return
             if not fighter_find:
                 sound_notifications.notify('arena_assembled')
             fight = True
@@ -3290,7 +3314,6 @@ def process_game_text(text_simple, path_video_simple, original_grey, notificatio
             except Exception:
                 app.logger.exception('Unable to associate arena Steam participants')
             original_image = cv2.imread(path_video_simple)
-            apply_score(0, 0, 0, 1, 0, 0, 1, 0, 0)
          
             start_fight = cv2.imwrite(path_start_fight, original_image)
             emit_tracking_event(correspondly_active[9])
@@ -3828,7 +3851,6 @@ _profile_candidate = None
 def capture_profile():
     global _profile_candidate
     import secrets
-    import win32gui
     from application import init
     from application import character_profiles
     action = request.form.get('action')
@@ -3838,15 +3860,12 @@ def capture_profile():
             selected_id = selected['id'] if selected else None
         except (OSError, sqlite3.Error, character_profiles.CharacterProfileError):
             return jsonify(request='error', reason='character_selection_changed'), 409
-        hwnd = win32gui.FindWindow(None, 'ELDEN RING™')
-        if not hwnd or hwnd != win32gui.GetForegroundWindow() or win32gui.IsIconic(hwnd):
-            return jsonify(request='waiting')
-        display = capture_display.game_display()
-        if not display:
-            return jsonify(request='waiting')
         try:
-            image = capture_display.capture(display)
-            candidate = profile_capture.read(image, game_language.LANGUAGES[game_locale][1])
+            image = capture_display.capture_profile_frame()
+            if image is None:
+                return jsonify(request='waiting')
+            candidate = profile_capture.read(image, game_language.LANGUAGES[game_locale][1],
+                                             expected_name=selected.get('name') if selected else None)
         except (OSError, pytesseract.TesseractError):
             app.logger.exception('Unable to read character profile')
             return jsonify(request='error'), 503
@@ -3865,7 +3884,7 @@ def capture_profile():
             profile = candidate[2]
             selected_id = candidate[3]
             try:
-                with sqlite3.connect(init.database_user, timeout=10) as db:
+                with closing(sqlite3.connect(init.database_user, timeout=10)) as db, db:
                     db.execute('BEGIN IMMEDIATE')
                     selected = character_profiles._selection(db)
                     current_id = selected[0] if selected else None

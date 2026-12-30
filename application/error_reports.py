@@ -147,7 +147,9 @@ def _enqueue(payload):
             re.fullmatch(r'RuntimeError: diagnostic=[a-z0-9_]+:[a-z0-9_]+'
                          r'(?: (?:source=[A-Za-z0-9_.-]+|line=[0-9]+'
                          r'|exception=[A-Za-z0-9_]+|winerror=[0-9]+'
+                         r'|remote_reason=(?:observation_authorization|game_name_authorization|participation_changed|observation_conflict|observation_consent_unavailable)'
                          r'|fallback=(?:screen|failed|waiting)'
+                         r'|helper_phase=(?:snapshot|shutdown)'
                          r'|ping_stage=[a-z0-9_]+|progress=[a-z0-9_]+'
                          r'|event_thread=[a-z0-9_]+)){0,6}', details)):
         signature['diagnostic'] = details

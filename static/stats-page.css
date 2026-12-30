@@ -8,6 +8,16 @@ body :is(button, input, select, textarea):disabled { cursor:not-allowed !importa
 .profile-sidebar-open .app-content { width:calc(100% - 250px - var(--profile-sidebar-width)); }
 .profile-sidebar { display:block; position:fixed; right:0; top:0; z-index:1800; width:var(--profile-sidebar-width); transform:translateX(100%); visibility:hidden; transition:transform var(--profile-sidebar-duration) ease, visibility 0s linear var(--profile-sidebar-duration); }
 .profile-sidebar-open .profile-sidebar { transform:translateX(0); visibility:visible; transition:transform var(--profile-sidebar-duration) ease, visibility 0s; }
+/* The early preference script prevents an intermediate drawer from being painted. */
+html.sidebar-initializing :is(.profile-sidebar, .sidebar-toggle) { opacity:0; pointer-events:none; }
+html.sidebar-initializing :is(.profile-sidebar, .sidebar-toggle, .app-content) { transition:none !important; }
+html.sidebar-start-closed body.profile-sidebar-open .profile-sidebar { transform:translateX(100%); visibility:hidden; }
+html.sidebar-start-closed body.profile-sidebar-open .sidebar-toggle { right:0; }
+html.sidebar-start-closed body.profile-sidebar-open .sidebar-toggle img { transform:scaleX(-1); }
+html.sidebar-start-closed body.profile-sidebar-open .app-content { width:calc(100% - 250px); }
+@media (max-width:760px) {
+    html.sidebar-start-closed body.profile-sidebar-open .app-content { width:100%; }
+}
 /* Long player lists extend the home page instead of creating a nested scroller. */
 .cadre { overflow-x:hidden; overflow-y:auto; }
 .live { max-height:none; }
@@ -110,7 +120,8 @@ body .profile-sidebar .onboarding-card * { cursor:pointer !important; }
 .profile-sidebar .profile-card:hover + .sidebar-guidance .carde_info[info="profile"] { opacity:1; }
 .profile-sidebar .profile-card-header img { max-width:100%; max-height:160px; width:auto; height:auto; margin:0 auto 12px; display:block; }
 .profile-sidebar .fakeImageuser { box-sizing:border-box; width:min(100%,296px); min-height:0; aspect-ratio:1706 / 922; padding:0; margin:0 auto 12px; }
-.profile-sidebar .profile-card-header :is(.user_img_carde, .fakeImageuser) {
+.profile-sidebar .profile-card-header :is(.user_img_carde, .fakeImageuser),
+.leaderboard-player-portrait {
     -webkit-mask-image:linear-gradient(to right, transparent, #000 6%, #000 94%, transparent), linear-gradient(to bottom, transparent, #000 7%, #000 93%, transparent);
     -webkit-mask-composite:source-in;
     mask-image:linear-gradient(to right, transparent, #000 6%, #000 94%, transparent), linear-gradient(to bottom, transparent, #000 7%, #000 93%, transparent);

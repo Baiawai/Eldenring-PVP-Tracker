@@ -30,6 +30,9 @@ class StoreScopedSourcesTests(unittest.TestCase):
             online = (package / 'online_leaderboard.py').read_text(encoding='utf-8')
             self.assertIn("path == 'remote:observations_scoped'", online)
             self.assertNotIn("path in ('remote:observations', 'remote:observations_scoped')", online)
+            helper = online.split('def _annotate_observation_http_error(', 1)[1].split('def _call(', 1)[0]
+            self.assertIn("path != 'remote:observations_scoped'", helper)
+            self.assertNotIn("'remote:observations'", helper)
             for path in (package / 'store_observation_policy.py', package / 'steam_history.py',
                          package / 'online_leaderboard.py', package / 'steam_observation_export.py'):
                 compile(path.read_text(encoding='utf-8'), str(path), 'exec')

@@ -80,6 +80,26 @@ class SupportDiagnosticsTests(unittest.TestCase):
         with mock.patch.object(support_diagnostics.error_log, 'selected_log', return_value=(self.path, True)):
             self.assertIn('log=unavailable', self.client.get('/diagnostics/log').get_data(as_text=True))
 
+    def test_http_observation_reason_is_allowlisted_for_sharing(self):
+        log = ('2026-12-10T12:00:00 - diagnostic=application:logging_error exception=HTTPError remote_reason=participation_changed\n'
+               '2026-12-10T12:00:01 - diagnostic=application:logging_error exception=HTTPError remote_reason=private-user\n')
+        with self._log(log):
+            text = self.client.get('/diagnostics/log').get_data(as_text=True)
+        self.assertIn('remote_reason=participation_changed', text)
+        self.assertNotIn('private-user', text)
+
+    def test_helper_timeout_phase_is_allowlisted_for_sharing(self):
+        log = ('2026-12-10T12:00:00 - diagnostic=steam_helper:timeout helper_phase=snapshot\n'
+               '2026-12-10T12:00:01 - diagnostic=steam_helper:timeout helper_phase=shutdown\n'
+               '2026-12-10T12:00:02 - diagnostic=steam_helper:timeout helper_phase=private-user\n'
+               '2026-12-10T12:00:03 - diagnostic=steam_helper:failed helper_phase=snapshot\n')
+        with self._log(log):
+            text = self.client.get('/diagnostics/log').get_data(as_text=True)
+        self.assertIn('helper_phase=snapshot', text)
+        self.assertIn('helper_phase=shutdown', text)
+        self.assertNotIn('private-user', text)
+        self.assertNotIn('diagnostic=steam_helper:failed', text)
+
 
 if __name__ == '__main__':
     unittest.main()

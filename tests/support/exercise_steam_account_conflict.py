@@ -1,19 +1,20 @@
 """Exercise account-conflict propagation with synthetic responses and data."""
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from service_contract_fixture import contract_patch
 _service_contract_patch = contract_patch()
 _service_contract_patch.start()
 import io
 import json
 import os
-from pathlib import Path
-import sys
 from unittest.mock import patch
 from urllib.error import HTTPError
 
 from flask import Flask, jsonify
 
 app = Flask(__name__)
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from application import runtime_paths
 
 images = Path(os.environ['APPDATA']) / 'runtime-images'
@@ -77,12 +78,12 @@ from application import service_contract
 service_contract._load_contract()[1]['remote:observations_scoped'] = '/fixture/scoped_observations'
 with patch.object(online, '_base_url', return_value='http://127.0.0.1:8000'), \
      patch.object(online, 'build_opener') as opener:
-    def send_conflict(payload, path='remote:observations'):
+    def send_conflict(payload, path='remote:observations', method='POST', status=409):
         data = json.dumps(payload).encode('utf-8')
-        error = HTTPError('http://127.0.0.1:8000/fixture', 409, 'Conflict', {}, io.BytesIO(data))
+        error = HTTPError('http://127.0.0.1:8000/fixture', status, 'Conflict', {}, io.BytesIO(data))
         opener.return_value.open.side_effect = error
         try:
-            online._call('POST', path, {'observations': []}, root='http://127.0.0.1:8000')
+            online._call(method, path, {'observations': []}, root='http://127.0.0.1:8000')
         except Exception as result:
             error.close()
             return result
@@ -93,6 +94,28 @@ with patch.object(online, '_base_url', return_value='http://127.0.0.1:8000'), \
     result = send_conflict({'error': 'steam_observation_conflict', 'event_ids': [1, 2]}, 'remote:observations_scoped')
     assert isinstance(result, ObservationConflict) and result.event_ids == [1, 2]
     for ids in (None, [], [True], [1, 1], ['1'], [0]):
-        assert isinstance(send_conflict({'error': 'steam_observation_conflict', 'event_ids': ids}), HTTPError)
+        result = send_conflict({'error': 'steam_observation_conflict', 'event_ids': ids})
+        assert isinstance(result, HTTPError) and result.tracker_observation_reason == 'observation_conflict'
     assert isinstance(send_conflict({'error': 'other', 'event_ids': [1]}), HTTPError)
     assert isinstance(send_conflict({'error': 'steam_observation_conflict', 'event_ids': [1]}, 'remote:metadata'), HTTPError)
+
+    # Diagnostics retain only known fixed categories on the observation POST;
+    # free text, event data, other operations and HTTP statuses never enter it.
+    for field, value, expected in (
+            ('message', 'Observation authorization unavailable or revoked.', 'observation_authorization'),
+            ('message', 'Game name authorization unavailable or revoked.', 'game_name_authorization'),
+            ('message', 'Participation changed.', 'participation_changed'),
+            ('error', 'observation_consent_unavailable', 'observation_consent_unavailable')):
+        for path in ('remote:observations', 'remote:observations_scoped'):
+            result = send_conflict({field: value, 'sensitive': 'private response content'}, path)
+            assert isinstance(result, HTTPError) and result.tracker_observation_reason == expected
+            assert 'private' not in result.tracker_observation_reason
+    for payload, path, method, status in (
+            ({'message': 'private response content'}, 'remote:observations', 'POST', 409),
+            ({'message': ['Participation changed.']}, 'remote:observations', 'POST', 409),
+            ({'error': {'nested': 'private'}}, 'remote:observations', 'POST', 409),
+            ({'message': 'Participation changed.'}, 'remote:metadata', 'POST', 409),
+            ({'message': 'Participation changed.'}, 'remote:observations', 'GET', 409),
+            ({'message': 'Participation changed.'}, 'remote:observations', 'POST', 503)):
+        result = send_conflict(payload, path, method, status)
+        assert isinstance(result, HTTPError) and not hasattr(result, 'tracker_observation_reason')

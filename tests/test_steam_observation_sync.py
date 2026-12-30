@@ -144,6 +144,23 @@ class SteamObservationSyncTests(unittest.TestCase):
         with closing(sqlite3.connect(self.user)) as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM steam_name_consent_revocations').fetchone()[0], 0)
 
+    def test_changed_evidence_rebuilds_after_delay_even_on_early_wake(self):
+        class StopWorker(BaseException):
+            pass
+        ns = LeaderboardNamespace.development('http://127.0.0.1:8000')
+        changed = self.module.steam_observation_export.ObservationStateChanged('character_selection_busy')
+        wake = Mock()
+        wake.wait.side_effect = [None, StopWorker()]
+        with patch.object(self.module, '_context', return_value=None), \
+             patch.object(self.module, '_game_name_consent_cycle', side_effect=changed) as cycle, \
+             patch.object(self.module, '_wake', wake), \
+             patch.object(self.module.time, 'monotonic', side_effect=[100, 100, 101]), \
+             self.assertNoLogs(self.module.__name__, level='ERROR'):
+            with self.assertRaises(StopWorker):
+                self.module._run(namespace=ns)
+        cycle.assert_called_once_with(ns, None)
+        self.assertEqual([call.args[0] for call in wake.wait.call_args_list], [5, 4])
+
     def test_name_revocation_respects_retry_after_while_disabled(self):
         class StopWorker(BaseException):
             pass

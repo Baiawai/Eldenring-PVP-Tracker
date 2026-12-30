@@ -112,6 +112,13 @@ def batch_uses_acknowledged_epochs(items, grants):
     return True
 
 
+class CharacterSelectionBusy(RuntimeError):
+    """The selected-character guard is temporarily owned by another operation."""
+
+    def __init__(self):
+        super().__init__('character_selection_busy')
+
+
 def send_guarded(items, *, selection_lock, synchronization_lock, context, current_context,
                  acknowledged_grants, send_scoped_v2):
     """Send only through a caller-supplied V2 transport after locked revalidation.
@@ -121,7 +128,7 @@ def send_guarded(items, *, selection_lock, synchronization_lock, context, curren
     or selected by this function.
     """
     if not selection_lock.acquire(blocking=False):
-        raise RuntimeError('character_selection_busy')
+        raise CharacterSelectionBusy()
     try:
         with synchronization_lock:
             if not context or current_context() != context:

@@ -194,6 +194,16 @@ class GameOcrSession:
         self.worker = None
         self.model = None
         self.failed = False
+        self._retry_at = None
+        self._restart_used = False
+
+    def _discard_worker(self):
+        self.failed = True
+        self._retry_at = None if self._restart_used else time.monotonic() + 10
+        try:
+            self.close()
+        except (OSError, subprocess.TimeoutExpired):
+            logger.warning('Unable to close OCR worker')
 
     def image_to_data(self, image, lang=None, config=''):
         compatible = (os.name == 'nt' and config.strip() == '--psm 6 --oem 1' and
@@ -203,21 +213,25 @@ class GameOcrSession:
             if lang != self.model:
                 self.close()
                 self.model, self.failed = lang, False
+                self._retry_at, self._restart_used = None, False
+            if self._retry_at is not None and time.monotonic() >= self._retry_at:
+                # Retry once on a later frame, with fresh pipes. No model
+                # reload loop if the installation itself is unavailable.
+                self._retry_at, self._restart_used, self.failed = None, True, False
             if not self.failed:
                 try:
                     if self.worker is None:
                         self.worker = self.worker_factory(lang)
                     return self.worker.recognize(image)
-                except (OSError, ValueError, EOFError, queue.Full) as error:
+                except (OSError, ValueError, IndexError, EOFError, queue.Full) as error:
                     # Never reuse a previous frame's result or repeat a failing
                     # native startup on every frame in the same session.
-                    self.failed = True
                     reason = _failure_reason(error)
                     error_log.record_diagnostic('capture_ocr', reason,
                                                 category='timeout' if reason == 'timeout' else 'other',
                                                 code=getattr(error, 'winerror', None))
-                    self.close()
-                    logger.warning('Persistent OCR unavailable; using command-line OCR for this session')
+                    self._discard_worker()
+                    logger.warning('Persistent OCR unavailable, using command-line OCR')
         return ocr_runner.image_to_data(image, lang=lang, config=config)
 
     def confirmation_image_to_data(self, image, lang=None, config=''):
@@ -229,20 +243,13 @@ class GameOcrSession:
             return self.worker.recognize(image, timeout=.75)
         except Exception as error:
             # A late reply cannot be allowed to masquerade as the next frame.
-            # Permanently leave this worker and let the normal next read use
-            # the existing CLI fallback instead of retrying it here.
-            self.failed = True
+            # Only a later primary read may attempt a new worker.
             reason = _failure_reason(error)
-            # Confirmation has a shorter deadline and is optional, but a
-            # worker failure still disables it for the rest of the session.
             error_log.record_diagnostic('capture_ocr_confirm',
                                         'timeout' if reason == 'timeout' else 'failed',
                                         category='timeout' if reason == 'timeout' else 'other',
                                         code=getattr(error, 'winerror', None))
-            try:
-                self.close()
-            except Exception:
-                logger.warning('Unable to close optional OCR worker')
+            self._discard_worker()
             return None
 
     def close(self):

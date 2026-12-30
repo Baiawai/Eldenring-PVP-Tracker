@@ -20,6 +20,7 @@ from functools import lru_cache
 from ctypes import wintypes
 
 from PIL import Image, ImageDraw
+from application import capture_display
 from application.runtime_paths import RESOURCE_DIR
 
 import win32api
@@ -33,6 +34,7 @@ _LINE_HEIGHT = 26
 _MARGIN = 12
 _MAX_LINES = 22
 _EVENT_PAGE_SECONDS = 6.0
+_FOLLOW_INTERVAL = 1 / 60
 _DEFAULT_OPTIONS = {'background_opacity': 50, 'background_color': '#1a1a1a',
                     'text_color': '#c7c7c7', 'text_opacity': 50, 'font_size': 15, 'show_status': False,
                     'position': 'top_right', 'border_radius': 4, 'border_color': '#cab486',
@@ -40,6 +42,7 @@ _DEFAULT_OPTIONS = {'background_opacity': 50, 'background_color': '#1a1a1a',
 _POSITIONS = ('top_left', 'top_right', 'bottom_left', 'bottom_right')
 _SCENE_BOOL = ('show_mode', 'show_peers', 'show_event', 'show_avatars', 'show_player_name',
                'show_steam_id', 'show_ping', 'show_ping_average', 'show_jitter', 'show_quality',
+               'show_latency_risk', 'show_stability', 'show_ping_spikes', 'show_packet_delivery',
                'show_duration', 'show_player_count', 'show_player_stats', 'show_country', 'show_role', 'show_tracker_user',
                'show_player_tags', 'show_player_favourite', 'show_recent_results')
 _SCENE_FALSE_DEFAULTS = frozenset(('show_steam_id', 'show_jitter',
@@ -451,6 +454,42 @@ def _card_badge_rows(card, tags, options, labels, width, font):
     return rows
 
 
+def _network_rows(network, options, label, width, font):
+    if not isinstance(network, dict):
+        return
+    risk, stability = network.get('risk'), network.get('stability')
+    samples, spikes = network.get('samples'), network.get('spikes')
+    delivery = network.get('delivery')
+    if options['show_latency_risk']:
+        color = '#b9b3a6'
+        if type(risk) is int and 0 <= risk <= 3:
+            color = ('#85cda4', '#e1c16e', '#f39b57', '#ee7777')[risk]
+            value = label('network_risk_' + str(risk), ('Very low', 'Moderate', 'High', 'Very high')[risk])
+        elif samples:
+            value = label('network_analyzing', 'Analyzing')
+        else:
+            value = label('network_unknown', 'Unknown')
+        line = label('network_risk', 'Latency risk') + ' · ' + value
+        for i, piece in enumerate(_wrap_measured(line, max(1, width - 12), font)):
+            yield piece, '', color if i == 0 else None
+    lines = []
+    if options['show_stability'] and type(stability) is int and 0 <= stability <= 3:
+        value = label('network_stability_' + str(stability), ('Stable', 'Variable', 'Unstable', 'Very unstable')[stability])
+        lines.append(label('network_stability', 'Stability') + ' · ' + value)
+    if (options['show_ping_spikes'] and type(spikes) is int and type(samples) is int and
+            0 <= spikes <= samples <= 10 and samples):
+        lines.append(label('network_spikes', 'Latency spikes') + f' · {spikes}/{samples}')
+    if options['show_packet_delivery'] and type(delivery) in (float, int) and 0 <= delivery <= 100:
+        value = f'{delivery:g}'.replace('.', label('network_decimal', '.'))
+        lines.append(label('network_delivery', 'Packets received in order') + f' · {value} %')
+    if len(lines) >= 2 and _measure_text(lines[0], font) + _measure_text(lines[1], font) + font <= width:
+        yield lines[0], lines[1], None
+        lines = lines[2:]
+    for line in lines:
+        for piece in _wrap_measured(line, width, font):
+            yield piece, '', None
+
+
 def _scene_plan(view, options, monitor, event_page=0):
     """Build bounded cards with only data and fields supplied by the tracker."""
     labels = view.get('labels') if isinstance(view.get('labels'), dict) else {}
@@ -498,7 +537,7 @@ def _scene_plan(view, options, monitor, event_page=0):
     y = header_y + divider_spacing + (1 if divider_spacing else 0)
     cards = view.get('cards') if options['show_peers'] and isinstance(view.get('cards'), list) else []
     cards = cards[:16]
-    # A non-interactive overlay cannot scroll beyond the physical monitor.
+    # A non-interactive overlay cannot scroll beyond the available area.
     # Reserve a line for the peer summary and prefer the event to player cards.
     event_capacity = max(0, (max_height - y - _MARGIN - 4 - 2 * event_padding -
                              (line if options['show_peers'] else 0)) // line)
@@ -616,15 +655,22 @@ def _scene_plan(view, options, monitor, event_page=0):
         # On an exceptionally narrow monitor, keep the newest markers that
         # can actually fit instead of drawing outside the card.
         recent_results = recent_results[:inner_width]
-        if not rows and not details and not trailing and not avatar_size and not show_country and not badge_rows and not role_only and not recent_results:
-            continue
         for value in details:
             rows.extend((piece, '', None) for piece in _wrap_measured(value, content_width, font))
+        # Once the avatar ends, the network details can use the full card.
+        # Keep the original text column if the user has hidden these details.
+        below_avatar = avatar_above or len(rows) * line >= avatar_size
+        network = list(_network_rows(card.get('network'), options, label,
+                                     inner_width if below_avatar else content_width, font))
+        wide_start = len(rows) if network and below_avatar else None
+        rows.extend(network)
         for value in trailing:
-            rows.extend((piece, '', None) for piece in _wrap_measured(value, content_width, font))
+            rows.extend((piece, '', None) for piece in _wrap_measured(value, inner_width if wide_start is not None else content_width, font))
+        if not rows and not avatar_size and not show_country and not badge_rows and not role_only and not recent_results:
+            continue
         text_offset = avatar_size + 8 if avatar_above else 0
         content_height = max(avatar_size, text_offset + len(rows) * line if rows else 0)
-        country_gap = 4 if content_height and show_country else 0
+        country_gap = 4 if content_height and show_country and wide_start is None else 0
         country_height = max(line, flag.height if flag else 0) if show_country else 0
         result_gap = 6 if recent_results and (content_height or show_country) else 0
         # Align the history with the name, unless the text column is too
@@ -655,7 +701,7 @@ def _scene_plan(view, options, monitor, event_page=0):
         tag_height = len(badge_rows) * badge_line_height + max(0, len(badge_rows) - 1)
         height = max(options['card_size'], 16 + content_height + country_gap + country_height + result_gap + result_height + tag_gap + tag_height)
         card_rows.append((card, rows, height, avatar_size, avatar_above, flag, text_offset, ping_row_index,
-                          game_start, game_end,
+                          game_start, game_end, wide_start,
                           country_name, show_country, content_height, country_gap, country_height, badge_rows, tag_height, star_size, star_space,
                           recent_results, result_gap, result_size, result_inset, result_padding, result_spacing, shared_country_results, result_draw_height, track_width))
 
@@ -666,7 +712,7 @@ def _scene_plan(view, options, monitor, event_page=0):
     total = len(card_rows)
     displayed = 0
     for (card, rows, height, avatar_size, avatar_above, flag, text_offset, ping_row_index,
-         game_start, game_end,
+         game_start, game_end, wide_start,
          country_name, show_country, content_height, country_gap, country_height, badge_rows, tag_height, star_size, star_space,
          recent_results, result_gap, result_size, result_inset, result_padding, result_spacing, shared_country_results, result_draw_height, track_width) in card_rows:
         more = displayed + 1 < total
@@ -707,8 +753,14 @@ def _scene_plan(view, options, monitor, event_page=0):
             stars.append((x, y + 8 + text_offset + (line - star_size) // 2, star_size))
         for index, (first, second, second_color) in enumerate(rows):
             row_y = y + 8 + text_offset + index * line
+            if index == wide_start:
+                x = left + 8
             if game_start <= index < game_end:
                 text(first, x, row_y, inner_right, '#ffffff')
+                continue
+            if second_color and not second and inner_right - x > 12:
+                quality_indicators.append((x, row_y + (line - 7) // 2, second_color))
+                text(first, x + 12, row_y, inner_right, second_color)
                 continue
             if index == ping_row_index:
                 ping_left = max(x, inner_right - _measure_text(second, font))
@@ -716,11 +768,10 @@ def _scene_plan(view, options, monitor, event_page=0):
                 text(first, name_x, row_y, max(name_x + 1, ping_left - max(10, font // 2)))
                 text(second, ping_left, row_y, inner_right, second_color)
                 continue
-            split = x + max(1, (inner_right - x) // 2)
-            gap = max(10, font // 2)
-            text(first, x + (star_space if index == 0 else 0), row_y, split - gap // 2 if second else inner_right)
+            right_x = inner_right - _measure_text(second, font) if second else inner_right
+            text(first, x + (star_space if index == 0 else 0), row_y, right_x - font if second else right_x)
             if second:
-                text(second, split + (gap + 1) // 2, row_y, inner_right, second_color)
+                text(second, right_x, row_y, inner_right, second_color)
         tag_y = y + height - 8 - tag_height
         for badge_row in badge_rows:
             tag_x = left + 8
@@ -1013,16 +1064,21 @@ def _render_layer(hwnd, bounds, lines, capture_active, options):
             win32gui.ReleaseDC(0, screen)
 
 
-def _monitor_rect(game_window):
-    """Prefer the game monitor; use the primary monitor as a safe fallback."""
-    try:
-        hwnd = game_window() if game_window else win32gui.FindWindow(None, 'ELDEN RING™')
-        if hwnd and win32gui.IsWindow(hwnd):
-            monitor = win32api.MonitorFromWindow(hwnd, win32con.MONITOR_DEFAULTTONEAREST)
-            return tuple(win32api.GetMonitorInfo(monitor)['Monitor'])
-    except Exception:
-        pass
-    monitor = win32api.MonitorFromPoint((0, 0), win32con.MONITOR_DEFAULTTOPRIMARY)
+def _anchor_rect(hwnd, visibility):
+    """Follow the game client, excluding its title bar and resize borders."""
+    state = capture_display.window_state(hwnd)
+    if state:
+        return tuple(state['client'])
+    # Only independent visibility modes and legacy providers can display
+    # without a game. Never jump to a monitor corner during a resize.
+    if visibility not in (None, 'always', 'tracking'):
+        return None
+    if hwnd and win32gui.IsWindow(hwnd):
+        if win32gui.IsWindowVisible(hwnd) and not win32gui.IsIconic(hwnd):
+            return None
+        monitor = win32api.MonitorFromWindow(hwnd, win32con.MONITOR_DEFAULTTONEAREST)
+    else:
+        monitor = win32api.MonitorFromPoint((0, 0), win32con.MONITOR_DEFAULTTOPRIMARY)
     return tuple(win32api.GetMonitorInfo(monitor)['Monitor'])
 
 
@@ -1059,7 +1115,7 @@ class OverlayWindow:
         if interval <= 0:
             raise ValueError('interval must be positive')
         self._provider = provider
-        self._game_window = game_window
+        self._game_window = game_window or (lambda: win32gui.FindWindow(None, 'ELDEN RING™'))
         self._interval = max(0.1, float(interval))
         self._lock = threading.Lock()
         self._thread = None
@@ -1125,6 +1181,7 @@ class OverlayWindow:
             return 1
         return win32gui.DefWindowProc(hwnd, message, wparam, lparam)
 
+    @capture_display.physical_coordinates()
     def _run(self, stop):
         hwnd = None
         registered = False
@@ -1147,7 +1204,9 @@ class OverlayWindow:
                 self._error = 'capture_exclusion_unavailable'
                 return
             previous_bounds = None
-            planned_scene = planned_options = planned_monitor = plan = None
+            planned_size = plan = None
+            game_hwnd = None
+            next_refresh = 0
             event_identity = None
             event_page = 0
             event_page_started = time.monotonic()
@@ -1157,16 +1216,29 @@ class OverlayWindow:
                 if self._error:
                     break
                 try:
-                    provider_value = self._provider()
-                    content, capture_active, options = _presentation(provider_value)
-                    monitor = _monitor_rect(self._game_window)
-                    scene = provider_value.get('view') if isinstance(provider_value, dict) else None
-                    scene = scene if content and isinstance(scene, dict) else None
+                    # Check geometry between snapshots without repeatedly querying
+                    # capture status, Steam or the list of desktop windows.
+                    now = time.monotonic()
+                    if not visible or not game_hwnd or now >= next_refresh:
+                        value = self._provider()
+                        lines, capture_active, options = _presentation(value)
+                        snapshot = value if isinstance(value, dict) else {}
+                        settings = snapshot.get('options')
+                        visibility = settings.get('visibility_mode') if isinstance(settings, dict) else None
+                        scene = snapshot.get('view')
+                        scene = scene if isinstance(scene, dict) else None
+                        if scene is not None:
+                            options = _scene_options(settings)
+                        game_hwnd = self._game_window() if lines else None
+                        next_refresh = now + self._interval
+                    area = _anchor_rect(game_hwnd, visibility) if lines else None
+                    layout_changed = False
                     page_changed = False
-                    if scene is not None:
-                        options = _scene_options(provider_value.get('options'))
+                    if area is None:
+                        content = ()
+                    elif scene is not None:
+                        content = lines
                         identity = (scene.get('event'), scene.get('event_kind'), tuple(scene.get('event_warning_lines') or ()), options['show_event'], options['event_style'])
-                        now = time.monotonic()
                         if identity != event_identity:
                             event_identity, event_page, event_page_started = identity, 0, now
                             page_changed = True
@@ -1174,15 +1246,19 @@ class OverlayWindow:
                             event_page = (event_page + 1) % plan['event_page_count']
                             event_page_started = now
                             page_changed = True
-                        if plan is None or scene != planned_scene or options != planned_options or monitor != planned_monitor or page_changed:
-                            plan = _scene_plan(scene, options, monitor, event_page)
-                            planned_scene, planned_options, planned_monitor = scene, options, monitor
-                        bounds = plan['bounds']
+                        size = area[2] - area[0], area[3] - area[1]
+                        if size != planned_size or scene != self._scene or options != self._options or page_changed:
+                            updated = _scene_plan(scene, options, area, event_page)
+                            # The layered bitmap can move unchanged, including when
+                            # a resize still leaves room for exactly the same cards.
+                            layout_changed = plan is None or updated != dict(plan, bounds=updated['bounds'])
+                            plan, planned_size = updated, size
+                        bounds = _position(area, *plan['bounds'][2:], options['position'])
                     else:
-                        content = _fit_lines(content, monitor, options['font_size'])
-                        bounds = _bounds(monitor, len(content), options['font_size'], options['position'], options['width_percent'])
+                        content = _fit_lines(lines, area, options['font_size'])
+                        bounds = _bounds(area, len(content), options['font_size'], options['position'], options['width_percent'])
                 except Exception:
-                    # Hide stale data on a transient provider or monitor failure.
+                    # Hide stale data on a transient provider or window failure.
                     if visible:
                         win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
                         visible = False
@@ -1193,12 +1269,12 @@ class OverlayWindow:
                         win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
                         visible = False
                 else:
-                    if (bounds != previous_bounds or not visible or page_changed or content != self._content or
+                    if (not visible or bounds[2:] != previous_bounds[2:] or layout_changed or content != self._content or
                             capture_active != self._capture_active or options != self._options or scene != self._scene):
                         if scene is None:
                             _render_layer(hwnd, bounds, content, capture_active, options)
                         else:
-                            _render_scene_layer(hwnd, plan, capture_active, options)
+                            _render_scene_layer(hwnd, dict(plan, bounds=bounds), capture_active, options)
                         self._content = content
                         self._capture_active = capture_active
                         self._options = options
@@ -1208,7 +1284,7 @@ class OverlayWindow:
                                               win32con.SWP_NOACTIVATE | win32con.SWP_SHOWWINDOW)
                         previous_bounds = bounds
                         visible = True
-                stop.wait(self._interval)
+                stop.wait(_FOLLOW_INTERVAL if visible and game_hwnd else self._interval)
         except Exception:
             self._error = 'window_error'
             _LOG.exception('Tracker overlay window failed')

@@ -99,6 +99,20 @@ class NativePingProtocolTests(unittest.TestCase):
         payload = protocol.COUNT.pack(1, 0) + protocol.RESULT.pack(token, 1, 0, 600001, 10)
         self.assertEqual(table.snapshot(1, payload)['a'], {'ping': 1, 'average_ping': None, 'jitter': 1})
 
+    def test_optional_sample_counter_is_bound_to_a_real_ping(self):
+        table = protocol.PeerTable()
+        raw = table.update([{'id': 'a', 'ipv4': 1, 'port': 2}], {'a'})
+        token = protocol.ENTRY.unpack_from(raw, protocol.HEADER.size + protocol.COUNT.size)[0]
+        def result(ping, counter):
+            payload = protocol.COUNT.pack(1, 0) + protocol.RESULT.pack(token, ping, counter, 0, 0)
+            return table.snapshot(1, payload)['a']
+        self.assertEqual(result(31, 0x8001)['ping_sample'], 1)
+        self.assertEqual(result(31, 0xffff)['ping_sample'], 32767)
+        self.assertNotIn('ping_sample', result(31, 0))
+        for ping, counter in ((31, 1), (31, 0x8000), (protocol.ABSENT_PING, 0x8001)):
+            with self.assertRaises(ValueError):
+                result(ping, counter)
+
     def test_synthetic_local_pipe_writes_exact_binary_frame(self):
         path = r'\\.\pipe\EldenPingTest-' + uuid.uuid4().hex
         server = win32pipe.CreateNamedPipe(path, win32pipe.PIPE_ACCESS_DUPLEX | transport._FIRST_PIPE_INSTANCE,

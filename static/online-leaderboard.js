@@ -883,6 +883,44 @@
   });
   updateNameHeadingTooltip();
   const playerDialog = document.getElementById('leaderboard_player_dialog');
+  const scoreCell = playerDialog?.querySelector('[data-player-stat="score"]')?.parentElement;
+  if (scoreCell) playerDialog.querySelector('.leaderboard-player-meta')?.append(scoreCell);
+  const profileLinks = document.createElement('div');
+  profileLinks.className = 'leaderboard-profile-links';
+  const steamLink = document.createElement('a');
+  steamLink.className = 'leaderboard-steam-link';
+  const websiteLink = document.createElement('a');
+  websiteLink.className = 'leaderboard-website-link';
+  for (const link of [steamLink, websiteLink]) {
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    profileLinks.appendChild(link);
+  }
+  const steamUnavailable = document.createElement('p');
+  steamUnavailable.className = 'leaderboard-steam-unavailable';
+  playerDialog?.querySelector('.leaderboard-player-heading')?.append(profileLinks, steamUnavailable);
+
+  function translateProfileLinks() {
+    steamLink.textContent = t('player_steam_profile_button', 'Profil Steam');
+    websiteLink.textContent = t('player_website_profile_button', 'Page du joueur');
+    steamUnavailable.textContent = t('leaderboard_steam_not_shared', 'Ce participant n’a pas partagé son profil Steam.');
+  }
+  document.addEventListener('ui-language-change', translateProfileLinks);
+
+  function updateProfileLinks(steamId) {
+    const shared = typeof steamId === 'string' && /^\d{17}$/.test(steamId)
+      && steamId >= '76561197960265729' && steamId <= '76561202255233023';
+    profileLinks.hidden = !shared;
+    steamUnavailable.hidden = shared;
+    if (shared) {
+      steamLink.href = 'https://steamcommunity.com/profiles/' + steamId;
+      websiteLink.href = '/players/steam/' + steamId + '/website';
+    } else {
+      steamLink.removeAttribute('href');
+      websiteLink.removeAttribute('href');
+    }
+  }
+
   const rankingHeader = document.querySelector('.leaderboard-shell .leaderboard-header');
   const rankingMigrationNotice = document.createElement('p');
   rankingMigrationNotice.className = 'online-local-migration-notice';
@@ -912,7 +950,7 @@
         const name = document.getElementById('leaderboard_player_name'); if (name) name.textContent = '';
         const avatar = document.getElementById('leaderboard_player_avatar'); if (avatar) { avatar.removeAttribute('src'); avatar.hidden = true; }
         playerDialog.querySelectorAll('[data-player-stat], #leaderboard_player_rank, #leaderboard_player_level').forEach(node => { node.textContent = '—'; });
-        const steamLink = playerDialog.querySelector('.leaderboard-steam-link'); if (steamLink) { steamLink.removeAttribute('href'); steamLink.hidden = true; }
+        updateProfileLinks(null);
       }
       if (changed) { const table = currentTable(); if (table) table.clear().draw(); }
       rankingMessage('leaderboard_participation_required', 'Pour voir les joueurs, activez la participation dans Configuration → Classement en ligne et acceptez les conditions.');
@@ -1061,19 +1099,8 @@
     selectedRank = rank;
     const stats = entry.stats || {};
     document.getElementById('leaderboard_player_name').textContent = entry.name;
-    let steamLink = playerDialog.querySelector('.leaderboard-steam-link');
-    if (!steamLink) { steamLink = document.createElement('a'); steamLink.className = 'leaderboard-steam-link'; steamLink.target = '_blank'; steamLink.rel = 'noopener noreferrer'; playerDialog.querySelector('.leaderboard-player-heading').appendChild(steamLink); }
-    let steamUnavailable = playerDialog.querySelector('.leaderboard-steam-unavailable');
-    if (!steamUnavailable) { steamUnavailable = document.createElement('p'); steamUnavailable.className = 'leaderboard-steam-unavailable'; playerDialog.querySelector('.leaderboard-player-heading').appendChild(steamUnavailable); }
-    steamLink.hidden = typeof entry.steam_id !== 'string' || !/^\d{17}$/.test(entry.steam_id) || entry.steam_id < '76561197960265729' || entry.steam_id > '76561202255233023';
-    steamLink.textContent = t('steam_profile_browser', 'Ouvrir le profil Steam');
-    if (!steamLink.hidden) steamLink.href = 'https://steamcommunity.com/profiles/' + entry.steam_id; else steamLink.removeAttribute('href');
-    steamUnavailable.hidden = !steamLink.hidden;
-    steamUnavailable.textContent = t('leaderboard_steam_not_shared', 'Ce participant n’a pas partagé son profil Steam.');
-    let historyNotice = playerDialog.querySelector('.leaderboard-history-notice');
-    if (!historyNotice) { historyNotice = document.createElement('p'); historyNotice.className = 'leaderboard-history-notice'; playerDialog.querySelector('.leaderboard-player-heading').appendChild(historyNotice); }
-    historyNotice.hidden = entry.history_unverified !== true;
-    historyNotice.textContent = t('online_history_unverified', 'Ce score comprend un historique antérieur non vérifié.');
+    translateProfileLinks();
+    updateProfileLinks(entry.steam_id);
     document.getElementById('leaderboard_player_rank').textContent = entry.rank;
     document.getElementById('leaderboard_player_level').textContent = entry.level ?? '—';
     const avatar = document.getElementById('leaderboard_player_avatar');
@@ -1085,7 +1112,12 @@
     const ranks = visibleRanks(), index = ranks.indexOf(rank);
     playerDialog.querySelector('.leaderboard-player-prev').disabled = index <= 0;
     playerDialog.querySelector('.leaderboard-player-next').disabled = index < 0 || index >= ranks.length - 1;
-    if (!playerDialog.open) playerDialog.showModal();
+    if (!playerDialog.open) {
+      playerDialog.showModal();
+    } else if (!playerDialog.contains(document.activeElement) || document.activeElement.closest('[hidden], :disabled')) {
+      // Changing player can hide the focused profile link or disable the last arrow.
+      playerDialog.focus({preventScroll:true});
+    }
   }
   function navigatePlayer(offset) {
     const ranks = visibleRanks(), index = ranks.indexOf(selectedRank);

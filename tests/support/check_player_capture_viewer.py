@@ -34,6 +34,8 @@ players = [player('Alice', [ref(3,'Alice'), ref(2,'Alice'), ref(1,'Alice')], [
 with sync_playwright() as p:
     browser = p.chromium.launch(headless=True, executable_path=r'C:\Program Files\Google\Chrome\Application\chrome.exe')
     page = browser.new_page(viewport={'width':1200, 'height':800})
+    script_errors = []
+    page.on('pageerror', lambda error: script_errors.append(str(error)))
     def serve(route):
         path = urlparse(route.request.url).path
         if path == '/': route.fulfill(content_type='text/html', body=html); return
@@ -126,5 +128,92 @@ with sync_playwright() as p:
     page.keyboard.press('ArrowRight')
     assert page.locator('.capture-viewer-card b').inner_text() == 'normal-2'
     assert page.locator('.capture-viewer-next').is_disabled()
+    # A text-node target inside the dialog is still inside; a document target
+    # closes it, and cached templates without the modal must not raise errors.
+    page.evaluate('''() => {
+        const content = document.querySelector('#capture_viewer_overlay .capture-viewer-content');
+        const text = document.createTextNode('inside'); content.appendChild(text);
+        text.dispatchEvent(new Event('pointerdown', {bubbles:true}));
+    }''')
+    assert not page.locator('#capture_viewer_overlay').evaluate('(node) => node.hidden')
+    page.evaluate("document.dispatchEvent(new Event('pointerdown', {bubbles:true}))")
+    assert page.locator('#capture_viewer_overlay').evaluate('(node) => node.hidden')
+    page.evaluate('''() => {
+        document.getElementById('capture_viewer_overlay').remove();
+        document.dispatchEvent(new Event('pointerdown', {bubbles:true}));
+        document.dispatchEvent(new Event('focusin', {bubbles:true}));
+    }''')
+    assert script_errors == [], script_errors
+
+    # app.js precedes the modal in the normal template. An old cached template
+    # may omit it completely; both cases must leave exactly one working modal.
+    scripts = ('function appT(key, fallback) { return "translated-" + key; }\n' + captions + '\n' + viewer)
+    original_modal = '''<div id="capture_viewer_overlay" class="capture-viewer-overlay" hidden>
+        <div class="capture-viewer-content" role="dialog">
+            <button type="button" class="capture-viewer-close">×</button>
+            <button type="button" class="capture-viewer-nav capture-viewer-prev">‹</button>
+            <button type="button" class="capture-viewer-nav capture-viewer-next">›</button>
+        </div></div>'''
+    def viewer_page(markup):
+        result = browser.new_page()
+        errors = []
+        result.on('pageerror', lambda error: errors.append(str(error)))
+        def route_viewer(route):
+            path = urlparse(route.request.url).path
+            if path == '/':
+                route.fulfill(content_type='text/html', body='''<!doctype html><html><body>
+                    <div class="captures-panel"><div class="para_capture"><b>one</b></div>
+                    <div class="para_capture"><b>two</b></div></div>
+                    <script src="/jquery.js"></script><script src="/viewer.js"></script>'''
+                    + markup + '</body></html>'); return
+            if path == '/jquery.js':
+                route.fulfill(content_type='application/javascript', body=(ROOT/'static/jquery.js').read_bytes()); return
+            if path == '/viewer.js':
+                route.fulfill(content_type='application/javascript', body=scripts); return
+            route.abort()
+        result.route('**/*', route_viewer)
+        result.goto('http://tracker.test/')
+        result.wait_for_function("document.querySelectorAll('[id=capture_viewer_overlay]').length === 1")
+        return result, errors
+
+    normal, normal_errors = viewer_page(original_modal)
+    assert normal.locator('#capture_viewer_overlay').count() == 1
+    assert normal.locator('.capture-viewer-content').get_attribute('aria-label') == 'translated-capture_viewer_title'
+    assert normal.locator('.capture-viewer-prev').get_attribute('aria-label') == 'translated-previous_capture'
+    assert normal_errors == [], normal_errors
+    normal.close()
+
+    cached, cached_errors = viewer_page('')
+    for selector, key in (('.capture-viewer-content', 'capture_viewer_title'),
+                          ('.capture-viewer-close', 'close_capture'),
+                          ('.capture-viewer-prev', 'previous_capture'),
+                          ('.capture-viewer-next', 'next_capture')):
+        node = cached.locator(selector)
+        assert node.get_attribute('aria-label') == 'translated-' + key
+        assert node.get_attribute('data-i18n-aria') == key
+        assert node.get_attribute('data-i18n-aria-fr')
+    cached.locator('.captures-panel .para_capture').first.click()
+    assert cached.locator('#capture_viewer_overlay').is_visible()
+    assert cached.locator('.capture-viewer-card b').inner_text() == 'one'
+    assert cached.locator('.capture-viewer-prev').is_disabled()
+    cached.evaluate('''markup => {
+        const container = document.createElement('div'); container.innerHTML = markup;
+        const modal = container.firstElementChild; modal.dataset.original = 'yes';
+        document.body.appendChild(modal);
+    }''', original_modal)
+    cached.wait_for_function('''() => {
+        const modals = document.querySelectorAll('[id="capture_viewer_overlay"]');
+        return modals.length === 1 && modals[0].dataset.original === 'yes';
+    }''')
+    assert cached.locator('#capture_viewer_overlay').is_visible()
+    assert cached.locator('.capture-viewer-card b').inner_text() == 'one'
+    assert cached.locator('.capture-viewer-prev').is_disabled()
+    cached.keyboard.press('ArrowRight')
+    assert cached.locator('.capture-viewer-card b').inner_text() == 'two'
+    assert cached.locator('.capture-viewer-next').is_disabled()
+    cached.keyboard.press('Escape')
+    assert not cached.locator('#capture_viewer_overlay').is_visible()
+    assert cached_errors == [], cached_errors
+    cached.close()
     browser.close()
 print('Player capture viewer, per-player navigation, missing images and original modal: OK')

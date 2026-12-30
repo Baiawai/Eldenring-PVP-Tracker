@@ -444,6 +444,77 @@ class CharacterServiceTests(unittest.TestCase):
         self.assertEqual(self.service.refresh()['state'], 'account_selection_required')
         self.assertEqual(self.fake.calls, before)
 
+    def test_browsing_other_account_preserves_only_the_confirmed_profile(self):
+        other = '76561197960265730'
+        self.fake.available.append(other)
+        saved = {'id': IDENT, 'account_id': ACCOUNT, 'slot_index': 0, 'name': 'Fictif',
+                 'level': 42, 'starting_class': 'samurai', 'seconds_played': 300, 'main_weapon': None}
+        self.selected.stop()
+        self.selected = patch('application.character_service.character_profiles.selected', return_value=saved)
+        self.selected.start()
+        self.addCleanup(self.selected.stop)
+        self.observe.stop()
+        def observe(_db, summary):
+            same = str(summary.steam_id) == ACCOUNT
+            return {'characters': [{'slot_index': 0, 'name': 'Fictif', 'level': 42,
+                                    'starting_class': 'samurai', 'main_weapon': None,
+                                    'candidates': [{'id': IDENT, 'match': 'consistent_unverified'}] if same else []}],
+                    'known_characters': [{'id': IDENT, 'name': 'Fictif', 'level': 42}],
+                    'selected_id': IDENT, 'legacy_association_required': False}
+        self.observe = patch('application.character_service.character_profiles.observe', side_effect=observe)
+        self.observe.start()
+        self.addCleanup(self.observe.stop)
+        notices = []
+        self.service._on_selection_status = notices.append
+        self.assertFalse(self.service.refresh(ACCOUNT)['requires_selection'])
+        other_summary = SaveSummary(int(other), (CharacterSummary(0, 'Autre', 12, 'samurai', 100),))
+        self.service.parse = lambda data: other_summary
+        preview = self.service.refresh(other)
+        self.assertFalse(preview['requires_selection'])
+        self.assertTrue(preview['preview_requires_selection'])
+        self.assertEqual(preview['account_id'], other)
+        self.assertFalse(self.service.status()['requires_selection'])
+        self.assertEqual(self.service._tracking_status_locked()['account_id'], ACCOUNT)
+        self.assertFalse(self.service._tracking_status_locked()['requires_selection'])
+        self.assertFalse(notices[-1]['requires_selection'])
+
+        # A newly incompatible active character must still require selection,
+        # even though a previously valid snapshot was retained for tracking.
+        def incompatible(db, summary):
+            value = observe(db, summary)
+            for character in value['characters']:
+                character['candidates'] = []
+            return value
+        with patch('application.character_service.character_profiles.observe', side_effect=incompatible):
+            self.assertTrue(self.service.status()['requires_selection'])
+
+        # A failed preview must not invalidate the verified account, but a
+        # failed refresh of the verified account must still block tracking.
+        self.fake.failures = ['copy_unavailable'] * 3
+        with patch('application.character_service.time.sleep'):
+            failed_preview = self.service.refresh(other)
+        self.assertEqual(failed_preview['state'], 'copy_error')
+        self.assertFalse(failed_preview['requires_selection'])
+        self.assertFalse(self.service.status()['requires_selection'])
+        self.assertFalse(self.service._tracking_status_locked()['requires_selection'])
+        self.fake.failures = ['copy_unavailable'] * 3
+        with patch('application.character_service.time.sleep'):
+            self.assertEqual(self.service.refresh(ACCOUNT)['state'], 'copy_error')
+        self.assertEqual(self.service._tracking_status_locked()['state'], 'copy_error')
+
+        # A failed account enumeration on an implicit refresh is also an
+        # attempted refresh of the confirmed account, not a harmless preview.
+        self.service.parse = lambda data: self.summary
+        self.assertFalse(self.service.refresh(ACCOUNT)['requires_selection'])
+        with patch.object(self.fake, 'accounts', side_effect=SnapshotError('source_unavailable')):
+            self.assertEqual(self.service.refresh()['state'], 'copy_error')
+        self.assertEqual(self.service._tracking_status_locked()['state'], 'copy_error')
+
+        # Database errors must fail closed even when a confirmed snapshot exists.
+        self.assertFalse(self.service.refresh(ACCOUNT)['requires_selection'])
+        with patch.object(self.service, '_selected', side_effect=sqlite3.OperationalError('unavailable')):
+            self.assertEqual(self.service._tracking_status_locked()['state'], 'error')
+
     def test_optional_usage_notification_follows_fresh_status_and_fails_open(self):
         seen = []
         self.service._on_selection_status = lambda status: seen.append((status['state'], status['requires_selection']))
@@ -527,6 +598,22 @@ class CharacterServiceTests(unittest.TestCase):
             self.service._update_selected_if_safe(summary, observed)
         select.assert_called_once()
         self.assertEqual(select.call_args.kwargs['existing_id'], IDENT)
+
+    def test_avatar_collision_is_refreshed_when_only_the_other_slot_changes(self):
+        saved = {'id': IDENT, 'account_id': ACCOUNT, 'slot_index': 0, 'name': 'نورLuna',
+                 'level': 42, 'starting_class': 'samurai', 'seconds_played': 300, 'main_weapon': None}
+        first = CharacterSummary(0, 'نورLuna', 42, 'samurai', 300)
+        other = CharacterSummary(1, 'Lunaنور', 42, 'samurai', 600)
+        observed = {'characters': [{'slot_index': 0, 'candidates': [{'id': IDENT, 'match': 'consistent_unverified'}]}]}
+        with patch('application.character_service.character_profiles.selected', return_value=saved), \
+             patch('application.character_service.leaderboard_characters.state', return_value={'phase': 'pending'}), \
+             patch('application.character_service.character_profiles.select') as select:
+            self.service._update_selected_if_safe(SaveSummary(int(ACCOUNT), (first, other)), observed)
+            select.assert_called_once()
+            select.reset_mock()
+            saved['avatar_name_ambiguous'] = True
+            self.service._update_selected_if_safe(SaveSummary(int(ACCOUNT), (first,)), observed)
+            select.assert_called_once()
 
     def test_unreadable_avatar_does_not_block_character_selection(self):
         with patch('application.character_service.character_profiles.avatar_previews', side_effect=sqlite3.Error('unreadable')):

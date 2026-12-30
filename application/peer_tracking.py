@@ -44,6 +44,7 @@ _lock = threading.Lock()
 _publish_lock = threading.RLock()
 _started = False
 _process = None
+_waiting_reader = None
 _command_writer = None
 _command_lock = threading.Lock()
 _snapshot = {'status': 'starting', 'ping_mode': 'admin_required', 'peers': []}
@@ -54,6 +55,9 @@ _FIRST_PEER_PRESENTATION_DELAY = 1.5
 _first_peer_wait_until = None
 _first_peer_observed_at = None
 _ask_elevation = False
+# Each Start has its own identity so a late UAC answer only affects that
+# tracking session. Stop cancels a pending request and keeps a live helper.
+_auto_ping_session = None
 _auto_ping_pending = False
 _upgrade_job = None
 # Entries remain here until both the reader thread and asynchronous cleanup
@@ -378,7 +382,7 @@ def enabled():
     return bool(row[0]) if row else True
 
 def set_enabled(value):
-    global _ask_elevation, _auto_ping_pending, _upgrade_job
+    global _ask_elevation, _auto_ping_session, _auto_ping_pending, _upgrade_job
     with closing(sqlite3.connect(database_setting, timeout=10)) as db:
         db.execute('CREATE TABLE IF NOT EXISTS steam_peers_setting (id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL)')
         db.execute('INSERT OR REPLACE INTO steam_peers_setting(id,enabled) VALUES(1,?)', (int(value),))
@@ -386,6 +390,7 @@ def set_enabled(value):
     if not value:
         with _lock:
             _ask_elevation = False
+            _auto_ping_session = None
             _auto_ping_pending = False
             job, _upgrade_job = _upgrade_job, None
         if job is not None:
@@ -435,7 +440,7 @@ def _publish(status, peers=None, ping_mode='admin_required', lobby_owner_observe
                                  lobby_owner_departed_revision, lobby_owner_departed_at,
                                  lobby_owner_expired_revision, lobby_owner_expired_at)
     if timed_out:
-        error_log.record_diagnostic('steam_helper', 'timeout', category='timeout')
+        error_log.record_diagnostic('steam_helper', 'timeout', category='timeout', helper_phase='snapshot')
     return result
 
 
@@ -514,14 +519,60 @@ def _expire_stale_snapshot(now=None):
                         None, None, None, None)
     # A previously active reader went silent; publish first and record outside
     # the peer lock so diagnostic I/O cannot delay other observations.
-    error_log.record_diagnostic('steam_helper', 'timeout', category='timeout')
+    error_log.record_diagnostic('steam_helper', 'timeout', category='timeout', helper_phase='snapshot')
     return True
+
+
+class _SteamReader:
+    """Watch only a blocked read on our own ordinary Steam child."""
+
+    def __init__(self, process):
+        self.process = process
+        self.expired = False
+        self.deadline = 0.0
+
+    def __iter__(self):
+        global _waiting_reader
+        lines = iter(self.process.stdout)
+        while True:
+            with _lock:
+                self.deadline = time.monotonic() + _SNAPSHOT_TIMEOUT_SECONDS
+                _waiting_reader = self
+            try:
+                line = next(lines, None)
+            finally:
+                with _lock:
+                    if _waiting_reader is self:
+                        _waiting_reader = None
+            if self.expired or line is None:
+                return
+            yield line
+
+
+def _restart_silent_reader():
+    # Once the read is unblocked, _worker waits for exit, clears the private
+    # endpoints and restarts the reader with the existing authorized collector.
+    with _lock:
+        reader = _waiting_reader
+        if (reader is None or reader.expired or reader.process is not _process or
+                time.monotonic() <= reader.deadline):
+            return False
+        try:
+            if reader.process.poll() is not None:
+                return False
+            reader.process.kill()
+        except OSError:
+            return False
+        reader.expired = True
+        return True
 
 
 def _snapshot_watchdog():
     while True:
         time.sleep(_WATCHDOG_INTERVAL_SECONDS)
-        _expire_stale_snapshot()
+        expired = _expire_stale_snapshot()
+        if _restart_silent_reader() and not expired:
+            error_log.record_diagnostic('steam_helper', 'timeout', category='timeout', helper_phase='snapshot')
 
 
 def _safe_snapshot_locked():
@@ -567,12 +618,14 @@ def activate_ping():
 
 
 def request_auto_ping():
-    """Queue one UAC request when tracking starts, even if the game opens later."""
+    """Keep advanced ping available across game launches during tracking."""
+    global _auto_ping_session
     global _ask_elevation, _auto_ping_pending, _seed_ids, _last_elevation_failure, _ping_diagnostic
     if not enabled():
         return False
     snapshot()  # Start the supervisor even if the page has not requested its status.
     with _lock:
+        _auto_ping_session = object()
         if (_ask_elevation or _upgrade_job is not None or
                 (_snapshot.get('ping_mode') in ('active', 'requesting') and not _active_ping_attempts and not _pending_ping_processes)):
             return True
@@ -585,9 +638,10 @@ def request_auto_ping():
 
 
 def cancel_auto_ping():
-    global _ask_elevation, _auto_ping_pending, _upgrade_job
+    global _ask_elevation, _auto_ping_session, _auto_ping_pending, _upgrade_job
     job = None
     with _lock:
+        _auto_ping_session = None
         if _auto_ping_pending:
             _ask_elevation = False
             _auto_ping_pending = False
@@ -762,11 +816,13 @@ class _ElevationAttempt:
 
     def __init__(self, path, seeds):
         self._path, self._seeds = path, seeds
+        self._auto_session = _auto_ping_session
         self._lock = threading.Lock()
         self._resources = None
         self._failure = None
         self._finished = False
         self._cancelled = False
+        self._game_paused = False
         self._connected_at = None
         self._last_line_at = None
         self._active = False
@@ -806,14 +862,35 @@ class _ElevationAttempt:
                 self._cleanup_pending = False
             release = self._worker_done and not self._cleanup_pending
         if release:
-            with _lock:
-                _active_ping_attempts.discard(self)
+            self._release_attempt()
+
+    def _release_attempt(self):
+        with _lock:
+            _active_ping_attempts.discard(self)
 
     def _cleanup_async(self, resources):
         try:
             _close_elevated_resources(resources)
         finally:
             self._release_if_finished(cleanup=True)
+
+    def _fail(self, error):
+        global _ask_elevation, _auto_ping_pending, _last_elevation_failure
+        failure = 'denied' if getattr(error, 'winerror', None) == 1223 else 'unavailable'
+        with self._lock:
+            cancelled = self._cancelled
+            if not cancelled:
+                self._failure = failure
+                self._finished = True
+        # The game can close before the supervisor polls this attempt, or
+        # even while the user is still answering its Windows prompt.
+        if failure == 'denied' and self._auto_session is not None:
+            with _lock:
+                if self._auto_session is _auto_ping_session:
+                    _last_elevation_failure = 'denied'
+                    if _auto_ping_pending:
+                        _ask_elevation = _auto_ping_pending = False
+        return cancelled
 
     def _run(self):
         resources = None
@@ -870,11 +947,7 @@ class _ElevationAttempt:
                     return
             raise OSError('Elevated ping helper stopped')
         except Exception as error:
-            with self._lock:
-                cancelled = self._cancelled
-                if not cancelled:
-                    self._failure = 'denied' if getattr(error, 'winerror', None) == 1223 else 'unavailable'
-                    self._finished = True
+            cancelled = self._fail(error)
             if not cancelled and stage == 'stream':
                 with _lock:
                     previous = dict(_ping_diagnostic) if _ping_diagnostic is not None else None
@@ -902,7 +975,12 @@ class _ElevationAttempt:
             if self._cancelled:
                 return False
             self._last_line_at = time.monotonic()
-            if message.get('status') != 'active' or message.get('ping_mode') != 'active' or not _valid_active_peer_list(message.get('peers')):
+            if message.get('status') == 'game_closed':
+                # The .NET reader has stopped ETW and discarded every sample.
+                self._current_ids.clear()
+                self._retired_ids.clear()
+            if (self._game_paused or message.get('status') != 'active' or
+                    message.get('ping_mode') != 'active' or not _valid_active_peer_list(message.get('peers'))):
                 self._active = False
                 self._metrics.clear()
                 return True
@@ -913,7 +991,7 @@ class _ElevationAttempt:
             # has independently observed absence and discarded its samples.
             self._retired_ids.intersection_update(observed)
             self._metrics = {str(peer['id']): (self._last_line_at, {
-                name: peer.get(name) for name in ('ping', 'average_ping', 'jitter')})
+                name: peer.get(name) for name in ('ping', 'average_ping', 'jitter', 'ping_sample')})
                 for peer in peers if str(peer['id']) in self._current_ids and
                 str(peer['id']) not in self._retired_ids}
             return True
@@ -946,6 +1024,32 @@ class _ElevationAttempt:
         with self._lock:
             return self._finished, self._failure, self._connected_at, self._last_line_at, self._active
 
+    def pause_for_game(self):
+        with self._lock:
+            if self._game_paused or self._cancelled:
+                return
+            self._game_paused = True
+            self._active = False
+        _clear_ping_peers(self)
+
+    def resume_for_game(self):
+        with self._lock:
+            if not self._game_paused:
+                return True
+            reference = self._last_line_at if self._last_line_at is not None else self._connected_at
+            if self._finished or self._cancelled or self._stream_timed_out_locked(reference, time.monotonic()):
+                return False
+            self._game_paused = False
+            return True
+
+    def _stream_timed_out_locked(self, reference, now):
+        return reference is not None and now - reference > _SNAPSHOT_TIMEOUT_SECONDS
+
+    def stream_timed_out(self):
+        with self._lock:
+            reference = self._last_line_at if self._last_line_at is not None else self._connected_at
+            return self._stream_timed_out_locked(reference, time.monotonic())
+
     def merge(self, peers):
         """Merge fresh samples for current presences, never identities/roles."""
         now = time.monotonic()
@@ -960,6 +1064,11 @@ class _ElevationAttempt:
                 sample = self._metrics.get(str(item['id']))
                 if sample and 0 <= now - sample[0] <= self._STALE_SECONDS:
                     for name, value in sample[1].items():
+                        if name == 'ping_sample':
+                            if (type(value) is int and 0 < value <= 2147483647 and
+                                    type(sample[1].get('ping')) is int and 0 <= sample[1]['ping'] <= 60000):
+                                item[name] = value
+                            continue
                         if (not isinstance(value, bool) and isinstance(value, (int, float)) and
                                 math.isfinite(value) and 0 <= value <= 60000):
                             item[name] = value
@@ -1004,6 +1113,7 @@ class _NativeElevationAttempt(_ElevationAttempt):
         self._ready = threading.Event()
         self._writer_stop = threading.Event()
         self._reader_stop = threading.Event()
+        self._probe_deadline = None
         self._cleaned_ack = threading.Event()
         self._writer = None
         self._observation_revision = 0
@@ -1015,6 +1125,21 @@ class _NativeElevationAttempt(_ElevationAttempt):
         self._snapshot_ping_count = 0
         self._steam_counts = None
         self._etw_counts = None
+
+    def _stream_timed_out_locked(self, reference, now):
+        if not super()._stream_timed_out_locked(reference, now):
+            self._probe_deadline = None
+            return False
+        if not self._ready.is_set():
+            return True
+        # A long scheduler pause can delay both ends of a healthy pipe.
+        # Ask for a fresh snapshot once before giving up the elevated process.
+        if self._probe_deadline is None:
+            self._probe_deadline = now + 5
+            self._metrics.clear()
+            self._active = False
+            self._changed.set()
+        return now >= self._probe_deadline
 
     def diagnostic_counts(self):
         """Return anonymous, bounded, in-memory state, never endpoints or IDs."""
@@ -1039,19 +1164,16 @@ class _NativeElevationAttempt(_ElevationAttempt):
         with self._lock:
             self._steam_counts = counts
 
-    def _release_if_finished(self, *, worker=False, cleanup=False):
-        super()._release_if_finished(worker=worker, cleanup=cleanup)
-        with self._lock:
-            if self._worker_done and not self._cleanup_pending and self._journal is not None:
-                journal, self._journal = self._journal, None
-                hold = self._hold_journal
+    def _release_attempt(self):
+        # A quick relaunch must not race the previous collector's file lock.
+        journal, self._journal = self._journal, None
+        if journal is not None:
+            if self._hold_journal:
+                with _lock:
+                    _retained_ping_journals.add(journal)
             else:
-                return
-        if hold:
-            with _lock:
-                _retained_ping_journals.add(journal)
-        else:
-            journal.release()
+                journal.release()
+        super()._release_attempt()
 
     def update_endpoints(self, peers, *, received=True):
         # A malformed message cannot preserve endpoints from a previous poll.
@@ -1079,6 +1201,9 @@ class _NativeElevationAttempt(_ElevationAttempt):
             previous = set(self._current_ids)
         result = super().merge(peers)
         with self._lock:
+            # Native replies use per-connection tokens. The .NET reader's
+            # retired Steam IDs would otherwise accumulate across games.
+            self._retired_ids.clear()
             if previous != self._current_ids:
                 self._table.retire(previous - self._current_ids)
                 self._metrics.clear()
@@ -1088,6 +1213,7 @@ class _NativeElevationAttempt(_ElevationAttempt):
         return result
 
     def _send_commands(self, commands):
+        paused = False
         try:
             while not self._writer_stop.is_set():
                 if not self._ready.wait(.2):
@@ -1095,16 +1221,28 @@ class _NativeElevationAttempt(_ElevationAttempt):
                 with self._lock:
                     if self._cancelled:
                         break
-                    update = self._table.update(self._desired_endpoints, self._current_ids)
+                    pause = self._game_paused
+                    previous_seq = self._table.seq
+                    update = (self._table.update([], set()) if pause else
+                              self._table.update(self._desired_endpoints, self._current_ids))
                     query = self._table.query()
                     revision = self._observation_revision
+                # Both transitions require an empty table. Resume before
+                # registering a new peer, pause only after retiring the old ones.
+                if paused and not pause:
+                    native_ping_transport.write_frame(commands, native_ping_protocol.frame(
+                        native_ping_protocol.RESUME, previous_seq))
                 if update:
                     native_ping_transport.write_frame(commands, update)
+                if pause and not paused:
+                    native_ping_transport.write_frame(commands, native_ping_protocol.frame(
+                        native_ping_protocol.PAUSE, self._table.seq))
+                paused = pause
                 native_ping_transport.write_frame(commands, query)
                 with self._lock:
                     if revision == self._observation_revision:
                         self._sent_revision = revision
-                self._changed.wait(1)
+                self._changed.wait(3 if paused else 1)
                 self._changed.clear()
         except Exception as error:
             with self._lock:
@@ -1270,25 +1408,29 @@ class _NativeElevationAttempt(_ElevationAttempt):
                         # keep draining until CLEANED or the cleanup deadline.
                         continue
                     metrics = self._table.snapshot(seq, payload)
+                    # A matching response still proves liveness when the
+                    # endpoint list changed in flight. Never merge its samples.
+                    if metrics is not None:
+                        self._last_line_at = now
+                        self._probe_deadline = None
                     if metrics is not None and self._sent_revision == self._observation_revision:
                         self._snapshot_count = min(self._snapshot_count + 1, 65535)
                         self._snapshot_ping_count = sum(
                             value.get('ping') is not None for value in metrics.values())
                         self._metrics = {ident: (now, value) for ident, value in metrics.items()
                                          if ident in self._current_ids}
-                        self._last_line_at = now
-                        self._active = True
+                        self._active = not self._game_paused
         except Exception as error:
             pending_process = getattr(error, 'process_handle', None)
             if pending_process is not None:
                 self._hold_journal = True
                 _defer_ping_process_cleanup(pending_process)
-            with self._lock:
-                cancelled = self._cancelled
-                if not cancelled:
-                    self._failure = 'denied' if getattr(error, 'winerror', None) == 1223 else 'unavailable'
-                    self._finished = True
-            if not cancelled:
+            cancelled = self._fail(error)
+            if not cancelled and not registered and getattr(error, 'winerror', None) == 1223:
+                # The native Store launch has no _elevated_stream wrapper.
+                # As in development, a declined prompt is a local decision.
+                _record_ping_diagnostic('launch', 'refused', error)
+            elif not cancelled:
                 with _lock:
                     previous = dict(_ping_diagnostic) if _ping_diagnostic is not None else None
                 if not previous or previous['reason'] == 'connected':
@@ -1319,6 +1461,51 @@ def _start_steam_helper(command, directory):
     return process
 
 
+def _clear_ping_peers(job):
+    job.merge([])
+    if isinstance(job, _NativeElevationAttempt):
+        job.update_endpoints([], received=False)
+
+
+def _game_closed():
+    """Keep the authorized helper idle only while tracking is requested."""
+    global _upgrade_job, _ask_elevation, _auto_ping_pending, _last_elevation_failure, _ping_diagnostic
+    with _lock:
+        job = _upgrade_job
+        keep = _auto_ping_session is not None and _last_elevation_failure != 'denied'
+        if keep:
+            _auto_ping_pending = True
+            if job is None:
+                _ask_elevation = True
+                _last_elevation_failure = _ping_diagnostic = None
+        else:
+            _upgrade_job = None
+    if job is not None:
+        if keep:
+            job.pause_for_game()
+        else:
+            job.cancel()
+    _publish('game_closed')
+
+
+def _resume_ping():
+    """Reuse the same channels. Only replace a collector lost between games."""
+    global _upgrade_job, _ask_elevation, _auto_ping_pending
+    with _lock:
+        job = _upgrade_job
+        if job is None or _auto_ping_session is None:
+            return job
+    if job.resume_for_game():
+        return job
+    with _lock:
+        if _upgrade_job is job:
+            _upgrade_job = None
+            if _auto_ping_session is not None and _last_elevation_failure != 'denied':
+                _ask_elevation = _auto_ping_pending = True
+    job.cancel()
+    return None
+
+
 def _worker():
     global _process, _ask_elevation, _auto_ping_pending, _command_writer, _last_elevation_failure, _upgrade_job
     log_probe = LogProbe()
@@ -1330,15 +1517,9 @@ def _worker():
             time.sleep(2)
             continue
         if not ctypes.windll.user32.FindWindowW(None, 'ELDEN RING™'):
-            with _lock:
-                job, _upgrade_job = _upgrade_job, None
-                if job is not None and _auto_ping_pending:
-                    _ask_elevation = True
-            if job is not None:
-                job.cancel()
             log_probe.reset()
             _set_log_diagnostic('unknown')
-            _publish('game_closed')
+            _game_closed()
             time.sleep(3)
             continue
         steam = _steam_path()
@@ -1361,6 +1542,7 @@ def _worker():
         stream = None
         expected_exit = False
         stopped_by_setting = False
+        shutdown_wait = False
         try:
             log = steam / 'logs' / 'ipc_SteamClient.log'
             _process = _start_steam_helper([str(HELPER), str(log), str(os.getpid())], HELPER.parent)
@@ -1370,16 +1552,16 @@ def _worker():
                     _process.stdin.write(value + "\n")
                     _process.stdin.flush()
                 _command_writer = write_stdin
-            with _lock:
-                existing_job = _upgrade_job
+            existing_job = _resume_ping()
             if isinstance(existing_job, _NativeElevationAttempt):
                 # The replacement Steam process has forgotten its opt-in and
                 # its old endpoints no longer prove a current connection.
-                existing_job.merge([])
-                existing_job.update_endpoints([], received=False)
+                _clear_ping_peers(existing_job)
                 with _command_lock:
                     _command_writer('private_endpoints_on')
-            for line in stream:
+            reader = _SteamReader(_process)
+            malformed = 0
+            for line in reader:
                 if not enabled():
                     stopped_by_setting = True
                     break
@@ -1405,29 +1587,30 @@ def _worker():
                     if helper_status == 'helper_error':
                         error_log.record_diagnostic('steam_helper', 'failed')
                     expected_exit = helper_status in ('game_closed', 'steam_unavailable', 'log_missing')
+                    if helper_status == 'game_closed':
+                        # The next window check can already see a new game.
+                        _game_closed()
+                        continue
                     peers = data.get('peers', [])
                     if data.get('status') == 'active' and not _valid_active_peer_list(data.get('peers')):
                         # A malformed response is not evidence that the game
                         # has no peers. In particular it must not unlock an
                         # in-progress defense as though an empty poll arrived.
-                        with _lock:
-                            job = _upgrade_job
-                        if job is not None:
-                            job.merge([])
-                        _publish('helper_error')
-                        error_log.record_diagnostic('steam_helper', 'invalid_data')
-                        continue
+                        raise ValueError('invalid_peer_message')
+                    malformed = 0
                     if not isinstance(peers, list):
                         peers = []
                     safe = [{'id':str(p.get('id', '')), 'name':str(p.get('name', '')), 'ping':p.get('ping'),
                              'average_ping':p.get('average_ping'), 'jitter':p.get('jitter'), 'quality':p.get('quality'),
+                             'remote_quality':p.get('remote_quality'),
                              'avatar_png':p.get('avatar_png'), 'country_code':country_code(p.get('ip')),
                              'steam_friend':p.get('steam_friend') if type(p.get('steam_friend')) is bool else None,
                              'lobby_owner':p.get('lobby_owner') is True}
                             for p in peers if isinstance(p, dict)][:16]
                     ping_mode = str(data.get('ping_mode', 'admin_required'))
                     with _lock:
-                        if (_ask_elevation and _upgrade_job is None and not _active_ping_attempts
+                        if (helper_status in ('waiting_log', 'active') and _ask_elevation
+                                and _upgrade_job is None and not _active_ping_attempts
                                 and not _pending_ping_processes):
                             _ask_elevation = False
                             seeds = [p['id'] for p in safe if p['id'].isdigit()][:16]
@@ -1455,7 +1638,8 @@ def _worker():
                     if job is not None:
                         finished, failure, connected_at, last_line_at, advanced = job.poll()
                         reference = last_line_at if last_line_at is not None else connected_at
-                        if not finished and reference is not None and time.monotonic() - reference > 30:
+                        if (not finished and reference is not None and
+                                time.monotonic() - reference > _SNAPSHOT_TIMEOUT_SECONDS and job.stream_timed_out()):
                             finished, failure = True, 'unavailable'
                             _record_ping_diagnostic('helper_stream', 'timeout')
                         if finished:
@@ -1475,13 +1659,15 @@ def _worker():
                             else:
                                 job.merge([])
                             if advanced and last_line_at is not None and 0 <= time.monotonic() - last_line_at <= job._STALE_SECONDS:
-                                _last_elevation_failure = None
                                 with _lock:
                                     if _upgrade_job is job:
+                                        _last_elevation_failure = None
                                         _auto_ping_pending = False
                                 ping_mode = 'active'
                             else:
-                                ping_mode = 'requesting' if not advanced else 'unavailable'
+                                # An existing connection already passed UAC,
+                                # including while ETW resumes after a game exit.
+                                ping_mode = 'requesting' if connected_at is None and not advanced else 'unavailable'
                     elif _last_elevation_failure and ping_mode == 'admin_required':
                         ping_mode = _last_elevation_failure
                     _publish(str(data.get('status', 'helper_error')), safe, ping_mode,
@@ -1499,29 +1685,39 @@ def _worker():
                     with _lock:
                         job = _upgrade_job
                     if job is not None:
-                        job.merge([])
+                        _clear_ping_peers(job)
                     _publish('helper_error')
                     error_log.record_diagnostic('steam_helper', 'invalid_data')
+                    malformed += 1
+                    if malformed >= 3:
+                        expected_exit = True
+                        if _process.poll() is None:
+                            _process.kill()
+                        break
             if _process:
+                shutdown_wait = True
                 exit_code = _process.wait(timeout=3)
-                if type(exit_code) is int and exit_code != 0 and not stopped_by_setting and not expected_exit:
-                    error_log.record_diagnostic('steam_helper', 'stopped', code=exit_code)
+                shutdown_wait = False
+                if not stopped_by_setting and not expected_exit:
+                    if reader.expired or (type(exit_code) is int and exit_code != 0):
+                        _publish('helper_error', ping_mode=_last_elevation_failure or 'admin_required')
+                    if not reader.expired and type(exit_code) is int and exit_code != 0:
+                        error_log.record_diagnostic('steam_helper', 'stopped', code=exit_code)
         except (OSError, subprocess.TimeoutExpired, pywintypes.error) as error:
             if _process and _process.poll() is None:
                 _process.kill()
             _observe_log(log_probe, steam / 'logs' / 'ipc_SteamClient.log')
             _publish('helper_error', ping_mode=_last_elevation_failure or 'admin_required')
-            reason = 'timeout' if isinstance(error, subprocess.TimeoutExpired) else 'failed'
-            error_log.record_diagnostic('steam_helper', reason,
-                                        category='timeout' if reason == 'timeout' else 'other',
-                                        code=getattr(error, 'winerror', None))
+            timed_out = isinstance(error, subprocess.TimeoutExpired)
+            details = {'category': 'timeout' if timed_out else 'other', 'code': getattr(error, 'winerror', None)}
+            if timed_out and shutdown_wait:
+                details['helper_phase'] = 'shutdown'
+            error_log.record_diagnostic('steam_helper', 'timeout' if timed_out else 'failed', **details)
         finally:
             with _lock:
                 job = _upgrade_job
             if job is not None:
-                job.merge([])
-                if isinstance(job, _NativeElevationAttempt):
-                    job.update_endpoints([], received=False)
+                _clear_ping_peers(job)
             with _command_lock:
                 _command_writer = None
             _clear_historical_avatar_requests()
@@ -1538,6 +1734,7 @@ def snapshot():
             threading.Thread(target=_worker, name='steam-peers', daemon=True).start()
             threading.Thread(target=_snapshot_watchdog, name='steam-peers-watchdog', daemon=True).start()
         result = _safe_snapshot_locked()
+        result['peers'] = _peer_cache.display_peers(result.get('peers', []))
     result['enabled'] = enabled()
     result['diagnostic'] = _diagnostic()
     return result
@@ -1551,7 +1748,7 @@ def passive_snapshot():
     is_enabled = bool(row[0]) if row else True
     with _lock:
         result = _safe_snapshot_locked()
-        result['peers'] = [dict(peer) for peer in result.get('peers', [])] if is_enabled else []
+        result['peers'] = _peer_cache.display_peers(result.get('peers', [])) if is_enabled else []
     result['enabled'] = is_enabled
     if not is_enabled:
         result['status'] = 'disabled'

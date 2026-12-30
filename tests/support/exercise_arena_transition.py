@@ -76,6 +76,22 @@ with patch.object(f, 'apply_score', side_effect=record_score), \
     assert f.fight and score == [('Arena', (0, 0, 0, 1, 0, 0, 1, 0, 0))]
     f.process_game_text('but du combat', str(frame), None, notification_text='')
     assert len(score) == 1
+    f.process_game_text(f.detect_text_fr[10], str(frame), None, notification_text='')
+    f.process_game_text(f.detect_text_fr[0], str(frame), None, notification_text='')
+    assert f.fight and len(score) == 1
+
+    # Even if the UI state was reset, the same character's transaction
+    # protects the active duel. Keep the Steam association and start frame.
+    reset('frafr', active=False, mode='Arena')
+    with patch.object(f, 'apply_score', side_effect=f.ArenaMatchAlreadyActive('character_match_active')):
+        f.steam_history.begin_arena.reset_mock()
+        f.cv2.imwrite.reset_mock()
+        f.process_game_text(f.detect_text_fr[0], str(frame), None, notification_text='')
+        assert f.fight and f.stape >= 1
+        f.steam_history.begin_arena.assert_not_called()
+        f.cv2.imwrite.assert_not_called()
+    f.process_game_text(f.detect_text_fr[11], str(frame), None, notification_text='')
+    assert not f.fight and score == [('Arena', (0, 0, 0, 0, 0, 1, 0, 0, 0))]
 
     for locale, catalog in messages().items():
         start = catalog['arena:88000'].replace('<?matchDuel_TotalTime?>', '180')

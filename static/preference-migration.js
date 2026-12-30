@@ -1,5 +1,30 @@
 (function () {
     'use strict';
+    // Prepare the drawer before the body is painted, including on cached templates.
+    const root = document.documentElement;
+    root.classList.add('sidebar-initializing');
+    let open = !window.matchMedia('(max-width: 760px)').matches;
+    try {
+        const preference = localStorage.getItem('trackerProfileSidebarOpen');
+        if (preference !== null) open = preference !== '0';
+    } catch (_) {}
+    root.classList.toggle('sidebar-start-closed', !open);
+    const pending = new Set(['layout', 'profile', 'onboarding']);
+    let released = false;
+    function release() {
+        if (released) return;
+        released = true;
+        root.classList.remove('sidebar-initializing', 'sidebar-start-closed');
+    }
+    window.trackerSidebarStartup = {
+        ready: function (part) {
+            pending.delete(part);
+            if (!pending.size) setTimeout(release, 0);
+        }
+    };
+    // A failed request or script must not leave the drawer inaccessible.
+    setTimeout(release, 4000);
+
     if (location.hostname !== 'elden-tracker.localhost') return;
     const keys = ['trackerDisplayPreferences', 'trackerSteamDisplayPreferences', 'trackerProfileSidebarOpen'];
     let absent;

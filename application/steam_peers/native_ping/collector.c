@@ -242,8 +242,29 @@ static int stop_trace(void) {
     if(app.pump){if(WaitForSingleObject(app.pump,TRACE_STOP_TIMEOUT_MS)!=WAIT_OBJECT_0)ok=0;CloseHandle(app.pump);app.pump=NULL;}
     return ok;
 }
+static int start_owned_trace(void) {
+    HANDLE worker=CreateThread(NULL,0,start_proc,NULL,0,NULL), handles[2];
+    DWORD result,wait;
+    if(!worker){send_error(2);return 0;}
+    handles[0]=worker;handles[1]=app.parent;
+    wait=WaitForMultipleObjects(2,handles,FALSE,TRACE_START_TIMEOUT_MS);
+    if(wait!=WAIT_OBJECT_0){
+        /* Never stop concurrently with an unfinished start. The durable
+           marker lets the next collector verify this exact session. */
+        send_error(4);CloseHandle(worker);ExitProcess(3);
+    }
+    if(!GetExitCodeThread(worker,&result))result=1;
+    CloseHandle(worker);
+    if(result){send_error(2);return 0;}
+    return 1;
+}
+static int stop_owned_trace(void) {
+    TraceProperties query;
+    return stop_trace() && query_session(app.session_name,&query)==ERROR_WMI_INSTANCE_NOT_FOUND;
+}
 static int run_protocol(void) {
     uint8_t frame[FRAME_LIMIT],header[FRAME_HEADER];ProtocolHeader h;ProtocolTable next;size_t bytes;
+    int paused=0;
 #ifdef PING_FLIGHT_DIAGNOSTIC
     uint8_t diagnostic[48];
 #endif
@@ -253,7 +274,19 @@ static int run_protocol(void) {
         if(!parse_header(header,sizeof(header),&h)){send_error(1);return 0;}
         if(h.length && !transfer(app.command,frame,h.length,0,PARENT_TIMEOUT_MS))return 1;
         if(h.type==MSG_STOP && h.length==0 && h.seq==app.seq)return 1;
-        if(h.type==MSG_TABLE && h.seq>app.seq && parse_table(frame,h.length,&next) && table_tokens_consistent(&app.table,&next)){
+        if(valid_trace_switch(&h,app.seq,app.table.count,paused)){
+            /* Keep only the authenticated pipes and recovery identity between
+               games. Empty QUERY replies still check parent/child liveness. */
+            if(paused){
+                if(!start_owned_trace())return 0;
+            } else if(!stop_owned_trace()){
+                /* An outstanding stop may still own the trace structures. */
+                send_error(3);ExitProcess(2);
+            }
+            paused=!paused;
+            continue;
+        }
+        if(!paused && h.type==MSG_TABLE && h.seq>app.seq && parse_table(frame,h.length,&next) && table_tokens_consistent(&app.table,&next)){
             AcquireSRWLockExclusive(&app.ping.lock);apply_table(&app.ping.state,&app.table,&next);app.table=next;app.seq=h.seq;
             ReleaseSRWLockExclusive(&app.ping.lock);continue;
         }
@@ -287,7 +320,7 @@ static int await_start(void) {
 void WinMainCRTStartup(void) {
     DWORD pid,init_result,wait,old_pid; uint64_t created,old_created; WCHAR base[64],old_nonce[33]; int ok=0,clean=1,started=0;
     HANDLE init_thread,wait_handles[2];
-    Recovery recovery;TraceProperties query;
+    Recovery recovery;
 #ifdef PING_FLIGHT_DIAGNOSTIC
     if(flight_build_marker[0]!='T')ExitProcess(9);
 #endif
@@ -311,23 +344,10 @@ void WinMainCRTStartup(void) {
     }
     init_result=await_start();if(!init_result)goto done;if(init_result==2){ok=1;goto done;}
     started=1;
-    init_thread=CreateThread(NULL,0,start_proc,NULL,0,NULL);
-    if(!init_thread){send_error(2);goto done;}
-    wait_handles[0]=init_thread;wait_handles[1]=app.parent;
-    wait=WaitForMultipleObjects(2,wait_handles,FALSE,TRACE_START_TIMEOUT_MS);
-    if(wait!=WAIT_OBJECT_0){
-        /* ETW initialization may still be executing in the worker. Do not
-           race it by stopping a session concurrently; report the bounded
-           failure and let the parent verify/remove this nonce's exact session. */
-        send_error(4);CloseHandle(init_thread);ExitProcess(3);
-    }
-    if(!GetExitCodeThread(init_thread,&init_result))init_result=1;
-    CloseHandle(init_thread);if(init_result){send_error(2);goto done;}
+    if(!start_owned_trace())goto done;
     ok=run_protocol();
 done:
-    clean=stop_trace();
-    /* A successful stop call alone is not proof of disappearance. */
-    if(clean && started && query_session(app.session_name,&query)!=ERROR_WMI_INSTANCE_NOT_FOUND)clean=0;
+    clean=started?stop_owned_trace():stop_trace();
     if(app.data) {
         if(clean)send_frame(MSG_CLEANED,0,NULL,0);else send_error(3);
     }

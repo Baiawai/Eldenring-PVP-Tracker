@@ -48,6 +48,19 @@ class CaptureBackendTests(TestCase):
         self.assertEqual(self.session.capture(42, DISPLAY).backend, 'screen')
         self.factory.assert_not_called()
 
+    def test_lost_worker_retries_with_backoff_and_resets_for_a_new_game(self):
+        now = [0]
+        self.session._clock = lambda: now[0]
+        self.worker.frame.side_effect = [OSError('stale_capture_frame'), OSError('capture_frame_timeout'),
+                                         OSError('capture_worker_unavailable'), self.worker.frame.return_value]
+        with patch.object(backend.error_log, 'record_diagnostic'):
+            for now[0] in (0, 1, 2, 6, 7, 8):
+                self.assertIsNone(self.session.capture(42, DISPLAY))
+            self.assertEqual(self.factory.call_count, 3)
+            self.assertEqual(self.session.capture(55, DISPLAY).backend, 'wgc')
+        self.screen.assert_not_called()
+        self.assertEqual(self.session._retry_index, 0)
+
     def test_overlay_suspends_both_backends(self):
         self.foreground.return_value = True
         self.assertIsNone(self.session.capture(42, DISPLAY, overlay_blocked=True))
@@ -89,6 +102,88 @@ class CaptureBackendTests(TestCase):
                 self.session._retry_at = 0
                 self.worker.frame.return_value = image
                 self.assertEqual(self.session.capture(42, DISPLAY).backend, 'screen')
+
+    def test_one_black_frame_uses_screen_then_immediately_recovers_wgc(self):
+        now = [10.0]
+        self.session._clock = lambda: now[0]
+        self.foreground.return_value = True
+        self.worker.frame.side_effect = [Image.new('RGB', (100, 80)), Image.new('RGB', (100, 80), 'red')]
+        with patch.object(backend.error_log, 'record_diagnostic') as record:
+            fallback = self.session.capture(42, DISPLAY)
+            self.assertEqual(fallback.backend, 'screen')
+            self.assertIs(fallback.image, self.screen.return_value)
+            self.assertEqual(self.session.status, {'backend': 'screen', 'reason': 'no_frame'})
+            self.worker.close.assert_not_called()
+            now[0] += .1
+            captured = self.session.capture(42, DISPLAY)
+            self.assertEqual(captured.backend, 'wgc')
+            self.assertEqual(captured.image.getpixel((0, 0)), (255, 0, 0))
+            self.assertEqual(self.session.status, {'backend': 'wgc', 'reason': ''})
+            self.assertEqual(self.worker.frame.call_count, 2)
+            self.assertIsNone(self.session._blank_since)
+            record.assert_not_called()
+
+    def test_persistent_black_frames_report_once_and_retry_after_cooldown(self):
+        now = [10.0]
+        self.session._clock = lambda: now[0]
+        self.foreground.return_value = True
+        self.worker.frame.return_value = Image.new('RGB', (100, 80))
+        with patch.object(backend.error_log, 'record_diagnostic') as record:
+            self.assertEqual(self.session.capture(42, DISPLAY).backend, 'screen')
+            now[0] += .9
+            self.assertEqual(self.session.capture(42, DISPLAY).backend, 'screen')
+            self.worker.close.assert_not_called()
+            now[0] = 11.0
+            self.assertEqual(self.session.capture(42, DISPLAY).backend, 'screen')
+            self.worker.close.assert_called_once()
+            self.assertEqual(self.session.status, {'backend': 'screen', 'reason': 'wgc_unavailable'})
+            record.assert_called_once_with('capture_wgc', 'blank_frame', category='other', code=None, fallback='screen')
+            now[0] += .1
+            self.assertEqual(self.session.capture(42, DISPLAY).backend, 'screen')
+            self.assertEqual(self.worker.frame.call_count, 3)
+            self.assertEqual(record.call_count, 1)
+
+    def test_black_frame_in_background_never_uses_screen_and_can_recover(self):
+        self.worker.frame.side_effect = [Image.new('RGB', (100, 80)), Image.new('RGB', (100, 80), 'red')]
+        with patch.object(backend.error_log, 'record_diagnostic') as record:
+            self.assertIsNone(self.session.capture(42, DISPLAY))
+            self.assertEqual(self.session.status, {'backend': 'waiting', 'reason': 'no_frame'})
+            self.screen.assert_not_called()
+            self.assertEqual(self.session.capture(42, DISPLAY).backend, 'wgc')
+            self.worker.close.assert_not_called()
+            record.assert_not_called()
+
+    def test_black_frame_grace_resets_on_overlay_or_window_replacement(self):
+        now = [10.0]
+        self.session._clock = lambda: now[0]
+        self.worker.frame.return_value = Image.new('RGB', (100, 80))
+        with patch.object(backend.error_log, 'record_diagnostic') as record:
+            self.assertIsNone(self.session.capture(42, None))
+            now[0] = 12.0
+            self.assertIsNone(self.session.capture(42, None, overlay_blocked=True))
+            self.assertIsNone(self.session._blank_since)
+            self.foreground.return_value = True
+            self.assertIsNone(self.session.capture(42, None))
+            self.assertEqual(self.session._blank_since, 12.0)
+            now[0] = 14.0
+            self.state.return_value = dict(STATE, pid=23)
+            self.assertIsNone(self.session.capture(42, None))
+            self.assertEqual(self.session._blank_since, 14.0)
+            self.assertEqual(self.session.status, {'backend': 'waiting', 'reason': 'no_frame'})
+            record.assert_not_called()
+
+    def test_explicit_close_resets_black_frame_grace(self):
+        now = [10.0]
+        self.session._clock = lambda: now[0]
+        self.worker.frame.return_value = Image.new('RGB', (100, 80))
+        with patch.object(backend.error_log, 'record_diagnostic') as record:
+            self.assertIsNone(self.session.capture(42, None))
+            self.session.close()
+            self.assertIsNone(self.session._blank_since)
+            now[0] = 12.0
+            self.assertIsNone(self.session.capture(42, None))
+            self.assertEqual(self.session._blank_since, 12.0)
+            record.assert_not_called()
 
     def test_alt_tab_during_desktop_fallback_discards_frame(self):
         self.session.mode = 'screen'

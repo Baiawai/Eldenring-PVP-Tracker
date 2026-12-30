@@ -11,6 +11,11 @@ from application import capture_display, error_log
 
 logger = logging.getLogger(__name__)
 
+# A game's loading transition can briefly produce an entirely black frame.
+# Keep trying WGC briefly before abandoning its worker for the normal cooldown.
+_BLANK_FRAME_GRACE_SECONDS = 1.0
+_RECOVERY_DELAYS = (2, 5, 15, 30)
+
 
 def _failure_reason(error):
     """Use fixed labels; capture exceptions can contain private paths."""
@@ -102,16 +107,20 @@ class CaptureSession:
         self._worker = None
         self._key = None
         self._retry_at = 0.0
+        self._retry_key = None
+        self._retry_index = 0
         self._overlay_owner = None
         self._screen_failure_since = None
         self._screen_failure_reported = False
         self._wgc_failed = False
+        self._blank_since = None
         self.status = {'backend': 'waiting', 'reason': ''}
 
     def close(self):
         worker = self._worker
         self._worker = None
         self._key = None
+        self._blank_since = None
         if worker is not None:
             try:
                 worker.close()
@@ -120,7 +129,11 @@ class CaptureSession:
 
     def _failed(self, reason, error):
         self.close()
-        self._retry_at = self._clock() + 30
+        # A stopped renderer or a lost worker often recovers as soon as the
+        # loading screen ends. Bound process creation on a persistent failure.
+        delay = _RECOVERY_DELAYS[self._retry_index]
+        self._retry_index = min(self._retry_index + 1, len(_RECOVERY_DELAYS) - 1)
+        self._retry_at = self._clock() + delay
         self.status = {'backend': 'waiting', 'reason': reason}
         self._wgc_failed = True
         logger.warning('Window capture unavailable (%s); foreground screen fallback enabled', reason)
@@ -153,6 +166,9 @@ class CaptureSession:
             self.status = {'backend': 'waiting', 'reason': 'overlay' if overlay_blocked else 'window_unavailable'}
             return None
         key = (hwnd, state['pid'], tuple(state['client']))
+        if self._retry_key != key:
+            self._retry_key = key
+            self._retry_at = self._retry_index = 0
         if self._key != key:
             self.close()
             self._key = key
@@ -173,16 +189,26 @@ class CaptureSession:
                         raise OSError('geometry_mismatch')
                     # A solid black frame is not a usable source for OCR.
                     if max(high for low, high in image.getextrema()) <= 2:
-                        raise OSError('blank_frame')
-                    self.status = {'backend': 'wgc', 'reason': ''}
-                    if self._wgc_failed:
-                        # Recovery is useful locally but must not create an
-                        # additional error report for the administrator.
-                        error_log.record_diagnostic('capture_wgc', 'recovered', report=False)
-                        self._wgc_failed = False
-                    self._screen_failure_since = None
-                    self._screen_failure_reported = False
-                    return CapturedFrame(image, ['wgc', hwnd, state['pid'], *state['client']], 'wgc')
+                        now = self._clock()
+                        if self._blank_since is None or now < self._blank_since:
+                            self._blank_since = now
+                        elif now - self._blank_since >= _BLANK_FRAME_GRACE_SECONDS:
+                            raise OSError('blank_frame')
+                        # The normal foreground-only fallback remains available
+                        # immediately; never send the black WGC frame to OCR.
+                        self.status = {'backend': 'waiting', 'reason': 'no_frame'}
+                    else:
+                        self._blank_since = None
+                        self._retry_at = self._retry_index = 0
+                        self.status = {'backend': 'wgc', 'reason': ''}
+                        if self._wgc_failed:
+                            # Recovery is useful locally but must not create an
+                            # additional error report for the administrator.
+                            error_log.record_diagnostic('capture_wgc', 'recovered', report=False)
+                            self._wgc_failed = False
+                        self._screen_failure_since = None
+                        self._screen_failure_reported = False
+                        return CapturedFrame(image, ['wgc', hwnd, state['pid'], *state['client']], 'wgc')
             except (OSError, RuntimeError, ValueError, ImportError) as error:
                 self._failed('wgc_unavailable', error)
                 wgc_error = error

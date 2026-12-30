@@ -1,5 +1,5 @@
 /* The session feed uses the selected Elden Ring notification banners. */
-.cadreStats p:is(.simple_victory, .simple_defeat, .simple_unexpected, .monitor-status, .tracking-stopped-event, .monitor-game-closed) {
+.cadreStats p:is(.simple_victory, .simple_defeat, .simple_egality, .simple_unexpected, .monitor-status, .tracking-stopped-event, .monitor-game-closed) {
     position: relative;
     box-sizing: border-box;
     width: calc(70% + 20px);
@@ -16,8 +16,8 @@
     text-align: center;
     overflow-wrap: anywhere;
 }
-.cadreStats p:is(.simple_victory, .simple_defeat, .simple_unexpected, .monitor-status, .tracking-stopped-event, .monitor-game-closed)::before,
-.cadreStats p:is(.simple_victory, .simple_defeat, .simple_unexpected, .monitor-status, .tracking-stopped-event, .monitor-game-closed)::after {
+.cadreStats p:is(.simple_victory, .simple_defeat, .simple_egality, .simple_unexpected, .monitor-status, .tracking-stopped-event, .monitor-game-closed)::before,
+.cadreStats p:is(.simple_victory, .simple_defeat, .simple_egality, .simple_unexpected, .monitor-status, .tracking-stopped-event, .monitor-game-closed)::after {
     content: '';
     position: absolute;
     left: 0;
@@ -25,8 +25,8 @@
     height: 2px;
     pointer-events: none;
 }
-.cadreStats p:is(.simple_victory, .simple_defeat, .simple_unexpected, .monitor-status, .tracking-stopped-event, .monitor-game-closed)::before { top: 0; }
-.cadreStats p:is(.simple_victory, .simple_defeat, .simple_unexpected, .monitor-status, .tracking-stopped-event, .monitor-game-closed)::after { bottom: 0; }
+.cadreStats p:is(.simple_victory, .simple_defeat, .simple_egality, .simple_unexpected, .monitor-status, .tracking-stopped-event, .monitor-game-closed)::before { top: 0; }
+.cadreStats p:is(.simple_victory, .simple_defeat, .simple_egality, .simple_unexpected, .monitor-status, .tracking-stopped-event, .monitor-game-closed)::after { bottom: 0; }
 
 /* Victories use the green banner. */
 .cadreStats p.simple_victory {
@@ -48,6 +48,17 @@
 .cadreStats p.simple_defeat::before, .cadreStats p.simple_defeat::after {
     background: linear-gradient(90deg, transparent, #a65540, #d89a83, #a65540, transparent);
     filter: drop-shadow(0 0 4px #a65540);
+}
+
+/* Arena draws use the same event banner in white. */
+.cadreStats p.simple_egality {
+    color: #ededed !important;
+    background: linear-gradient(90deg, transparent, #63636344, transparent);
+    text-shadow: 0 0 8px #ffffff55;
+}
+.cadreStats p.simple_egality::before, .cadreStats p.simple_egality::after {
+    background: linear-gradient(90deg, transparent, #a6a6a6, #ffffff, #a6a6a6, transparent);
+    filter: drop-shadow(0 0 4px #dddddd);
 }
 
 /* Unexpected combat endings use the same banner as defeat, in orange. */
@@ -109,7 +120,7 @@
 :is(.monitor-game-waiting, .monitor-game-closed) .monitor-launch-game:focus-visible { outline:2px solid #e9cb82; outline-offset:4px; }
 :is(.monitor-game-waiting, .monitor-game-closed) .monitor-launch-game[hidden] { display:none; }
 @media (max-width: 760px) {
-    .cadreStats p:is(.simple_victory, .simple_defeat, .simple_unexpected, .monitor-status, .tracking-stopped-event, .monitor-game-closed) {
+    .cadreStats p:is(.simple_victory, .simple_defeat, .simple_egality, .simple_unexpected, .monitor-status, .tracking-stopped-event, .monitor-game-closed) {
         padding: 16px 18px;
         letter-spacing: normal;
     }

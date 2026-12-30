@@ -11,6 +11,42 @@ from application import capture_display
 
 
 class CaptureDisplayTests(TestCase):
+    def test_profile_captures_the_game_client_for_both_window_titles(self):
+        frame = Image.new('RGB', (1280, 720))
+        state = {'pid': 31, 'client': [-1500, 139, -220, 859]}
+        for title in ('ELDEN RING', 'ELDEN RING™'):
+            with self.subTest(title=title), \
+                    patch.object(capture_display.win32gui, 'GetForegroundWindow', return_value=42), \
+                    patch.object(capture_display.win32gui, 'GetWindowText', return_value=title), \
+                    patch.object(capture_display, 'window_state', return_value=state), \
+                    patch.object(capture_display.ImageGrab, 'grab', return_value=frame) as grab:
+                self.assertIs(capture_display.capture_profile_frame(), frame)
+                grab.assert_called_once_with(bbox=tuple(state['client']), all_screens=True)
+
+    def test_profile_ignores_other_windows_and_unavailable_clients(self):
+        for title in ('ELDEN RING - Browser', 'ELDEN RING™'):
+            with self.subTest(title=title), \
+                    patch.object(capture_display.win32gui, 'GetForegroundWindow', return_value=42), \
+                    patch.object(capture_display.win32gui, 'GetWindowText', return_value=title), \
+                    patch.object(capture_display, 'window_state', return_value=None) as state, \
+                    patch.object(capture_display.ImageGrab, 'grab') as grab:
+                self.assertIsNone(capture_display.capture_profile_frame())
+                if title.endswith('Browser'):
+                    state.assert_not_called()
+                grab.assert_not_called()
+
+    def test_profile_discards_frames_when_focus_or_geometry_changes(self):
+        initial = {'pid': 31, 'client': [1, 39, 1281, 759]}
+        moved = {'pid': 31, 'client': [5, 39, 1285, 759]}
+        for foreground, after in ((99, initial), (42, moved), (42, None)):
+            with self.subTest(foreground=foreground, after=after), \
+                    patch.object(capture_display.win32gui, 'GetForegroundWindow', side_effect=[42, foreground]), \
+                    patch.object(capture_display.win32gui, 'GetWindowText', return_value='ELDEN RING'), \
+                    patch.object(capture_display, 'window_state', side_effect=[initial, after]), \
+                    patch.object(capture_display.ImageGrab, 'grab') as grab:
+                self.assertIsNone(capture_display.capture_profile_frame())
+                grab.assert_called_once()
+
     def test_fullscreen_calibration_survives_backend_switch_in_both_directions(self):
         for x, y in ((0, 0), (-1920, 20)):
             for style in (0, capture_display.win32con.WS_POPUP, -2147483648):

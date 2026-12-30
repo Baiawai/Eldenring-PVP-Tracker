@@ -209,15 +209,25 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
                 page.locator('#table_multi tbody tr').filter(has_text='UniqueFoe').click()
                 if not page.locator('#leaderboard_player_dialog').is_visible() or page.locator('#leaderboard_player_name').text_content() != 'UniqueFoe&bcc=intruder@example.test':
                     raise AssertionError(('Leaderboard player card unavailable', width))
-                if page.locator('.leaderboard-steam-link').get_attribute('href') != 'https://steamcommunity.com/profiles/76561198000000000':
-                    raise AssertionError(('Steam link missing from player card', width))
+                profile_links = page.locator('#leaderboard_player_dialog .leaderboard-profile-links a')
+                assert profile_links.count() == 2
+                assert profile_links.nth(0).get_attribute('href') == 'https://steamcommunity.com/profiles/76561198000000000'
+                assert profile_links.nth(1).get_attribute('href') == '/players/steam/76561198000000000/website'
+                for link in profile_links.all():
+                    assert link.is_visible() and link.inner_text().strip()
+                    assert link.get_attribute('target') == '_blank'
+                    assert {'noopener', 'noreferrer'} <= set(link.get_attribute('rel').split())
+                    assert link.bounding_box()['height'] >= 44
+                    assert link.evaluate('el => el.scrollWidth <= el.clientWidth'), width
                 if page.locator('.leaderboard-steam-unavailable').is_visible():
                     raise AssertionError('A shared Steam profile was shown as unavailable')
-                if not page.locator('.leaderboard-history-notice').is_visible():
-                    raise AssertionError('Legacy score must be identified as unverified')
+                if page.locator('.leaderboard-history-notice').count():
+                    raise AssertionError('The player card must not show a history notice')
+                if page.locator('#leaderboard_player_dialog [data-player-stat="score"]').inner_text() != '4':
+                    raise AssertionError('The player card must retain the full score')
                 if page.locator('.leaderboard-player-report').count():
                     raise AssertionError(('Player card must not contain the report action', width))
-                icons = page.locator('.leaderboard-player-grid .tracker-info-button')
+                icons = page.locator('#leaderboard_player_dialog .tracker-info-button')
                 if icons.count() != 13:
                     raise AssertionError(('Every leaderboard statistic needs an information button', width, icons.count()))
                 score_info = page.locator('[data-player-stat="score"]').locator('..').locator('.tracker-info-button')
@@ -241,11 +251,11 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
                 page.locator('.cadre_multi .dataTables_paginate .previous').click()
                 page.wait_for_function("() => document.querySelector('#table_multi tbody')?.textContent.includes('Player 1')")
                 page.locator('#table_multi tbody tr').filter(has_text='Player 1').click()
-                if page.locator('.leaderboard-steam-link').is_visible() or not page.locator('.leaderboard-steam-unavailable').is_visible():
+                if any(link.is_visible() for link in profile_links.all()) or not page.locator('.leaderboard-steam-unavailable').is_visible():
                     raise AssertionError('An unshared Steam profile was displayed as a link')
                 if page.locator('.leaderboard-history-notice').is_visible():
                     raise AssertionError('New event-only score was marked as legacy')
-                if page.locator('.leaderboard-steam-link').get_attribute('href') is not None:
+                if any(link.get_attribute('href') is not None for link in profile_links.all()):
                     raise AssertionError('An unshared Steam profile retained a previous player’s link')
                 page.locator('.leaderboard-player-close').click()
                 search = page.locator('.cadre_multi .dataTables_filter input')

@@ -109,7 +109,7 @@ class OverlayWindowTests(unittest.TestCase):
         with ExitStack() as stack:
             self._window_mocks(stack)
             stack.enter_context(patch.object(overlay, '_exclude_from_capture', return_value=True))
-            stack.enter_context(patch.object(overlay, '_monitor_rect', return_value=(0, 0, 1920, 1080)))
+            stack.enter_context(patch.object(overlay, '_anchor_rect', return_value=(0, 0, 1920, 1080)))
             render = stack.enter_context(patch.object(overlay, '_render_scene_layer'))
             window._run(Stop())
             self.assertEqual(render.call_count, 2)
@@ -131,7 +131,7 @@ class OverlayWindowTests(unittest.TestCase):
         with ExitStack() as stack:
             self._window_mocks(stack)
             stack.enter_context(patch.object(overlay, '_exclude_from_capture', return_value=True))
-            stack.enter_context(patch.object(overlay, '_monitor_rect', return_value=(0, 0, 1920, 1080)))
+            stack.enter_context(patch.object(overlay, '_anchor_rect', return_value=(0, 0, 1920, 1080)))
             render = stack.enter_context(patch.object(overlay, '_render_scene_layer'))
             window._run(Stop())
             self.assertEqual(render.call_count, 2)
@@ -249,7 +249,7 @@ class OverlayWindowTests(unittest.TestCase):
             self._window_mocks(stack)
             stack.enter_context(patch.object(overlay, 'time', clock))
             stack.enter_context(patch.object(overlay, '_exclude_from_capture', return_value=True))
-            stack.enter_context(patch.object(overlay, '_monitor_rect', return_value=(0, 0, 300, 240)))
+            stack.enter_context(patch.object(overlay, '_anchor_rect', return_value=(0, 0, 300, 240)))
             render = stack.enter_context(patch.object(overlay, '_render_scene_layer'))
             window._run(Stop())
             self.assertEqual(render.call_count, 3)
@@ -1080,7 +1080,7 @@ class OverlayWindowTests(unittest.TestCase):
         with ExitStack() as stack:
             self._window_mocks(stack)
             stack.enter_context(patch.object(overlay, '_exclude_from_capture', return_value=True))
-            stack.enter_context(patch.object(overlay, '_monitor_rect', return_value=(0, 0, 1920, 1080)))
+            stack.enter_context(patch.object(overlay, '_anchor_rect', return_value=(0, 0, 1920, 1080)))
             render = stack.enter_context(patch.object(overlay, '_render_scene_layer'))
             window._run(Stop())
             self.assertEqual(render.call_count, 2)
@@ -1130,7 +1130,7 @@ class OverlayWindowTests(unittest.TestCase):
         with ExitStack() as stack:
             self._window_mocks(stack)
             stack.enter_context(patch.object(overlay, '_exclude_from_capture', return_value=True))
-            stack.enter_context(patch.object(overlay, '_monitor_rect', return_value=(0, 0, 1920, 1080)))
+            stack.enter_context(patch.object(overlay, '_anchor_rect', return_value=(0, 0, 1920, 1080)))
             plan = stack.enter_context(patch.object(overlay, '_scene_plan', wraps=overlay._scene_plan))
             render = stack.enter_context(patch.object(overlay, '_render_scene_layer'))
             window._run(Stop())
@@ -1216,7 +1216,7 @@ class OverlayWindowTests(unittest.TestCase):
         with ExitStack() as stack:
             self._window_mocks(stack)
             stack.enter_context(patch.object(overlay, '_exclude_from_capture', return_value=True))
-            stack.enter_context(patch.object(overlay, '_monitor_rect', return_value=(0, 0, 1920, 1080)))
+            stack.enter_context(patch.object(overlay, '_anchor_rect', return_value=(0, 0, 1920, 1080)))
             render = stack.enter_context(patch.object(overlay, '_render_scene_layer'))
             window._run(Stop())
             self.assertEqual(render.call_count, 2)
@@ -1262,7 +1262,7 @@ class OverlayWindowTests(unittest.TestCase):
         with ExitStack() as stack:
             self._window_mocks(stack)
             stack.enter_context(patch.object(overlay, '_exclude_from_capture', return_value=True))
-            stack.enter_context(patch.object(overlay, '_monitor_rect', return_value=(0, 0, 1920, 1080)))
+            stack.enter_context(patch.object(overlay, '_anchor_rect', return_value=(0, 0, 1920, 1080)))
             render = stack.enter_context(patch.object(overlay, '_render_scene_layer'))
             window._run(Stop())
             self.assertEqual(render.call_count, 2)
@@ -1392,13 +1392,87 @@ class OverlayWindowTests(unittest.TestCase):
                 self.assertLessEqual(x + width, right)
                 self.assertLessEqual(y + height, bottom)
 
-    def test_monitor_selection_uses_game_or_primary(self):
-        with patch.object(overlay.win32gui, 'IsWindow', return_value=True), \
+    def test_anchor_uses_client_in_desktop_coordinates_without_borders(self):
+        gui = overlay.win32gui
+        with patch.object(gui, 'IsWindow', return_value=True), \
+             patch.object(gui, 'IsWindowVisible', return_value=True), \
+             patch.object(gui, 'IsIconic', return_value=False), \
+             patch.object(gui, 'GetClientRect', return_value=(0, 0, 1280, 720)), \
+             patch.object(gui, 'ClientToScreen', side_effect=lambda _, p: (p[0] - 1560, p[1] + 85)), \
+             patch.object(overlay.capture_display.win32process, 'GetWindowThreadProcessId', return_value=(4, 5)), \
+             patch.object(overlay.win32api, 'MonitorFromWindow') as monitor:
+            self.assertEqual(overlay._anchor_rect(55, 'capture'), (-1560, 85, -280, 805))
+            monitor.assert_not_called()
+
+    def test_only_independent_modes_can_fall_back_to_monitor_without_a_game(self):
+        with patch.object(overlay.capture_display, 'window_state', return_value=None), \
+             patch.object(overlay.win32gui, 'IsWindow', return_value=True), \
+             patch.object(overlay.win32gui, 'IsWindowVisible', return_value=True), \
+             patch.object(overlay.win32gui, 'IsIconic', return_value=True) as minimized, \
              patch.object(overlay.win32api, 'MonitorFromWindow', return_value=2), \
              patch.object(overlay.win32api, 'MonitorFromPoint', return_value=1), \
              patch.object(overlay.win32api, 'GetMonitorInfo', side_effect=lambda h: {'Monitor': (h, 0, 100, 100)}):
-            self.assertEqual(overlay._monitor_rect(lambda: 55)[0], 2)
-            self.assertEqual(overlay._monitor_rect(lambda: 0)[0], 1)
+            for mode in ('capture', 'capture_background', 'game_visible', 'game_foreground'):
+                self.assertIsNone(overlay._anchor_rect(55, mode))
+                self.assertIsNone(overlay._anchor_rect(0, mode))
+            for mode in ('always', 'tracking', None):
+                self.assertEqual(overlay._anchor_rect(55, mode)[0], 2)
+                self.assertEqual(overlay._anchor_rect(0, mode)[0], 1)
+            minimized.return_value = False
+            self.assertIsNone(overlay._anchor_rect(55, 'always'))
+
+    def test_scene_follows_moves_and_resizes_between_snapshots(self):
+        areas = [(210, 100, 1110, 700), (-1210, -50, -310, 550), (-1210, -50, -410, 530),
+                 (-1210, -50, -1030, 85), (210, 100, 1110, 700)]
+        provider = Mock(return_value={'lines': ['x'], 'view': self.scene(), 'options': {'visibility_mode': 'capture'}})
+        game = Mock(return_value=55)
+        window = overlay.OverlayWindow(provider, game_window=game)
+        stop = Mock()
+        stop.is_set.side_effect = [False] * len(areas) + [True]
+        with ExitStack() as stack:
+            gui = self._window_mocks(stack)
+            stack.enter_context(patch.object(overlay, '_exclude_from_capture', return_value=True))
+            stack.enter_context(patch.object(overlay, 'time', SimpleNamespace(monotonic=lambda: 1)))
+            stack.enter_context(patch.object(overlay.capture_display, 'window_state',
+                                             side_effect=[{'client': area} for area in areas]))
+            plan = stack.enter_context(patch.object(overlay, '_scene_plan', wraps=overlay._scene_plan))
+            render = stack.enter_context(patch.object(overlay, '_render_scene_layer'))
+            window._run(stop)
+            self.assertIsNone(window.error)
+            provider.assert_called_once_with()
+            game.assert_called_once_with()
+            self.assertTrue(all(call.args[0] < .05 for call in stop.wait.call_args_list))
+            self.assertEqual(plan.call_count, 4)
+            self.assertEqual(render.call_count, 3)
+            self.assertEqual(gui.SetWindowPos.call_count, len(areas))
+            for area, call in zip(areas, gui.SetWindowPos.call_args_list):
+                left, top, right, bottom = area
+                x, y, width, height = call.args[2:6]
+                self.assertEqual(right - (x + width), min(overlay._MARGIN, (right - left - width) // 2))
+                self.assertEqual(y - top, min(overlay._MARGIN, (bottom - top - height) // 2))
+                self.assertGreaterEqual(x, left)
+                self.assertLessEqual(y + height, bottom)
+                self.assertTrue(call.args[-1] & overlay.win32con.SWP_NOACTIVATE)
+
+    def test_selected_bottom_left_follows_restore_and_refits_original_lines(self):
+        areas = [(100, 110, 900, 710), (110, 50, 415, 150), None, (-930, 110, -130, 710)]
+        lines = ['one', 'two', 'three', 'four', 'five']
+        settings = {'position': 'bottom_left', 'visibility_mode': 'game_visible'}
+        window = overlay.OverlayWindow(lambda: {'lines': lines, 'options': settings}, game_window=lambda: 55)
+        stop = Mock()
+        stop.is_set.side_effect = [False] * len(areas) + [True]
+        with ExitStack() as stack:
+            gui = self._window_mocks(stack)
+            stack.enter_context(patch.object(overlay, '_exclude_from_capture', return_value=True))
+            stack.enter_context(patch.object(overlay, '_anchor_rect', side_effect=areas))
+            render = stack.enter_context(patch.object(overlay, '_render_layer'))
+            window._run(stop)
+            self.assertEqual(render.call_count, 3)
+            self.assertLess(len(render.call_args_list[1].args[2]), len(lines))
+            self.assertEqual(render.call_args_list[-1].args[2], tuple(lines))
+            gui.ShowWindow.assert_called_once_with(42, overlay.win32con.SW_HIDE)
+            x, y, width, height = gui.SetWindowPos.call_args.args[2:6]
+            self.assertEqual((x, y + height), (-930 + overlay._MARGIN, 710 - overlay._MARGIN))
 
     def test_capture_exclusion_fails_closed(self):
         with patch.object(overlay.sys, 'getwindowsversion', return_value=SimpleNamespace(major=10, build=18363)):
@@ -1421,6 +1495,7 @@ class OverlayWindowTests(unittest.TestCase):
                      'SetWindowPos', 'ShowWindow', 'PumpWaitingMessages'):
             stack.enter_context(patch.object(gui, name))
         stack.enter_context(patch.object(overlay.win32api, 'GetModuleHandle', return_value=10))
+        stack.enter_context(patch.object(gui, 'FindWindow', return_value=0))
         gui.CreateWindowEx.return_value = 42
         return gui
 
@@ -1445,7 +1520,7 @@ class OverlayWindowTests(unittest.TestCase):
         with ExitStack() as stack:
             gui = self._window_mocks(stack)
             stack.enter_context(patch.object(overlay, '_exclude_from_capture', return_value=True))
-            stack.enter_context(patch.object(overlay, '_monitor_rect', return_value=(0, 0, 1920, 1080)))
+            stack.enter_context(patch.object(overlay, '_anchor_rect', return_value=(0, 0, 1920, 1080)))
             render = stack.enter_context(patch.object(overlay, '_render_layer'))
             window._run(Stop())
             self.assertEqual(render.call_count, 2)
@@ -1464,7 +1539,7 @@ class OverlayWindowTests(unittest.TestCase):
         with ExitStack() as stack:
             self._window_mocks(stack)
             stack.enter_context(patch.object(overlay, '_exclude_from_capture', return_value=True))
-            stack.enter_context(patch.object(overlay, '_monitor_rect', return_value=(0, 0, 1920, 1080)))
+            stack.enter_context(patch.object(overlay, '_anchor_rect', return_value=(0, 0, 1920, 1080)))
             render = stack.enter_context(patch.object(overlay, '_render_layer'))
             window._run(Stop())
             self.assertEqual(render.call_count, 2)
@@ -1475,7 +1550,7 @@ class OverlayWindowTests(unittest.TestCase):
         with ExitStack() as stack:
             gui = self._window_mocks(stack)
             stack.enter_context(patch.object(overlay, '_exclude_from_capture', return_value=True))
-            stack.enter_context(patch.object(overlay, '_monitor_rect', return_value=(0, 0, 1920, 1080)))
+            stack.enter_context(patch.object(overlay, '_anchor_rect', return_value=(0, 0, 1920, 1080)))
             stack.enter_context(patch.object(overlay, '_render_layer', side_effect=OSError('render failed')))
             stack.enter_context(self.assertLogs(overlay._LOG, level='ERROR'))
             stop = Mock()

@@ -236,7 +236,8 @@ class PvpManagedExportTests(unittest.TestCase):
         def guard(*_):
             calls.append(True)
             return (len(calls) > 1, False)
-        with self.assertRaisesRegex(RuntimeError, 'steam_observation_evidence_changed'):
+        from application.steam_observation_export import ObservationStateChanged
+        with self.assertRaisesRegex(ObservationStateChanged, 'steam_observation_evidence_changed'):
             export.sync_page(self.db, state, 'synthetic', 0, decrypt=lambda x: x,
                              include_outcomes=True, send=lambda rows: batches.append(rows),
                              allowed=lambda: True, pending_revocation=guard)

@@ -22,6 +22,18 @@ def _duration(value):
     return f'{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}'
 
 
+def _network(value):
+    if not isinstance(value, dict):
+        return None
+    def integer(key, limit):
+        number = value.get(key)
+        return number if type(number) is int and 0 <= number <= limit else None
+    samples = integer('samples', 10) or 0
+    return {'samples': samples, 'spikes': integer('spikes', samples),
+            'risk': integer('risk', 3), 'stability': integer('stability', 3),
+            'delivery': _number(value.get('delivery'), 100)}
+
+
 def cards(peer_snapshot, options, avatar_reader=None, language='eng'):
     """Copy only valid displayed data, keeping Steam and game identities separate."""
     if not options.get('show_peers', True) or not peer_snapshot.get('enabled', True):
@@ -53,6 +65,7 @@ def cards(peer_snapshot, options, avatar_reader=None, language='eng'):
                        'average_ping': _number(peer.get('average_ping')),
                        'jitter': _number(peer.get('jitter')),
                        'quality': _number(peer.get('quality'), 1),
+                       'network': _network(peer.get('network')),
                        'duration': _duration(peer.get('connected_seconds')),
                        'steam_friend': peer.get('steam_friend') if type(peer.get('steam_friend')) is bool else None,
                        'lobby_owner': peer.get('lobby_owner') is True,

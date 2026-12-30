@@ -30,6 +30,22 @@ marqueur ne peut être retiré qu'après RECOVERED ; le nouveau ne peut être
 retiré qu'après CLEANED. La mise en œuvre du parent et sa persistance ne sont
 pas validées par la seule compilation de ce lecteur.
 
+Dans une ligne de résultat de 28 octets, le mot de 16 bits à la position 18
+permet au tracker de reconnaître une nouvelle mesure. Sa valeur est nulle
+sans compteur ou sans ping. Sinon, le bit de poids fort est à 1 et les
+15 autres bits contiennent le numéro de mesure cyclique de 1 à 32767.
+Une relecture du même numéro ne compte pas comme un nouveau ping. Le
+compteur reste interne au tracker et ne figure pas sur les cartes.
+
+Entre deux lancements du jeu pendant le même suivi, le parent envoie une table
+vide puis PAUSE. Le collecteur arrête ETW et vérifie la disparition de sa
+session. Les canaux authentifiés et le marqueur de récupération restent en
+place. Les requêtes QUERY vides maintiennent le contrôle de présence du parent.
+RESUME redémarre ETW avant l'envoi des nouveaux points réseau. PAUSE et RESUME
+exigent une table vide, sa séquence exacte et le bon état du collecteur.
+STOP reste possible pendant l'attente. La commande de reprise exige le
+collecteur recompilé avec cette version du protocole.
+
 Un timeout ou crash peut laisser une session ETW active. La récupération
 vérifie l'ancien PID et son heure de création, l'empreinte du SID, le nonce, le
 GUID et les propriétés de la session ; elle n'agit que sur cette session. Ces

@@ -234,6 +234,10 @@ class CharacterService:
         self._digest = None
         self._token = None
         self._profile_refresh_pending = False
+        # A different account can be browsed without replacing the snapshot
+        # that validated the currently selected character for tracking.
+        self._confirmed_snapshot = None
+        self._last_attempted_account = None
         self._on_selection_status = on_selection_status
         self._startup_retry_active = False
         self._startup_retry_needed = False
@@ -243,13 +247,57 @@ class CharacterService:
 
     def _notify_selection_status(self, status):
         # Optional instrumentation cannot block selection or corrupt its data.
+        selected = status.get('selected') if isinstance(status, dict) else None
+        if isinstance(selected, dict) and selected.get('id') and selected.get('account_id'):
+            account = selected['account_id']
+            if self._confirmed_snapshot and self._confirmed_snapshot[0] != selected['id']:
+                self._confirmed_snapshot = None
+            if status.get('state') == 'ready' and status.get('account_id') == account:
+                if status.get('requires_selection') is False and self._summary is not None:
+                    self._confirmed_snapshot = (selected['id'], account, self._summary)
+                else:
+                    self._confirmed_snapshot = None
+            elif status.get('state') != 'ready' and self._last_attempted_account == account:
+                self._confirmed_snapshot = None
+        else:
+            self._confirmed_snapshot = None
         if self._on_selection_status is not None:
             try:
-                self._on_selection_status(status)
+                self._on_selection_status(self._tracking_status_locked())
             except Exception:
                 pass
         self._schedule_bundle_reconcile(status)
-        return status
+        return self._public_status_locked(status)
+
+    def _tracking_status_locked(self):
+        """Recheck the confirmed profile independently of an account preview."""
+        cached = self._confirmed_snapshot
+        if cached is None:
+            return self._status_locked()
+        try:
+            selected = self._selected()
+        except (OSError, sqlite3.Error, ValueError, character_profiles.CharacterProfileError):
+            self._confirmed_snapshot = None
+            return self._status_locked()
+        if not selected or (selected.get('id'), selected.get('account_id')) != cached[:2]:
+            self._confirmed_snapshot = None
+            return self._status_locked()
+        return self._status_locked(summary_override=cached[2])
+
+    def _public_status_locked(self, status):
+        """Keep the active profile's selection requirement during a preview."""
+        cached = self._confirmed_snapshot
+        if not cached or (status.get('state') == 'ready' and status.get('account_id') == cached[1]):
+            return status
+        confirmed = self._tracking_status_locked()
+        result = dict(status)
+        result['preview_requires_selection'] = status.get('requires_selection', True)
+        result['requires_selection'] = (confirmed.get('state') != 'ready' or
+                                        confirmed.get('requires_selection') is not False)
+        result['selected'] = confirmed.get('selected')
+        result['legacy_association_required'] = confirmed.get('legacy_association_required', False)
+        result['legacy_error'] = confirmed.get('legacy_error')
+        return result
 
     def startup(self):
         """Schedule a startup copy without blocking the UI or tracker import."""
@@ -381,13 +429,17 @@ class CharacterService:
                 selected = self._selected()
                 if not selected:
                     return True
-                if self._state != 'ready' or self._summary is None:
+                confirmed = self._confirmed_snapshot
+                summary = (confirmed[2] if confirmed and
+                           (selected.get('id'), selected.get('account_id')) == confirmed[:2]
+                           else self._summary if self._state == 'ready' else None)
+                if summary is None:
                     return False
                 ident = selected['id']
-                if selected.get('account_id') != str(self._summary.steam_id):
+                if selected.get('account_id') != str(summary.steam_id):
                     return True
                 character_profiles.verify_selected_legacy(self.database_path, ident, **self._scope)
-                observed = character_profiles.observe(self.database_path, self._summary)
+                observed = character_profiles.observe(self.database_path, summary)
                 matches = [char for char in observed['characters'] if len(char.get('candidates', [])) == 1 and
                            char['candidates'][0].get('id') == ident and
                            char['candidates'][0].get('match') == 'consistent_unverified']
@@ -470,7 +522,7 @@ class CharacterService:
     def status(self):
         """Return only data intended for this local authenticated interface."""
         with self._operation:
-            result = self._status_locked()
+            result = self._public_status_locked(self._status_locked())
         self._schedule_bundle_reconcile(result)
         return result
 
@@ -485,7 +537,7 @@ class CharacterService:
                 stage, reason = 'status', 'unavailable'
             return {'state': state, 'stage': stage, 'reason': reason}
 
-    def _status_locked(self):
+    def _status_locked(self, *, summary_override=None):
         try:
             selected = self._selected()
             legacy_error = None
@@ -552,7 +604,8 @@ class CharacterService:
                                     selected['ranking_bundle_reconnect_required'] = True
                 except (OSError, sqlite3.Error, ValueError):
                     pass
-            state = self._state
+            state = 'ready' if summary_override is not None else self._state
+            summary = summary_override if summary_override is not None else self._summary
             result = {'state': state, 'characters': [], 'selected': selected,
                       'accounts': list(self._accounts), 'requires_selection': selected is None or legacy_error is not None,
                       'legacy_error': legacy_error,
@@ -560,19 +613,19 @@ class CharacterService:
                       'profile_refresh_pending': self._profile_refresh_pending,
                       'tracking_active': bool(self.tracking.run_monitor),
                       'active_combat': bool(self.tracking.fight), 'change_blocked': self._blocked()}
-            if state != 'ready' or self._summary is None:
+            if state != 'ready' or summary is None:
                 return result
-            observed = character_profiles.observe(self.database_path, self._summary)
+            observed = character_profiles.observe(self.database_path, summary)
             known = {item['id']: item for item in observed['known_characters']}
             characters = observed['characters']
             try:
-                avatars = character_profiles.avatar_previews(self.database_path, self._summary, **self._scope)
+                avatars = character_profiles.avatar_previews(self.database_path, summary, **self._scope)
             except (OSError, sqlite3.Error, ValueError, character_profiles.CharacterProfileError):
                 # A missing or unreadable optional image must not prevent the
                 # user from selecting a character or reveal another profile.
                 avatars = {}
             try:
-                statistics = character_profiles.stats_previews(self.database_path, self._summary, **self._scope)
+                statistics = character_profiles.stats_previews(self.database_path, summary, **self._scope)
             except (OSError, sqlite3.Error, ValueError, character_profiles.CharacterProfileError):
                 # A missing or unreadable optional record does not block the
                 # selector or substitute aggregate scores from another profile.
@@ -628,7 +681,7 @@ class CharacterService:
                                       for key in ('name', 'level') if candidate['id'] in known})
             compatible = any(candidate['id'] == observed['selected_id'] and candidate['match'] == 'consistent_unverified'
                              for char in characters for candidate in char['candidates'])
-            result.update(characters=characters, account_id=str(self._summary.steam_id),
+            result.update(characters=characters, account_id=str(summary.steam_id),
                           selected=selected, snapshot_token=self._token,
                           requires_selection=not compatible or legacy_error is not None,
                           # Existing remote scores may outlive empty local
@@ -645,12 +698,18 @@ class CharacterService:
     def refresh(self, account_id=None):
         """Copy, validate and publish a new candidate list, or a safe error."""
         with self._operation:
+            self._last_attempted_account = (account_id or
+                                            (self._confirmed_snapshot[1] if self._confirmed_snapshot else None))
             self._summary = self._copy = self._digest = self._token = None
             self._accounts = []
             self._refresh_diagnostic = (None, None)
             stage = 'accounts'
             try:
                 self._accounts = self.snapshot.accounts()
+                if self._confirmed_snapshot and self._confirmed_snapshot[1] not in self._accounts:
+                    # Enumeration has established that the confirmed save is
+                    # no longer available, even if a different account loads.
+                    self._confirmed_snapshot = None
                 if account_id is None and len(self._accounts) > 1:
                     # A previously chosen account is safe to prefer; never pick
                     # one account arbitrarily on a new installation.
@@ -661,6 +720,7 @@ class CharacterService:
                     else:
                         self._state = 'account_selection_required'
                         return self._notify_selection_status(self._status_locked())
+                self._last_attempted_account = account_id or (self._accounts[0] if len(self._accounts) == 1 else None)
                 last_error = None
                 stage = 'snapshot'
                 for attempt in range(3):
@@ -918,9 +978,11 @@ class CharacterService:
             # Status reports legacy mismatches; leave all previous data intact.
             self._profile_refresh_pending = False
             return
+        current_payload = character_profiles._payload(summary, detail)
         if (not fill_legacy_class and saved.get('level') == detail.level and saved.get('seconds_played') == detail.seconds_played and
                 saved.get('main_weapon') == detail.main_weapon and
-                saved.get('name_mismatch_ack') == character_profiles._payload(summary, detail).get('name_mismatch_ack') and
+                saved.get('name_mismatch_ack') == current_payload.get('name_mismatch_ack') and
+                saved.get('avatar_name_ambiguous') == current_payload.get('avatar_name_ambiguous') and
                 not needs_avatar):
             self._profile_refresh_pending = False
             return

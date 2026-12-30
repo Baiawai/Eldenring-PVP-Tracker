@@ -13,6 +13,14 @@ int main(void) {
     NativePingContext ctx={0}; EVENT_RECORD event={0}; PingPeer *peer; uint64_t endpoint; int i;
     TraceProperties trace={0};GUID expected={0x12345678,0,0,{0}};
     InitializeSRWLock(&ctx.lock);
+    write_header(input,MSG_PAUSE,0,1);
+    CHECK(parse_header(input,FRAME_HEADER,&h) && valid_trace_switch(&h,1,0,0));
+    CHECK(!valid_trace_switch(&h,1,0,1) && !valid_trace_switch(&h,1,1,0) && !valid_trace_switch(&h,2,0,0));
+    write_header(input,MSG_RESUME,0,1);
+    CHECK(parse_header(input,FRAME_HEADER,&h) && valid_trace_switch(&h,1,0,1));
+    CHECK(!valid_trace_switch(&h,1,0,0) && !valid_trace_switch(&h,1,1,1));
+    h.length=1; CHECK(!valid_trace_switch(&h,1,0,1));
+    h.length=0;h.seq=0;CHECK(!valid_trace_switch(&h,0,0,1));
     write_header(input,MSG_TABLE,28,1);
     CHECK(parse_header(input,FRAME_HEADER,&h) && h.type==MSG_TABLE && h.length==28 && h.seq==1);
     input[4]=2; CHECK(!parse_header(input,FRAME_HEADER,&h)); input[4]=1;
@@ -68,7 +76,9 @@ int main(void) {
     peer->count=10;peer->ping=30;peer->average=30;peer->jitter=0;
     write_snapshot(output,3,&first,&ctx.state);
     CHECK(read16(output+40)==30 && read32(output+44)==300 && read32(output+48)==0);
+    CHECK(read16(output+42)==0x800au);
     peer->ping=59999.5;write_snapshot(output,3,&first,&ctx.state);CHECK(read16(output+40)==0xffffu);
+    CHECK(read16(output+42)==0);
     peer->ping=59999.4;write_snapshot(output,3,&first,&ctx.state);CHECK(read16(output+40)==59999u);
     peer->average=59999.99;peer->jitter=60000;write_snapshot(output,3,&first,&ctx.state);
     CHECK(read32(output+44)==0xffffffffu && read32(output+48)==0xffffffffu);

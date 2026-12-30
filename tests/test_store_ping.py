@@ -25,6 +25,23 @@ class StorePingTests(unittest.TestCase):
     def setUp(self):
         self.peers = load_peer_tracking()
 
+    def test_advanced_sample_id_stays_local_and_only_counts_new_etw_replies(self):
+        p = self.peers
+        peer = dict(id='76561198000000001', ping=32, quality=.99)
+        job = p._ElevationAttempt('unused', [])
+        job.merge([peer])
+        for counter in (1, 1, 2, 2, 3, 4, 5):
+            job._observe({'status': 'active', 'ping_mode': 'active',
+                          'peers': [dict(peer, ping=41, ping_sample=counter)]})
+            merged = job.merge([peer])
+            clean = p._peer_cache.update(merged)
+            self.assertNotIn('ping_sample', clean[0])
+            summary = p._peer_cache.display_peers(clean)[0]['network']
+            self.assertEqual(summary['samples'], counter)
+        self.assertEqual(summary['risk'], 0)
+        job._observe({'status': 'game_closed'})
+        self.assertEqual(job.merge([peer]), [peer])
+
     def test_start_requests_elevation_without_stopping_the_reader(self):
         p = self.peers
         for store in (False, True):
@@ -117,7 +134,7 @@ class StorePingTests(unittest.TestCase):
         job.cancel.assert_not_called()
         self.assertIs(p._upgrade_job, job)
 
-    def test_game_close_cancels_auxiliary_helper(self):
+    def test_game_close_cancels_auxiliary_helper_without_tracking(self):
         p = self.peers
         job = Mock()
         p._upgrade_job = job
@@ -128,6 +145,194 @@ class StorePingTests(unittest.TestCase):
                 p._worker()
         job.cancel.assert_called_once()
         self.assertIsNone(p._upgrade_job)
+        self.assertFalse(p._ask_elevation)
+
+    def _run_game_sessions(self, p, sessions, start):
+        """One worker, one monitoring session. None represents an absent game window."""
+        readers = []
+        for lines in sessions:
+            if lines is not None:
+                reader = Mock()
+                reader.stdout = lines
+                reader.wait.return_value = 0
+                readers.append(reader)
+        with patch.object(p, 'enabled', return_value=True), patch.object(p, 'snapshot'), \
+             patch.object(p.ctypes.windll.user32, 'FindWindowW',
+                          side_effect=[int(lines is not None) for lines in sessions]), \
+             patch.object(p, '_steam_path', return_value=Path('synthetic')), \
+             patch.object(p, '_observe_log'), patch.object(p, 'country_code', return_value=None), \
+             patch.object(p, '_start_steam_helper', side_effect=readers) as launch, \
+             patch.object(p._ElevationAttempt, 'start', start), \
+             patch.object(p.time, 'sleep', side_effect=[None] * (len(sessions) - 1) + [StopIteration]):
+            self.assertTrue(p.request_auto_ping())
+            with self.assertRaises(StopIteration):
+                p._worker()
+            self.assertEqual(launch.call_count, len(readers))
+        return readers
+
+    def test_auto_ping_resumes_with_fresh_samples_after_game_exit_and_crash(self):
+        for store in (False, True):
+            with self.subTest(store=store):
+                p = load_peer_tracking()
+                p.STORE_BUILD = store
+                jobs, readings = [], []
+                peer = {'id': '76561198000000001', 'ping': 42}
+                active = json.dumps({'status': 'active', 'peers': [peer]})
+
+                def start(job):
+                    jobs.append(job)
+                    return True
+
+                def session(ping, *, closed=False):
+                    yield '{"status":"waiting_log"}'
+                    yield active
+                    job = p._upgrade_job
+                    self.assertIsNotNone(job)
+                    if store:
+                        self.assertFalse(job.diagnostic_counts()['endpoints_received'])
+                        yield json.dumps({'type': 'private_endpoints', 'peers': [
+                            {'id': peer['id'], 'ipv4': 1, 'port': 2}]})
+                        self.assertTrue(job.diagnostic_counts()['endpoints_received'])
+                        # The native pipe test exercises the binary decoder.
+                        job._last_line_at = p.time.monotonic()
+                        job._active = True
+                        job._metrics = {peer['id']: (job._last_line_at, {'ping': ping})}
+                    else:
+                        job._observe({'status': 'active', 'ping_mode': 'active', 'peers': [dict(peer, ping=ping)]})
+                    yield active
+                    if closed:
+                        yield '{"status":"game_closed"}'
+                        self.assertTrue(job._game_paused)
+                        self.assertFalse(job._metrics)
+                        self.assertFalse(p._ask_elevation)
+                    if not store:
+                        job._observe({'status': 'game_closed'})
+
+                p._observer = lambda status, peers, owner: readings.extend(item['ping'] for item in peers)
+                # Restart before the next window check, then lose the reader
+                # without a final message and leave the game closed for two polls.
+                readers = self._run_game_sessions(p, [session(17, closed=True), session(23),
+                                                       None, None, session(31)], start)
+                self.assertEqual(readings, [42, 17, 42, 23, 42, 31])
+                self.assertEqual(len(jobs), 1)
+                self.assertFalse(jobs[0]._cancelled)
+                self.assertFalse(jobs[0]._game_paused)
+                self.assertIs(p._upgrade_job, jobs[0])
+                self.assertFalse(p._auto_ping_pending)
+                for reader in readers:
+                    if store:
+                        reader.stdin.write.assert_called_once_with('private_endpoints_on\n')
+                    else:
+                        reader.stdin.write.assert_not_called()
+                if store:
+                    self.assertTrue(all(not job.diagnostic_counts()['endpoints_received'] for job in jobs))
+
+    def test_no_automatic_relaunch_after_stop_or_refusal(self):
+        for action in ('stop', 'stop_while_closed', 'denied', 'denied_while_closed'):
+            with self.subTest(action=action):
+                p = load_peer_tracking()
+                jobs = []
+                active = '{"status":"active","peers":[]}'
+
+                def start(job):
+                    jobs.append(job)
+                    if action == 'denied':
+                        job._fail(p.pywintypes.error(1223, 'ShellExecuteEx', 'cancelled'))
+                    elif action != 'denied_while_closed':
+                        job._observe({'status': 'active', 'ping_mode': 'active', 'peers': []})
+                    return True
+
+                def first_session():
+                    yield active
+                    if action == 'stop':
+                        p.cancel_auto_ping()
+                    yield '{"status":"game_closed"}'
+                    if action == 'stop_while_closed':
+                        p.cancel_auto_ping()
+                    if action == 'denied_while_closed':
+                        jobs[0]._fail(p.pywintypes.error(1223, 'ShellExecuteEx', 'cancelled'))
+
+                self._run_game_sessions(p, [first_session(), None, io.StringIO(active)], start)
+                self.assertEqual(len(jobs), 1)
+                self.assertFalse(p._ask_elevation)
+                self.assertIsNone(p._upgrade_job)
+
+    def test_disabling_peer_detection_clears_automatic_restart(self):
+        p = self.peers
+        with patch.object(p, 'database_setting', ':memory:'), patch.object(p, 'snapshot'):
+            p.request_auto_ping()
+            p.set_enabled(False)
+            p.set_enabled(True)
+            p._game_closed()
+        self.assertFalse(p._ask_elevation)
+        self.assertFalse(p._auto_ping_pending)
+
+    def test_late_refusal_does_not_cancel_a_new_tracking_session(self):
+        p = self.peers
+        with patch.object(p, 'enabled', return_value=True), patch.object(p, 'snapshot'):
+            p.request_auto_ping()
+            old = p._upgrade_job = p._NativeElevationAttempt(Path('.'), [])
+            p.cancel_auto_ping()
+            p.request_auto_ping()
+            old._fail(p.pywintypes.error(1223, 'ShellExecuteEx', 'cancelled'))
+        self.assertTrue(p._ask_elevation)
+        self.assertTrue(p._auto_ping_pending)
+        self.assertIsNone(p._last_elevation_failure)
+
+    def test_game_closure_rearms_ping_even_if_auxiliary_exited_first(self):
+        p = self.peers
+        jobs = []
+        active = '{"status":"active","peers":[]}'
+
+        def start(job):
+            jobs.append(job)
+            job._observe({'status': 'active', 'ping_mode': 'active', 'peers': []})
+            return True
+
+        def session():
+            yield active
+            jobs[0]._fail(OSError('synthetic EOF'))
+            yield active
+            self.assertIsNone(p._upgrade_job)
+            yield '{"status":"game_closed"}'
+
+        self._run_game_sessions(p, [session(), io.StringIO(active)], start)
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual(p._snapshot['ping_mode'], 'active')
+
+    def test_lost_idle_collector_is_replaced_once_on_return(self):
+        p = self.peers
+        p.STORE_BUILD = True
+        active = '{"status":"active","peers":[]}'
+        jobs = []
+
+        def start(job):
+            jobs.append(job)
+            job._observe({'status': 'active', 'ping_mode': 'active', 'peers': []})
+            return True
+
+        def first_session():
+            yield active
+            yield '{"status":"game_closed"}'
+            jobs[0]._fail(OSError('synthetic EOF'))
+
+        self._run_game_sessions(p, [first_session(), None, None, io.StringIO(active)], start)
+        self.assertEqual(len(jobs), 2)
+        self.assertTrue(jobs[0]._cancelled)
+        self.assertIs(p._upgrade_job, jobs[1])
+
+    def test_native_restart_waits_for_journal_release(self):
+        p = self.peers
+        job = p._NativeElevationAttempt(Path('.'), [])
+        journal = job._journal = Mock()
+        p._active_ping_attempts.add(job)
+        job._cleanup_pending = True
+        job._release_if_finished(worker=True)
+        journal.release.assert_not_called()
+        journal.release.side_effect = lambda: self.assertIn(job, p._active_ping_attempts)
+        job._release_if_finished(cleanup=True)
+        journal.release.assert_called_once()
+        self.assertNotIn(job, p._active_ping_attempts)
 
     def test_shell_elevation_initializes_com_and_releases_it_on_refusal(self):
         p = self.peers

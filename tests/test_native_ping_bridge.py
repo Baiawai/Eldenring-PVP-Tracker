@@ -18,6 +18,46 @@ from test_store_ping import load_peer_tracking
 
 
 class NativePingBridgeTests(unittest.TestCase):
+    def test_silent_channel_gets_one_bounded_probe_without_old_samples(self):
+        tracking = load_peer_tracking()
+        job = tracking._NativeElevationAttempt(Path('.'), [])
+        job._ready.set()
+        job._last_line_at = 10
+        job._metrics = {'old': (10, {'ping': 21})}
+        job._active = True
+        with patch.object(tracking.time, 'monotonic', side_effect=[41, 43, 46, 47, 80]):
+            self.assertFalse(job.stream_timed_out())
+            self.assertTrue(job._changed.is_set())
+            self.assertFalse(job._metrics)
+            self.assertFalse(job.poll()[-1])
+            job._changed.clear()
+            self.assertFalse(job.stream_timed_out())
+            self.assertFalse(job._changed.is_set())
+            self.assertTrue(job.stream_timed_out())
+            job._last_line_at = 46
+            self.assertFalse(job.stream_timed_out())
+            self.assertFalse(job.stream_timed_out())
+            self.assertTrue(job._changed.is_set())
+
+    def test_declined_native_launch_is_not_a_remote_ping_failure(self):
+        from application import error_log
+        tracking = load_peer_tracking()
+        tracking._auto_ping_session = object()
+        tracking._auto_ping_pending = True
+        job = tracking._NativeElevationAttempt(Path('.'), [])
+        error = tracking.pywintypes.error(1223, 'ShellExecuteEx', 'synthetic')
+        with patch.object(transport, 'open_channels', side_effect=error), \
+             patch.object(tracking, '_native_ping_journal', return_value=self.journal), \
+             patch.object(error_log, '_diagnostic_paths', return_value=[]), \
+             patch.object(error_log, '_PING_LOG_RECENT', {}), \
+             patch.object(error_log, '_send_fixed_report') as report:
+            job._run()
+        self.assertEqual(job.poll()[1], 'denied')
+        self.assertEqual(tracking._ping_diagnostic['reason'], 'refused')
+        self.assertFalse(tracking._auto_ping_pending)
+        self.assertIsNone(self.journal.read())
+        report.assert_not_called()
+
     def test_steam_aggregate_rejects_private_or_unbounded_values(self):
         tracking = load_peer_tracking()
         job = tracking._NativeElevationAttempt(Path('.'), [])
@@ -236,6 +276,8 @@ class NativePingBridgeTests(unittest.TestCase):
         servers = []
         clients = []
         done = threading.Event()
+        paused, resumed = threading.Event(), threading.Event()
+        tokens = []
         errors = []
         try:
             for suffix in ('-data', '-cmd'):
@@ -267,12 +309,26 @@ class NativePingBridgeTests(unittest.TestCase):
                                 raise AssertionError('START preceded durable identity')
                             transport.write_frame(clients[0], protocol.frame(protocol.READY, 0))
                         elif kind == protocol.TABLE:
+                            self.assertFalse(paused.is_set() and not resumed.is_set())
                             count, _ = protocol.COUNT.unpack_from(payload)
                             token = protocol.ENTRY.unpack_from(payload, protocol.COUNT.size)[0] if count else None
+                            if token:
+                                tokens.append(token)
+                            table_seq = seq
+                        elif kind in (protocol.PAUSE, protocol.RESUME):
+                            self.assertIsNone(token)
+                            self.assertEqual((payload, seq), (b'', table_seq))
+                            if kind == protocol.PAUSE:
+                                self.assertFalse(paused.is_set())
+                                paused.set()
+                            else:
+                                self.assertTrue(paused.is_set())
+                                self.assertFalse(resumed.is_set())
+                                resumed.set()
                         elif kind == protocol.QUERY:
                             result = protocol.COUNT.pack(1 if token else 0, 0)
                             if token:
-                                result += protocol.RESULT.pack(token, 31, 0, 315, 27)
+                                result += protocol.RESULT.pack(token, 47 if resumed.is_set() else 31, 0, 315, 27)
                             transport.write_frame(clients[0], protocol.frame(protocol.SNAPSHOT, seq, result))
                             transport.write_frame(clients[0], protocol.frame(protocol.DIAGNOSTIC, seq,
                                 protocol.DIAGNOSTIC_COUNTERS.pack(12, 11, 10, 9, 8, 2)))
@@ -331,8 +387,24 @@ class NativePingBridgeTests(unittest.TestCase):
                 self.assertNotIn('synthetic', repr(diag))
                 self.assertNotIn(str(0x01020304), repr(diag))
                 self.assertNotIn('1234', repr(diag))
-                job.update_endpoints([])
+                job.pause_for_game()
+                job.pause_for_game()
+                self.assertTrue(paused.wait(5))
+                self.assertFalse(job.diagnostic_counts()['endpoints_received'])
                 self.assertEqual(job.diagnostic_counts()['with_ping'], 0)
+                self.assertIsNotNone(self.journal.read())
+                self.assertTrue(job.resume_for_game())
+                self.assertEqual(job.merge([{'id': 'synthetic', 'ping': 45}])[0]['ping'], 45)
+                job.update_endpoints([{'id': 'synthetic', 'ipv4': 0x01020304, 'port': 1234}])
+                self.assertTrue(resumed.wait(5))
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    value = job.merge([{'id': 'synthetic', 'ping': 45}])[0]
+                    if value.get('ping') == 47:
+                        break
+                    time.sleep(.02)
+                self.assertEqual(value['ping'], 47)
+                self.assertEqual(len(set(tokens)), 2)
                 job.cancel()
                 self.assertTrue(done.wait(5))
                 helper.join(2)

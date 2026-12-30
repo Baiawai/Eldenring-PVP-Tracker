@@ -165,3 +165,23 @@ def capture(display, filename=None, region=None):
     if filename:
         image.save(filename)
     return image
+
+
+def capture_profile_frame():
+    """Capture only the visible game client, excluding window borders and desktop."""
+    try:
+        hwnd = win32gui.GetForegroundWindow()
+        if not hwnd or win32gui.GetWindowText(hwnd) not in ('ELDEN RING™', 'ELDEN RING'):
+            return None
+        state = window_state(hwnd)
+        if not state:
+            return None
+        left, top, right, bottom = state['client']
+        with physical_coordinates():
+            image = capture({'x': left, 'y': top, 'width': right - left, 'height': bottom - top})
+        # Discard a frame taken during Alt-Tab, a resize or a window move.
+        if hwnd != win32gui.GetForegroundWindow() or window_state(hwnd) != state:
+            return None
+        return image
+    except win32gui.error:
+        return None

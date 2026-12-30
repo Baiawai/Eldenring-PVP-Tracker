@@ -1,6 +1,7 @@
 """Capture and Steam diagnostics use fixed fields without recording game data."""
 import io
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -61,8 +62,13 @@ class CaptureDiagnosticsTests(unittest.TestCase):
                  patch.object(error_log, 'record_diagnostic') as record:
                 worker = Mock()
                 worker.frame.return_value = frame
-                session = capture_backend.CaptureSession(worker_factory=Mock(return_value=worker))
+                now = [10.0]
+                session = capture_backend.CaptureSession(worker_factory=Mock(return_value=worker), clock=lambda: now[0])
                 self.assertIsNone(session.capture(42, None))
+                if expected == 'blank_frame':
+                    record.assert_not_called()
+                    now[0] += 1.0
+                    self.assertIsNone(session.capture(42, None))
                 record.assert_called_once_with('capture_wgc', expected, category='other', code=None, fallback='waiting')
 
     def test_wgc_fallback_reports_waiting_when_game_loses_foreground_during_capture(self):
@@ -170,12 +176,13 @@ class SteamDiagnosticsTests(unittest.TestCase):
                 module._record_detail('elevation', 'timeout')
                 record.assert_called_once_with('steam_log_elevation', 'timeout', category='timeout', code=None)
 
-    def _run_helper(self, lines, exit_code=0):
+    def _run_helper(self, lines, exit_code=0, wait_error=None):
         module = load_peer_tracking()
         process = Mock()
         process.stdout = io.StringIO(lines)
         process.wait.return_value = exit_code
-        process.poll.return_value = exit_code
+        process.wait.side_effect = wait_error
+        process.poll.return_value = None if wait_error is not None else exit_code
         helper = Mock()
         helper.exists.return_value = True
         helper.parent = Path('.')
@@ -249,7 +256,43 @@ class SteamDiagnosticsTests(unittest.TestCase):
             self.assertFalse(module._expire_stale_snapshot(2.0))
             self.assertTrue(module._expire_stale_snapshot(40.0))
         publish.assert_called_once()
-        record.assert_called_once_with('steam_helper', 'timeout', category='timeout')
+        record.assert_called_once_with('steam_helper', 'timeout', category='timeout', helper_phase='snapshot')
+
+    def test_buffered_snapshot_after_timeout_is_recorded_as_snapshot_phase(self):
+        module = load_peer_tracking()
+        module._snapshot = {'status': 'active', 'ping_mode': 'admin_required', 'peers': []}
+        module._last_snapshot_at = 1.0
+        with patch.object(module.time, 'monotonic', return_value=40.0), \
+             patch.object(module, '_publish_locked') as publish, \
+             patch.object(error_log, 'record_diagnostic') as record:
+            module._publish('active', [])
+        self.assertEqual(publish.call_count, 2)
+        record.assert_called_once_with('steam_helper', 'timeout', category='timeout', helper_phase='snapshot')
+
+    def test_helper_shutdown_wait_timeout_reports_shutdown_without_private_command(self):
+        error = subprocess.TimeoutExpired(cmd='private-player private-path', timeout=3)
+        record = self._run_helper('', wait_error=error)
+        record.assert_called_once_with('steam_helper', 'timeout', category='timeout', code=None, helper_phase='shutdown')
+        self.assertNotIn('private', repr(record.call_args))
+
+    def test_timeout_outside_shutdown_wait_has_no_invented_phase(self):
+        module = load_peer_tracking()
+        helper = Mock()
+        helper.exists.return_value = True
+        helper.parent = Path('.')
+        with patch.object(module, 'HELPER', helper), \
+             patch.object(module, 'enabled', return_value=True), \
+             patch.object(module.ctypes.windll.user32, 'FindWindowW', return_value=1), \
+             patch.object(module, '_steam_path', return_value=Path('synthetic')), \
+             patch.object(module, '_observe_log'), \
+             patch.object(module, '_publish'), \
+             patch.object(module.subprocess, 'Popen', side_effect=subprocess.TimeoutExpired('private', 3)), \
+             patch.object(module.time, 'sleep', side_effect=StopIteration), \
+             patch.object(error_log, 'record_diagnostic') as record:
+            with self.assertRaises(StopIteration):
+                module._worker()
+        record.assert_called_once_with('steam_helper', 'timeout', category='timeout', code=None)
+        self.assertNotIn('private', repr(record.call_args))
 
 
 if __name__ == '__main__':

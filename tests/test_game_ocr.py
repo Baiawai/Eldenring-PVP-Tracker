@@ -207,6 +207,24 @@ class GameOcrTests(unittest.TestCase):
             self.assertEqual(cli.call_count, 2)
             self.assertIs(cli.call_args.args[0], pixels)
 
+    def test_fresh_ocr_worker_restarts_once_after_temporary_failure(self):
+        first, replacement = Mock(), Mock()
+        first.recognize.side_effect = OSError('ocr_worker_failed')
+        replacement.recognize.side_effect = [{'text': ['new']}, EOFError()]
+        factory = Mock(side_effect=[first, replacement])
+        image = np.zeros((20, 40), dtype=np.uint8)
+        now = [0]
+        with patch.object(game_ocr.time, 'monotonic', side_effect=lambda: now[0]), \
+             patch.object(game_ocr.error_log, 'record_diagnostic'), \
+             patch.object(game_ocr.ocr_runner, 'image_to_data', return_value={'text': ['cli']}), \
+             game_ocr.GameOcrSession(factory) as session:
+            for moment, expected in [(0, 'cli'), (9, 'cli'), (10, 'new'), (11, 'cli'), (100, 'cli')]:
+                now[0] = moment
+                self.assertEqual(session.image_to_data(image, lang='fra', config=CONFIG)['text'], [expected])
+        self.assertEqual(factory.call_count, 2)
+        first.close.assert_called_once()
+        replacement.close.assert_called_once()
+
     def test_language_changes_release_old_model_and_close_also_on_exceptions(self):
         factory = Mock(side_effect=[Mock(), Mock()])
         with self.assertRaisesRegex(RuntimeError, 'stop'):

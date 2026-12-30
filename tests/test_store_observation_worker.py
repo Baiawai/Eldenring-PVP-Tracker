@@ -91,6 +91,42 @@ class StoreObservationWorkerTests(unittest.TestCase):
         with closing(sqlite3.connect(self.user)) as db:
             self.assertFalse(consent.publication_decision(db, self.ns, self.owner)['delete_pending'])
 
+    def test_scoped_consent_retries_after_selection_guard_becomes_available(self):
+        from application import steam_observation_store_scope as scope
+        context = worker._context()
+        with self.online._CHARACTER_SELECTION_LOCK:
+            with self.assertRaises(scope.CharacterSelectionBusy):
+                worker._consent_cycle(context)
+            self.assertEqual(self.actions, [])
+        self.assertEqual(worker._consent_cycle(context), {self.owner: self.epochs})
+        self.assertEqual(self.actions, ['grant_global', 'grant_character'])
+
+    def test_worker_retries_busy_guard_but_reports_unexpected_runtime_error(self):
+        from application import steam_observation_store_scope as scope
+        class StopWorker(BaseException):
+            pass
+        clock = [100.0]
+        waits = []
+        wake = Mock()
+        def wait(seconds):
+            waits.append(seconds)
+            # Simulate frequent notifications waking the worker before the
+            # retry deadline: no additional attempt may occur until then.
+            clock[0] += min(seconds, 1)
+        wake.wait.side_effect = wait
+        logger = Mock()
+        with patch.object(worker, '_context', return_value=None), \
+             patch.object(worker, '_consent_cycle', side_effect=[scope.CharacterSelectionBusy(),
+                          worker.export.ObservationStateChanged('steam_observation_evidence_changed'),
+                          RuntimeError('unexpected'), StopWorker()]), \
+             patch.object(worker, '_wake', wake), \
+             patch.object(worker.time, 'monotonic', side_effect=lambda: clock[0]), \
+             patch.object(worker.logging, 'getLogger', return_value=logger):
+            with self.assertRaises(StopWorker):
+                worker._run()
+        self.assertEqual(waits, [5, 4, 3, 2, 1] * 2 + [60])
+        logger.exception.assert_called_once_with('Unable to synchronize scoped Steam observations')
+
     def test_real_history_record_retains_provenance_only_while_consent_is_current(self):
         # Use a separate capture DB and the real record_detection transaction;
         # the policy and encryption are synthetic and never touch user data.

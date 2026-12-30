@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory(prefix='overlay-custom-ui-', ignore_cleanup_err
                 # Every visible overlay setting shares the same information
                 # control, including the master switch and the grouped rows.
                 rows = panel.locator('.overlay-custom-row')
-                assert rows.count() == 36
+                assert rows.count() == 40
                 assert page.locator('#overlay_custom_show_quality').count() == 0
                 master_row = page.locator('#game_overlay_enabled').locator('xpath=ancestor::div[contains(@class,"form_single")]')
                 assert master_row.locator(':scope > .settings-info .settings-info-trigger').count() == 1
@@ -246,6 +246,7 @@ with tempfile.TemporaryDirectory(prefix='overlay-custom-ui-', ignore_cleanup_err
                 for name in ('show_mode','show_peers','show_event', 'show_player_count',
                              'show_avatars', 'show_player_name', 'show_role', 'show_tracker_user', 'show_steam_id', 'show_country', 'show_ping',
                              'show_ping_average', 'show_jitter', 'show_duration',
+                             'show_latency_risk', 'show_stability', 'show_ping_spikes', 'show_packet_delivery',
                              'show_player_stats', 'show_player_tags', 'show_player_favourite'):
                     control = page.locator('#overlay_custom_' + name)
                     before = control.is_checked()
@@ -282,6 +283,7 @@ with tempfile.TemporaryDirectory(prefix='overlay-custom-ui-', ignore_cleanup_err
                            for name in ('show_mode', 'show_peers', 'show_event', 'show_player_count',
                                         'show_avatars', 'show_player_name', 'show_role', 'show_tracker_user', 'show_steam_id',
                                         'show_country', 'show_ping', 'show_ping_average', 'show_jitter',
+                                        'show_latency_risk', 'show_stability', 'show_ping_spikes', 'show_packet_delivery',
                                         'show_duration', 'show_player_stats', 'show_player_tags', 'show_player_favourite'))
                 for name in ('avatar_size', 'card_size', 'card_spacing', 'ping_good_color',
                              'ping_medium_color', 'ping_bad_color'):

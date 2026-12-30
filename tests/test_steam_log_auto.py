@@ -34,6 +34,14 @@ class SteamLogAutoTests(unittest.TestCase):
         p.set_enabled(True)
         self.assertTrue(load_module(p.database_setting).get_enabled())
 
+    def test_steam_exiting_after_registry_read_is_a_missing_session(self):
+        p = self.module
+        with patch.object(p.winreg, 'OpenKey'), \
+             patch.object(p.winreg, 'QueryValueEx', side_effect=[('synthetic', 1), (12, 4)]), \
+             patch.object(p.Path, 'is_file', return_value=True), \
+             patch.object(p.win32api, 'OpenProcess', side_effect=p.pywintypes.error(87, 'OpenProcess', 'gone')):
+            self.assertIsNone(p.steam_session())
+
     def test_command_uses_fixed_filter_without_shell(self):
         p = self.module
         process = Mock(returncode=0)

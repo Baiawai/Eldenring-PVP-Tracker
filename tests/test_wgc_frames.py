@@ -16,6 +16,7 @@ class WgcFrameTests(TestCase):
         worker._process.poll.return_value = None
         worker._error = worker._closed = worker._pending = False
         worker._last_timestamp = last
+        worker._received_at = None
         worker._last_fresh = time.monotonic() - waiting
         worker._requested = time.monotonic()
         worker._frame = (time.perf_counter() - age, Image.new('RGB', (4, 3), 'red'))
@@ -47,6 +48,16 @@ class WgcFrameTests(TestCase):
         worker = self.worker(age=3, last=time.perf_counter() - 4, waiting=3)
         with self.assertRaisesRegex(OSError, 'stale_capture_frame'):
             worker.frame()
+
+    def test_old_buffered_reply_after_slow_ocr_requests_a_new_frame(self):
+        worker = self.worker(age=4, last=time.perf_counter() - 6, waiting=5)
+        worker._received_at = time.monotonic() - 3
+        def fresh(request):
+            worker._frame = (time.perf_counter(), Image.new('RGB', (4, 3), 'blue'))
+            worker._pending = False
+        worker._process.stdin.write.side_effect = fresh
+        self.assertEqual(worker.frame().getpixel((0, 0)), (0, 0, 255))
+        worker._process.stdin.write.assert_called_once_with(b'F')
 
     def test_partial_pipe_reads_and_closed_pipe(self):
         self.assertEqual(wgc_capture.read_exact(io.BytesIO(b'abc'), 3), b'abc')

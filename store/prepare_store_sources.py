@@ -146,6 +146,15 @@ def _base_url():
             replacement = (original.replace("path in ('remote:observations', 'remote:observations_scoped')",
                                             "path == 'remote:observations_scoped'") if scoped_observations else '')
             text = _replace_once(text, original, replacement, 'development observation conflict handling')
+            original = "path not in ('remote:observations', 'remote:observations_scoped')"
+            if scoped_observations:
+                text = _replace_once(text, original, "path != 'remote:observations_scoped'",
+                                     'development observation diagnostic handling')
+            else:
+                start = text.index('def _annotate_observation_http_error(')
+                end = text.index('def _call(', start)
+                text = (text[:start] + 'def _annotate_observation_http_error(method, path, details, error):\n'
+                        '    return\n\n\n' + text[end:])
         (package / path.name).write_text(text, encoding='utf-8', newline='\n')
     observation_source = 'store_runtime_observations_v2.py' if scoped_observations else 'store_runtime_observations.py'
     for source, target in (('store_runtime_policy.py', 'store_policy.py'),

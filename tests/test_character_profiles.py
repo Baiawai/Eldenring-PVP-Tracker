@@ -611,6 +611,38 @@ class CharacterProfilesTest(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(profiles.avatar_for(db, ident), avatar)
 
+    def test_other_han_spelling_or_level_cannot_replace_the_selected_avatar(self):
+        ident = profiles.select(self.path, save(character(name='劍客', level=150)), 0)
+        original = jpeg()
+        other = base64.b64encode(b'\xff\xd8\xffother').decode('ascii')
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            profiles.save_captured_avatar(db, ident, {'name': '劍客', 'level': 150, 'avatar': original})
+        for name, level in (('剑客', 150), ('劍客', 151)):
+            with self.subTest(name=name, level=level), closing(sqlite3.connect(self.path)) as db, db:
+                db.execute('BEGIN IMMEDIATE')
+                with self.assertRaisesRegex(profiles.CharacterProfileError, 'captured_character_mismatch'):
+                    profiles.save_captured_avatar(db, ident, {'name': name, 'level': level, 'avatar': other})
+                self.assertEqual(profiles.avatar_for(db, ident), original)
+
+    def test_same_level_arabic_order_collision_blocks_only_the_ambiguous_avatar(self):
+        first = character(name='Luna نور')
+        other = character(slot=1, name='نور Luna')
+        ident = profiles.select(self.path, save(first, other), 0)
+        avatar = jpeg()
+        capture = {'name': first.name, 'level': first.level, 'avatar': avatar}
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            with self.assertRaisesRegex(profiles.CharacterProfileError, 'captured_character_mismatch'):
+                profiles.save_captured_avatar(db, ident, capture)
+            self.assertEqual(profiles.avatar_for(db, ident), '')
+        # A refreshed snapshot with distinct levels resolves the ambiguity.
+        profiles.select(self.path, save(first, replace(other, level=first.level + 1)), 0, existing_id=ident)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            profiles.save_captured_avatar(db, ident, capture)
+            self.assertEqual(profiles.avatar_for(db, ident), avatar)
+
     def test_missing_name_blocks_historical_scores_avatar_or_level_but_not_empty_profile(self):
         avatar = base64.b64encode(b'\xff\xd8\xffsynthetic').decode('ascii')
         for column, value in [('combats', '1'), ('base64', avatar), ('userLevel', '12')]:

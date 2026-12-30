@@ -542,6 +542,23 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def _annotate_observation_http_error(method, path, details, error):
+    """Keep only fixed diagnostic categories from observation conflict replies."""
+    if method != 'POST' or path not in ('remote:observations', 'remote:observations_scoped'):
+        return
+    code = details.get('error')
+    message = details.get('message')
+    reason = ({'steam_observation_conflict': 'observation_conflict',
+               'observation_consent_unavailable': 'observation_consent_unavailable'}.get(code)
+              if isinstance(code, str) else None)
+    if reason is None and isinstance(message, str):
+        reason = {'Observation authorization unavailable or revoked.': 'observation_authorization',
+                  'Game name authorization unavailable or revoked.': 'game_name_authorization',
+                  'Participation changed.': 'participation_changed'}.get(message)
+    if reason is not None:
+        error.tracker_observation_reason = reason
+
+
 def _call(method, path, data=None, token=None, root=None, extra_headers=None):
     configured = _base_url()
     if not configured:
@@ -601,6 +618,7 @@ def _call(method, path, data=None, token=None, root=None, extra_headers=None):
                             len(set(ids)) == len(ids)):
                         from application.steam_observation_export import ObservationConflict
                         raise ObservationConflict(ids) from error
+                _annotate_observation_http_error(method, path, details, error)
                 if remote_error in ('legacy_remote_name_missing', 'legacy_remote_name_mismatch', 'steam_account_history_conflict'):
                     raise ValueError(remote_error) from error
             except (ValueError, AttributeError) as details_error:

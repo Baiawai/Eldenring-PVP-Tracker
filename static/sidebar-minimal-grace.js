@@ -301,5 +301,6 @@
     // card; recompute after that body class changes as well.
     new MutationObserver(updateNoticeVisibility).observe(document.body, {attributes:true, attributeFilter:['class']});
     updateNoticeVisibility();
+    window.trackerSidebarStartup?.ready('layout');
 
 })();

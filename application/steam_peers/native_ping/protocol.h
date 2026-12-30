@@ -14,6 +14,8 @@
 #define MSG_QUERY 2u
 #define MSG_STOP 3u
 #define MSG_START 4u
+#define MSG_PAUSE 5u
+#define MSG_RESUME 6u
 #define MSG_READY 16u
 #define MSG_SNAPSHOT 17u
 #define MSG_ERROR 18u
@@ -25,6 +27,12 @@
 typedef struct { uint8_t token[16]; uint32_t ipv4; uint16_t port; } ProtocolPeer;
 typedef struct { uint16_t count; ProtocolPeer peers[TRACKED_MAX]; } ProtocolTable;
 typedef struct { uint16_t type; uint32_t length; uint64_t seq; } ProtocolHeader;
+
+/* A change of game can only switch tracing on an empty, current table. */
+static int valid_trace_switch(const ProtocolHeader *h,uint64_t seq,uint16_t count,int paused) {
+    return seq && h->seq==seq && !count && !h->length &&
+           h->type==(paused ? MSG_RESUME : MSG_PAUSE);
+}
 
 static uint16_t read16(const uint8_t *p) { return (uint16_t)(p[0] | ((uint16_t)p[1] << 8)); }
 static uint32_t read32(const uint8_t *p) { return (uint32_t)read16(p) | ((uint32_t)read16(p+2) << 16); }
@@ -109,7 +117,12 @@ static size_t write_snapshot(uint8_t *frame, uint64_t seq, const ProtocolTable *
             n=p->average*10; if(n>=0 && n<599999.5) average=(uint32_t)round_even(n);
             n=p->jitter*10; if(n>=0 && n<599999.5) jitter=(uint32_t)round_even(n);
         }
-        write16(row+16,ping); write16(row+18,0); write32(row+20,average); write32(row+24,jitter);
+        /* The formerly reserved word marks a rolling ETW sample number.
+           Zero still means no sample number (including legacy collectors). */
+        uint16_t sample=0;
+        if(p && p->count && ping!=0xffffu)
+            sample=(uint16_t)(0x8000u | (1u+(p->count-1u)%0x7fffu));
+        write16(row+16,ping); write16(row+18,sample); write32(row+20,average); write32(row+24,jitter);
     }
     return FRAME_HEADER+payload;
 }

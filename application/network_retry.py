@@ -23,11 +23,12 @@ def transient(error):
         return False
     if isinstance(error, socket.gaierror):
         return error.errno == socket.EAI_AGAIN
-    return isinstance(error, TimeoutError) or (isinstance(error, OSError) and error.errno in _RETRYABLE_ERRNO)
+    return isinstance(error, TimeoutError) or (isinstance(error, OSError) and
+            (error.errno in _RETRYABLE_ERRNO or getattr(error, 'winerror', None) in _RETRYABLE_ERRNO))
 
 
 def retry_after(error):
-    if not isinstance(error, HTTPError) or error.code != 429 or not error.headers:
+    if not isinstance(error, HTTPError) or error.code not in (429, 503) or not error.headers:
         return None
     value = error.headers.get('Retry-After')
     if not value:

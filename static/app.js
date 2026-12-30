@@ -2185,6 +2185,7 @@ try {
     if (preference !== null) initialSidebarOpen = preference !== '0';
 } catch (_) {}
 setSidebarOpen(initialSidebarOpen);
+document.documentElement.classList.remove('sidebar-start-closed');
 document.getElementById('sidebar_toggle').addEventListener('click', function() {
     setSidebarOpen(!document.body.classList.contains('profile-sidebar-open'));
 });
@@ -2335,17 +2336,76 @@ $("#menu_button_captures").click(function(){
 
 
 
-$(function() {
-    const content = $('#capture_viewer_overlay .capture-viewer-content');
-    if (content.length && !content.find('.capture-viewer-nav').length) {
-        content.append($('<button type="button" class="capture-viewer-nav capture-viewer-prev">‹</button>').attr({'aria-label':appT('previous_capture', 'Capture précédente'), 'data-i18n-aria':'previous_capture', 'data-i18n-aria-fr':'Capture précédente'}));
-        content.append($('<button type="button" class="capture-viewer-nav capture-viewer-next">›</button>').attr({'aria-label':appT('next_capture', 'Capture suivante'), 'data-i18n-aria':'next_capture', 'data-i18n-aria-fr':'Capture suivante'}));
-    }
-});
-
 let captureViewerIndex = -1;
 let captureViewerPlayer = null;
 let captureViewerContext = null;
+
+function prepareCaptureViewer(overlay) {
+    const content = overlay && overlay.querySelector('.capture-viewer-content');
+    if (!content) return null;
+    content.setAttribute('role', 'dialog');
+    content.dataset.i18nAria = 'capture_viewer_title';
+    content.dataset.i18nAriaFr = 'Capture agrandie';
+    content.setAttribute('aria-label', appT('capture_viewer_title', content.dataset.i18nAriaFr));
+    [
+        ['capture-viewer-close', '×', 'close_capture', 'Fermer la capture'],
+        ['capture-viewer-prev', '‹', 'previous_capture', 'Capture précédente'],
+        ['capture-viewer-next', '›', 'next_capture', 'Capture suivante']
+    ].forEach(([className, symbol, key, french]) => {
+        let button = content.querySelector('.' + className);
+        if (!button) {
+            button = document.createElement('button'); button.type = 'button';
+            button.className = className === 'capture-viewer-close' ? className : 'capture-viewer-nav ' + className;
+            button.textContent = symbol; content.appendChild(button);
+        }
+        button.dataset.i18nAria = key; button.dataset.i18nAriaFr = french;
+        button.setAttribute('aria-label', appT(key, french));
+    });
+    return overlay;
+}
+
+function ensureCaptureViewer() {
+    let overlay = document.getElementById('capture_viewer_overlay');
+    if (overlay) return prepareCaptureViewer(overlay);
+    // The script is loaded before the template's modal. Wait until the parser
+    // has finished before deciding that a cached template needs a fallback.
+    if (document.readyState === 'loading' || !document.body) return null;
+    overlay = document.createElement('div'); overlay.id = 'capture_viewer_overlay';
+    overlay.className = 'capture-viewer-overlay'; overlay.hidden = true;
+    const content = document.createElement('div'); content.className = 'capture-viewer-content';
+    overlay.appendChild(content); prepareCaptureViewer(overlay); document.body.appendChild(overlay);
+    // If another component adds the real modal later, keep one instance and
+    // transfer an open card rather than interrupting the viewer.
+    if (typeof MutationObserver === 'function') {
+        const fallback = overlay;
+        const observer = new MutationObserver(() => {
+            if (!fallback.isConnected) { observer.disconnect(); return; }
+            const replacement = Array.from(document.querySelectorAll('[id="capture_viewer_overlay"]'))
+                .find(node => node !== fallback && node.querySelector('.capture-viewer-content'));
+            if (!replacement) return;
+            prepareCaptureViewer(replacement);
+            if (!fallback.hidden) {
+                const nextContent = replacement.querySelector('.capture-viewer-content');
+                const hadFocus = fallback.contains(document.activeElement);
+                fallback.querySelectorAll('.capture-viewer-card').forEach(card => nextContent.appendChild(card));
+                ['capture-viewer-prev', 'capture-viewer-next'].forEach(className => {
+                    replacement.querySelector('.' + className).disabled = fallback.querySelector('.' + className).disabled;
+                });
+                replacement.hidden = false;
+                fallback.remove(); observer.disconnect();
+                if (hadFocus) { nextContent.tabIndex = -1; nextContent.focus(); }
+            } else {
+                fallback.remove(); observer.disconnect();
+            }
+        });
+        // The template's modal is a direct child of body; ignore the frequent
+        // updates inside panels while waiting for a late template insertion.
+        observer.observe(document.body, {childList:true});
+    }
+    return overlay;
+}
+
+$(function() { ensureCaptureViewer(); });
 
 function visibleCaptureCards() {
     return $('.captures-panel .para_capture:visible').toArray();
@@ -2436,6 +2496,7 @@ window.openPlayerCapture = function(refs, captureId, options) {
     const items = refs.filter(ref => ref && Number.isSafeInteger(ref.id) && ref.id > 0);
     const index = items.findIndex(ref => ref.id === captureId);
     if (index < 0) return false;
+    if (!ensureCaptureViewer()) return false;
     closeCaptureViewer();
     captureViewerPlayer = items;
     captureViewerContext = context;
@@ -2454,21 +2515,22 @@ window.addEventListener('tracker-stats-identity-invalid', function () {
 
 $(document).on('click', '.captures-panel .para_capture', function() {
     const index = visibleCaptureCards().indexOf(this);
-    if (index < 0) return;
+    if (index < 0 || !ensureCaptureViewer()) return;
     closeCaptureViewer();
     showCaptureViewer(index);
     $('#capture_viewer_overlay').prop('hidden', false);
     $('#capture_viewer_overlay .capture-viewer-content').attr('tabindex', '-1').trigger('focus');
 });
 
-document.addEventListener('pointerdown', function(event) {
+function closeCaptureViewerOnOutsideEvent(event) {
     const overlay = document.getElementById('capture_viewer_overlay');
-    if (!overlay.hidden && !event.target.closest('.capture-viewer-content')) closeCaptureViewer();
-}, true);
-document.addEventListener('focusin', function(event) {
-    const overlay = document.getElementById('capture_viewer_overlay');
-    if (!overlay.hidden && !event.target.closest('.capture-viewer-content')) closeCaptureViewer();
-}, true);
+    if (!overlay || overlay.hidden) return;
+    const target = event.target;
+    const element = target && typeof target.closest === 'function' ? target : target && target.parentElement;
+    if (!element || typeof element.closest !== 'function' || !element.closest('.capture-viewer-content')) closeCaptureViewer();
+}
+document.addEventListener('pointerdown', closeCaptureViewerOnOutsideEvent, true);
+document.addEventListener('focusin', closeCaptureViewerOnOutsideEvent, true);
 $(document).on('click', '.capture-viewer-close', closeCaptureViewer);
 $(document).on('click', '.capture-viewer-prev', function() { showCaptureViewer(captureViewerIndex - 1); });
 $(document).on('click', '.capture-viewer-next', function() { showCaptureViewer(captureViewerIndex + 1); });
@@ -2667,12 +2729,14 @@ function init(){
            
           
             firstInit = true;
+            window.trackerSidebarStartup?.ready('profile');
         }, error:function(response){
             if (response && response.status === 409 && initIdentityRetries++ < 3) {
                 window.trackerDataScope.refresh();
                 window.setTimeout(init, 250);
                 return;
             }
+            window.trackerSidebarStartup?.ready('profile');
             console.log("error")
         }
     })
@@ -3593,13 +3657,14 @@ $(window).on('load', function() {
         }).then(function(state) {
             if (serial !== requestSerial) return;
             if (typeof state.first_event === 'boolean') sidebarDetails.forEach(function(node) { node.hidden = !state.first_event; });
+            window.trackerSidebarStartup?.ready('onboarding');
             if (typeof state.first_capture !== 'boolean') {
                 // Unknown or inconsistent character data is not a zero count.
                 card.hidden = true;
                 return;
             }
             card.hidden = state.first_capture;
-        }).catch(function() {});
+        }).catch(function() { if (serial === requestSerial) window.trackerSidebarStartup?.ready('onboarding'); });
     }
     window.addEventListener('tracker-character-selection', function(event) {
         const selection = event.detail;

@@ -52,6 +52,7 @@ DIAGNOSTIC_SOURCES = frozenset((
     'character_service.py', 'character_bootstrap.py', 'steam_history.py',
     'peer_tracking.py', 'detection_history.py', 'online_leaderboard.py',
     'steam_observation_sync.py', 'steam_observation_export.py',
+    'steam_observation_store_scope.py', 'store_observation_policy.py',
     'capture_backend.py', 'game_ocr.py', 'store_update.py',
     'startup_notification.py', 'player_tracker_members.py',
     'tracker_overlay.py', 'tracker_overlay_window.py', 'steam_game_names.py',
@@ -93,8 +94,11 @@ _DIAGNOSTIC_REASONS = {
     'store_update': frozenset(('startup_failed', 'periodic_failed', 'install_failed')),
 }
 _DIAGNOSTIC_CATEGORIES = frozenset(('browser', 'http', 'tls', 'timeout', 'dns', 'storage', 'network', 'other'))
+OBSERVATION_HTTP_REASONS = frozenset(('observation_authorization', 'game_name_authorization',
+                                      'participation_changed', 'observation_conflict',
+                                      'observation_consent_unavailable'))
 _DIAGNOSTIC_EXCEPTIONS = frozenset((
-    'OSError', 'FileNotFoundError', 'PermissionError', 'TimeoutError',
+    'OSError', 'FileNotFoundError', 'PermissionError', 'TimeoutError', 'BlockingIOError',
     'ConnectionError', 'RuntimeError', 'ValueError', 'TypeError', 'AttributeError',
     'KeyError', 'IndexError', 'ImportError', 'ModuleNotFoundError',
     'OperationalError', 'DatabaseError', 'IntegrityError', 'HTTPError',
@@ -146,20 +150,24 @@ def append_local_details(details, *, label):
     return None
 
 
-def _send_fixed_report(stage, category, detail):
+def _send_fixed_report(stage, category, detail, http_status=None):
     """Use the existing asynchronous Store-only reporting and consent path."""
     try:
         from application import error_reports
         remote_stage = ('capture' if stage.startswith('capture_') else
                         'steam_status' if stage.startswith('steam_') else
                         'initialization' if stage == 'initialization' else 'application')
-        error_reports.report(remote_stage, category, RuntimeError(detail))
+        if http_status is None:
+            error_reports.report(remote_stage, category, RuntimeError(detail))
+        else:
+            error_reports.report(remote_stage, category, RuntimeError(detail), http_status)
     except Exception:
         pass
 
 
 def record_diagnostic(stage, reason, *, category='other', code=None, source=None,
-                      line=None, exception=None, fallback=None, report=True):
+                      line=None, exception=None, fallback=None, report=True, http_status=None,
+                      remote_reason=None, helper_phase=None):
     """Record a bounded diagnostic without serializing arbitrary data.
 
     The remote report is independent of local file availability and uses the
@@ -182,9 +190,18 @@ def record_diagnostic(stage, reason, *, category='other', code=None, source=None
             line = None
         if not isinstance(exception, str) or exception not in _DIAGNOSTIC_EXCEPTIONS:
             exception = None
+        if (exception != 'HTTPError' or category != 'http' or type(http_status) is not int or
+                not 100 <= http_status <= 599):
+            http_status = None
+        if (stage != 'application' or reason != 'logging_error' or http_status != 409 or
+                not isinstance(remote_reason, str) or remote_reason not in OBSERVATION_HTTP_REASONS):
+            remote_reason = None
         if stage != 'capture_wgc' or fallback not in ('screen', 'failed', 'waiting'):
             fallback = None
-        key = (stage, reason, category, code, source, line, exception, fallback)
+        if (stage != 'steam_helper' or reason != 'timeout' or
+                helper_phase not in ('snapshot', 'shutdown')):
+            helper_phase = None
+        key = (stage, reason, category, code, source, line, exception, fallback, http_status, remote_reason, helper_phase)
         fields = [f'diagnostic={stage}:{reason}']
         if source is not None:
             fields.append(f'source={source}')
@@ -192,10 +209,14 @@ def record_diagnostic(stage, reason, *, category='other', code=None, source=None
             fields.append(f'line={line}')
         if exception is not None:
             fields.append(f'exception={exception}')
+        if remote_reason is not None:
+            fields.append(f'remote_reason={remote_reason}')
         if code is not None:
             fields.append(f'winerror={code}')
         if fallback is not None:
             fields.append(f'fallback={fallback}')
+        if helper_phase is not None:
+            fields.append(f'helper_phase={helper_phase}')
         detail = ' '.join(fields)
         now = time.monotonic()
         with _DIAGNOSTIC_LOCK:
@@ -223,7 +244,7 @@ def record_diagnostic(stage, reason, *, category='other', code=None, source=None
                 _DIAGNOSTIC_RECENT.clear()
             _DIAGNOSTIC_RECENT[key] = now
         if report is True:
-            _send_fixed_report(stage, category, detail)
+            _send_fixed_report(stage, category, detail, http_status)
         return written
     except Exception:
         return False

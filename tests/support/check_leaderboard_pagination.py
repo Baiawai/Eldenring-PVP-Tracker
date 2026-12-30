@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import sync_playwright
+from selected_character_fixture import selected_character
 
 ROOT = Path(__file__).resolve().parents[2]
 CHROME = Path(os.environ.get('ProgramFiles', r'C:\Program Files')) / 'Google/Chrome/Application/chrome.exe'
@@ -51,6 +52,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-ranking-pagination-', ignore_cl
                   };
                 })()''')
                 context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url + '/') else route.abort())
+                selected_character(context)
                 context.route('**/online-leaderboard/settings', lambda route: route.fulfill(json={'enabled': True, 'configured': True, 'state': 'idle'}))
                 context.route('**/online-leaderboard/sync', lambda route: route.fulfill(json={'state': 'success'}))
                 requests = []
@@ -63,9 +65,12 @@ with tempfile.TemporaryDirectory(prefix='tracker-ranking-pagination-', ignore_cl
                     players = [{'rank': rank, 'name': (long_name if name_state['long'] and rank == 1 else 'P' + str(rank)), 'level': 1, 'score': 1, 'stats': {}}
                                for rank in range(1, 26)]
                     players[0]['tracker_active'] = True
+                    players[0]['steam_id'] = '76561198000000000'
                     players[1]['tracker_active'] = False
                     players[2]['tracker_active'] = 'true'  # Never treat malformed or missing presence as active.
+                    players[2]['steam_id'] = '76561198000000000?invalid'
                     players[3]['tracker_active'] = True
+                    players[3]['steam_id'] = '76561198000000001'
                     players[3]['avatar'] = 'data:image/png;base64,' + base64.b64encode((ROOT / 'static/default-profile-silhouette.png').read_bytes()).decode('ascii')
                     route.fulfill(json={'mode': params['mode'][0], 'entries': players[(page - 1) * size:page * size],
                                         'page': page, 'per_page': size, 'total': 25, 'filtered_total': 25})
@@ -82,19 +87,56 @@ with tempfile.TemporaryDirectory(prefix='tracker-ranking-pagination-', ignore_cl
                 assert indicators.first.get_attribute('role') == 'img'
                 assert indicators.first.get_attribute('aria-label') == 'Tracker actif récemment'
                 assert indicators.first.get_attribute('title') == 'Tracker actif récemment'
+                assert indicators.first.locator('xpath=..').locator('.fakeImageuser').count() == 1
+                assert indicators.last.locator('xpath=..').locator('img').count() == 1
                 for indicator in indicators.all():
                     geometry = indicator.evaluate('''node => {
                         const dot = node.getBoundingClientRect(), frame = node.parentElement.getBoundingClientRect();
                         const avatar = node.parentElement.querySelector('img, .fakeImageuser').getBoundingClientRect();
                         return {top: dot.top - avatar.top, right: avatar.right - dot.right,
-                                width: dot.width, height: dot.height, frameHeight: frame.height, avatarHeight: avatar.height};
+                                width: dot.width, height: dot.height, frameWidth: frame.width, avatarWidth: avatar.width,
+                                frameHeight: frame.height, avatarHeight: avatar.height};
                     }''')
                     assert abs(geometry['top'] + 3) < .1 and abs(geometry['right'] + 3) < .1, (width, geometry)
                     assert geometry['width'] == 10 and geometry['height'] == 10, (width, geometry)
+                    assert geometry['frameWidth'] == geometry['avatarWidth'] == 98, (width, geometry)
                     assert geometry['frameHeight'] == 54 and geometry['avatarHeight'] == 54, (width, geometry)
                 screenshot_dir = os.environ.get('TRACKER_RANKING_SCREENSHOT_DIR')
                 if screenshot_dir:
                     page.locator('#table_multi').screenshot(path=str(Path(screenshot_dir) / ('ranking-presence-' + str(width) + '.png')))
+                page.locator('#table_multi tbody tr').first.click()
+                card = page.locator('#leaderboard_player_dialog')
+                assert card.locator('h3').count() == 0
+                assert card.locator('.leaderboard-player-stats').get_attribute('aria-label') == 'Statistiques'
+                assert card.locator('.leaderboard-player-meta [data-player-stat="score"]').inner_text() == '1'
+                assert card.locator('.leaderboard-player-grid [data-player-stat]').count() == 12
+                assert card.locator('.tracker-info-button').count() == 13
+                portrait = card.locator('.leaderboard-player-portrait')
+                assert card.locator('#leaderboard_player_no_avatar').is_visible()
+                frame = portrait.bounding_box()
+                assert abs(frame['width'] * 922 / 1706 - frame['height']) < 1
+                assert portrait.evaluate("el => getComputedStyle(el).maskImage.includes('linear-gradient')")
+                panel = card.locator('.leaderboard-player-card')
+                assert panel.evaluate('el => el.scrollWidth <= el.clientWidth')
+                if width >= 1000:
+                    assert panel.evaluate('el => el.scrollHeight <= el.clientHeight && el.scrollHeight < 700')
+                links = card.locator('.leaderboard-profile-links a')
+                assert links.all_inner_texts() == ['Profil Steam', 'Page du joueur']
+                links.last.focus()
+                for _ in range(2):
+                    page.keyboard.press('ArrowRight')
+                    assert card.locator('.leaderboard-steam-unavailable').is_visible()
+                    assert all(link.is_hidden() and link.get_attribute('href') is None for link in links.all())
+                page.keyboard.press('ArrowRight')
+                assert links.last.get_attribute('href') == '/players/steam/76561198000000001/website'
+                avatar = card.locator('#leaderboard_player_avatar')
+                assert avatar.is_visible()
+                image = avatar.bounding_box()
+                assert all(abs(image[key] - frame[key]) < 1 for key in ('width', 'height'))
+                for _ in range(3):
+                    page.keyboard.press('ArrowLeft')
+                assert links.last.get_attribute('href') == '/players/steam/76561198000000000/website'
+                page.keyboard.press('Escape')
                 selector = page.locator('.cadre_multi .dataTables_length select')
                 assert selector.is_visible() and selector.input_value() == '10'
                 assert selector.locator('option').all_text_contents() == ['5', '10', '20']

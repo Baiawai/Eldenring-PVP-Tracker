@@ -356,7 +356,7 @@
             content.querySelectorAll('.character-card input').forEach(node => { node.disabled = busy || !ready; });
             association.querySelectorAll('.character-identity select').forEach(node => { node.disabled = unavailable; });
             const accountSelect = content.querySelector('.character-account select');
-            if (accountSelect) accountSelect.disabled = busy;
+            if (accountSelect) accountSelect.disabled = busy || current.state === 'loading';
             const identityConfirm = association.querySelector('#character-confirm-identity');
             if (identityConfirm) identityConfirm.disabled = unavailable || !chosen || !chosenIdentity || chosenIdentity === 'new';
             const legacyConfirm = association.querySelector('#character-confirm-legacy');
@@ -406,16 +406,28 @@
             const previousContentScroll = content.scrollTop;
             content.replaceChildren(); association.replaceChildren(); status.textContent = '';
             if (!current) { submit.disabled = true; return; }
-            if (current.state === 'account_selection_required') {
-                status.textContent = translateLabel('account_choose');
+            const needsAccount = current.state === 'account_selection_required';
+            const accounts = (Array.isArray(current.accounts) ? current.accounts : [])
+                .filter(value => typeof value === 'string' && /^\d{17}$/.test(value));
+            if (needsAccount || (current.state !== 'loading' && accounts.length > 1)) {
                 const label = el('label', 'character-account'); label.append(el('span', '', translateLabel('account')));
                 const select = el('select'); select.setAttribute('aria-label', translateLabel('account'));
-                const placeholder = el('option', '', translateLabel('account_choose')); placeholder.value = ''; select.append(placeholder);
-                (Array.isArray(current.accounts) ? current.accounts : []).filter(value => typeof value === 'string' && /^\d{17}$/.test(value)).forEach(value => {
+                if (needsAccount || !accounts.includes(accountId)) {
+                    const placeholder = el('option', '', translateLabel('account_choose')); placeholder.value = ''; select.append(placeholder);
+                }
+                accounts.forEach(value => {
                     const option = el('option', '', value); option.value = value; select.append(option);
                 });
-                select.value = accountId || ''; select.addEventListener('change', () => {accountId = select.value || null; syncControls();});
-                label.append(select); content.append(label); syncControls(); return;
+                select.value = accounts.includes(accountId) ? accountId : '';
+                select.addEventListener('change', () => {
+                    accountId = select.value || null;
+                    if (needsAccount || !accountId) syncControls();
+                    else load('refresh');
+                });
+                label.append(select); content.append(label);
+            }
+            if (needsAccount) {
+                status.textContent = translateLabel('account_choose'); syncControls(); return;
             }
             const stateLabels = {loading: 'loading', no_save: 'no_save', unsupported_save: 'unsupported', error: 'unavailable', copy_error: 'unavailable', stale_snapshot: 'stale'};
             if (current.state !== 'ready') {
@@ -573,6 +585,7 @@
         }
         async function load(action, pollCount) {
             clearTimeout(pollTimer);
+            const previousAccounts = current && Array.isArray(current.accounts) ? current.accounts : [];
             ++previewSequence;
             previewChecking = false; previewStale = false; previewError = 'stale';
             const token = ++sequence; setBusy(true); status.textContent = translateLabel('loading');
@@ -602,7 +615,7 @@
                 }
             } catch (_) {
                 if (token !== sequence) return;
-                current = {state: 'error'}; render();
+                current = {state: 'error', accounts: previousAccounts}; render();
             } finally { if (token === sequence) setBusy(false); }
         }
         trigger.addEventListener('click', () => {openDialog(); load('status');});

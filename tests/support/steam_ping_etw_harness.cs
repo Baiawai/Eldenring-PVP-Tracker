@@ -9,6 +9,10 @@ namespace Microsoft.Diagnostics.Tracing.Parsers {
         [Flags] public enum Keywords { NetworkTCPIP = 1 }
         public event Action<Kernel.UdpIpTraceData> UdpIpSend;
         public event Action<Kernel.UdpIpTraceData> UdpIpRecv;
+        public void Reply(double time) {
+            UdpIpSend(new Kernel.UdpIpTraceData { size=56, daddr=IPAddress.Loopback, dport=1234, TimeStampRelativeMSec=time });
+            UdpIpRecv(new Kernel.UdpIpTraceData { size=68, saddr=IPAddress.Loopback, sport=1234, TimeStampRelativeMSec=time+35 });
+        }
     }
 }
 namespace Microsoft.Diagnostics.Tracing.Parsers.Kernel {
@@ -28,7 +32,8 @@ namespace Microsoft.Diagnostics.Tracing.Session {
         public static bool FailEnable;
         public static int Created, Disposed;
         public readonly FakeSource Source = new FakeSource();
-        public TraceEventSession(string name) { Created++; }
+        public static FakeSource Current;
+        public TraceEventSession(string name) { Created++; Current = Source; }
         public static bool? IsElevated() { return true; }
         public void EnableKernelProvider(Microsoft.Diagnostics.Tracing.Parsers.KernelTraceEventParser.Keywords flags) {
             if (FailEnable) throw new InvalidOperationException("synthetic start failure");
@@ -67,8 +72,23 @@ internal static class SteamPingEtwHarness {
         if (args[0] == "start-stop") {
             ETWPingMonitor.Start(); ETWPingMonitor.Start();
             if (!ETWPingMonitor.Running || TraceEventSession.Created != 1) return 3;
+            ETWPingMonitor.Register(1);
+            if (ETWPingMonitor.GetAveragePing(1) != 0) return 10;
+            ulong key = (1234UL << 32) | BitConverter.ToUInt32(IPAddress.Loopback.GetAddressBytes(), 0);
+            int sample;
+            ETWPingMonitor.Register(key);
+            if (ETWPingMonitor.GetPing(key, out sample) != -1 || sample != 0) return 12;
+            TraceEventSession.Current.Kernel.Reply(100);
+            if (ETWPingMonitor.GetPing(key, out sample) != 35 || sample != 1) return 13;
+            if (ETWPingMonitor.GetPing(key, out sample) != 35 || sample != 1) return 14;
+            TraceEventSession.Current.Kernel.Reply(200);
+            if (ETWPingMonitor.GetPing(key, out sample) != 35 || sample != 2) return 15;
             ETWPingMonitor.Stop(); ETWPingMonitor.Stop();
-            return !ETWPingMonitor.Running && TraceEventSession.Disposed == 1 ? 0 : 4;
+            if (ETWPingMonitor.Running || TraceEventSession.Disposed != 1) return 4;
+            ETWPingMonitor.Start();
+            if (!ETWPingMonitor.Running || ETWPingMonitor.GetAveragePing(1) != -1) return 11;
+            ETWPingMonitor.Stop();
+            return TraceEventSession.Created == 2 && TraceEventSession.Disposed == 2 ? 0 : 12;
         }
         return 5;
     }

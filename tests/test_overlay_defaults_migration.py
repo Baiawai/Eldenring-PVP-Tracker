@@ -9,6 +9,8 @@ from unittest.mock import patch
 from application import first_run, runtime_paths
 from test_overlay_settings import load_module
 
+NETWORK_DEFAULTS = dict(show_latency_risk=True, show_stability=True, show_ping_spikes=True, show_packet_delivery=True)
+
 
 class OverlayDefaultMigrationTests(unittest.TestCase):
     def setUp(self):
@@ -44,7 +46,7 @@ class OverlayDefaultMigrationTests(unittest.TestCase):
                 db.execute('INSERT INTO overlay_defaults_version VALUES (1, ?)', (generation,))
 
     def assert_upgraded(self, module):
-        self.assertEqual(module.options(), dict(module.UPGRADE_V2_DEFAULT_OPTIONS, event_style='styled', show_recent_results=False))
+        self.assertEqual(module.options(), dict(module.UPGRADE_V2_DEFAULT_OPTIONS, event_style='styled', show_recent_results=False, **NETWORK_DEFAULTS))
         self.assertFalse(module.enabled())
         with closing(sqlite3.connect(module.database_setting)) as db:
             self.assertEqual(db.execute('SELECT version FROM overlay_defaults_version WHERE id=1').fetchone(), ('v2',))
@@ -71,14 +73,14 @@ class OverlayDefaultMigrationTests(unittest.TestCase):
             'ping_bad_color': '#de7777',
         }
         self.assertEqual(module.UPGRADE_V2_DEFAULT_OPTIONS, expected)
-        self.assertEqual(set(expected) | {'event_style', 'show_recent_results'}, set(module.DEFAULT_OPTIONS))
+        self.assertEqual(set(expected) | {'event_style', 'show_recent_results'} | set(NETWORK_DEFAULTS), set(module.DEFAULT_OPTIONS))
         module.initialize_defaults(False)
-        self.assertEqual(module.options(), dict(expected, event_style='styled', show_recent_results=False))
+        self.assertEqual(module.options(), dict(expected, event_style='styled', show_recent_results=False, **NETWORK_DEFAULTS))
         with closing(sqlite3.connect(db_path)) as db:
             saved = {row[0] for row in db.execute('SELECT name FROM overlay_options')}
         self.assertTrue(set(expected).issubset(saved))
         self.assertFalse(module.enabled())
-        changed = dict(expected, event_style='styled', show_recent_results=True)
+        changed = dict(expected, event_style='styled', show_recent_results=True, **NETWORK_DEFAULTS)
         changed.update({key: not value for key, value in expected.items() if isinstance(value, bool)})
         changed.update({'background_opacity': 20, 'text_opacity': 30, 'font_size': 22,
                         'border_radius': 12, 'width_percent': 72, 'avatar_size': 64,
@@ -161,7 +163,7 @@ class OverlayDefaultMigrationTests(unittest.TestCase):
         module = self.module(runtime_paths.database_path('database_setting.db'))
         module.initialize_defaults(first_run.uses_new_overlay_defaults(),
                                    generation=first_run.overlay_defaults_generation())
-        self.assertEqual(module.options(), dict(module.UPGRADE_V2_DEFAULT_OPTIONS, show_player_tags=True, show_player_favourite=True, event_style='styled', show_recent_results=False))
+        self.assertEqual(module.options(), dict(module.UPGRADE_V2_DEFAULT_OPTIONS, show_player_tags=True, show_player_favourite=True, event_style='styled', show_recent_results=False, **NETWORK_DEFAULTS))
 
     def test_failed_first_start_keeps_new_install_preset_for_retry(self):
         self.assertTrue(first_run.begin())
@@ -179,7 +181,7 @@ class OverlayDefaultMigrationTests(unittest.TestCase):
         self.assertFalse(first_run.begin())
         module = self.module(runtime_paths.database_path('database_setting.db'))
         module.initialize_defaults(first_run.uses_new_overlay_defaults())
-        self.assertEqual(module.options(), dict(module.UPGRADE_V2_DEFAULT_OPTIONS, show_player_tags=True, show_player_favourite=True, event_style='styled', show_recent_results=False))
+        self.assertEqual(module.options(), dict(module.UPGRADE_V2_DEFAULT_OPTIONS, show_player_tags=True, show_player_favourite=True, event_style='styled', show_recent_results=False, **NETWORK_DEFAULTS))
         module.set_options({'show_country': False})
         module.initialize_defaults(False)
         self.assertFalse(module.options()['show_country'])

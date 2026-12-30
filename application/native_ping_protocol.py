@@ -9,6 +9,7 @@ from collections import Counter
 MAGIC = b'EPG1'
 VERSION = 1
 TABLE, QUERY, STOP, START = 1, 2, 3, 4
+PAUSE, RESUME = 5, 6
 READY, SNAPSHOT, ERROR, RECOVERED, HELLO, CLEANED = 16, 17, 18, 19, 20, 21
 DIAGNOSTIC = 22
 DIAGNOSTIC_COUNTERS = struct.Struct('<6Q')
@@ -136,11 +137,14 @@ class PeerTable:
         tokens = {token: ident for ident, (token, _) in self._peers.items()}
         result = {}
         for index in range(count):
-            token, ping, reserved, average, jitter = RESULT.unpack_from(payload, COUNT.size + index * RESULT.size)
+            token, ping, sample, average, jitter = RESULT.unpack_from(payload, COUNT.size + index * RESULT.size)
             ident = tokens.pop(token, None)
-            if reserved or ident is None or (ping != ABSENT_PING and ping >= 60000):
+            if (ident is None or (ping != ABSENT_PING and ping >= 60000)
+                    or (sample and (sample <= 0x8000 or ping == ABSENT_PING))):
                 raise ValueError('invalid native ping snapshot')
             result[ident] = {'ping': None if ping == ABSENT_PING else ping,
                              'average_ping': None if average > 600000 else average / 10,
                              'jitter': None if jitter > 600000 else jitter / 10}
+            if sample:
+                result[ident]['ping_sample'] = sample & 0x7fff
         return result

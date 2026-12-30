@@ -198,6 +198,10 @@ def queue_active_peer_pings(timeout=.25):
         _lock.release()
 
 
+class _PingWriteBusy(BlockingIOError):
+    """Selection or network settings are changing. Revalidate on retry."""
+
+
 def _write_pending_ping(task):
     """Recheck consent/character under the normal synchronization guards."""
     event_id, sid, mode, namespace, provenance, average_ms, epoch, sample_count = task
@@ -207,10 +211,10 @@ def _write_pending_ping(task):
     if not selection_guard or not network_guard:
         return False
     if not selection_guard.acquire(timeout=.1):
-        raise BlockingIOError('character selection is busy')
+        raise _PingWriteBusy('character selection is busy')
     try:
         if not network_guard.acquire(timeout=.1):
-            raise BlockingIOError('network settings are busy')
+            raise _PingWriteBusy('network settings are busy')
         try:
             # Selection, consent and origin cannot be changed through the
             # application's normal paths while these guards are held.
@@ -234,6 +238,11 @@ def _ping_worker():
                     # A False result means the observation or authorization
                     # no longer matches; do not retry under another context.
                     _clear_ping_retry(task)
+                    break
+                except _PingWriteBusy:
+                    # Do not keep the entire writer queue waiting for this
+                    # setting. Deferred writes recheck the epoch and owner.
+                    _defer_ping(task)
                     break
                 except Exception:
                     if attempt == 2:

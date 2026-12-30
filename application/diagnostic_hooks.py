@@ -8,6 +8,7 @@ import logging
 import os
 import sys
 import threading
+from urllib.error import HTTPError
 
 
 _local = threading.local()
@@ -34,7 +35,7 @@ def _trace_source(tb):
 
 
 def _emit(reason, *, stage='application', category='other', exc_type=None, tb=None,
-          source=None, line=None, report=True):
+          source=None, line=None, report=True, http_status=None, remote_reason=None):
     """A failure in diagnostics must never cause a second application error."""
     if getattr(_local, 'recording', False):
         return
@@ -46,8 +47,13 @@ def _emit(reason, *, stage='application', category='other', exc_type=None, tb=No
             if trace_source is not None:
                 source, line = trace_source, trace_line
         exception = getattr(exc_type, '__name__', None) if exc_type is not None else None
-        record_diagnostic(stage, reason, category=category, source=source, line=line,
-                          exception=exception, report=report)
+        fields = {'category': category, 'source': source, 'line': line,
+                  'exception': exception, 'report': report}
+        if http_status is not None:
+            fields['http_status'] = http_status
+        if remote_reason is not None:
+            fields['remote_reason'] = remote_reason
+        record_diagnostic(stage, reason, **fields)
     except Exception:
         # Reporting may itself fail because storage is unavailable or Python is
         # shutting down. Avoid recursion through logging or the exception hook.
@@ -98,9 +104,16 @@ class DiagnosticLogHandler(logging.Handler):
                 record.funcName == '_run_monitor' and record.msg == 'Capture monitor failed: %s'):
             return
         exc_type = record.exc_info[0] if record.exc_info else None
+        exception = record.exc_info[1] if record.exc_info else None
         tb = record.exc_info[2] if record.exc_info else None
+        status = exception.code if isinstance(exception, HTTPError) else None
+        if type(status) is not int or not 100 <= status <= 599:
+            status = None
+        remote_reason = getattr(exception, 'tracker_observation_reason', None) if status == 409 else None
         _emit('logging_error', exc_type=exc_type, tb=tb,
-              source=os.path.basename(record.pathname), line=record.lineno)
+              source=os.path.basename(record.pathname), line=record.lineno,
+              category='http' if status is not None else 'other', http_status=status,
+              remote_reason=remote_reason)
 
 
 def register_flask_logger(name):

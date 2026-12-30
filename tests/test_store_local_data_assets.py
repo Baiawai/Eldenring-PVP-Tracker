@@ -44,6 +44,12 @@ class StoreLocalDataAssetsTests(unittest.TestCase):
             with self.subTest(asset=name):
                 self.assertIn((name, 'application/locales'), entries)
         self.assertIn(('tessdata', 'application/locales/tessdata'), entries)
+        for folder, font in (('hangul', 'NanumGothic-Regular.ttf'), ('han', 'NotoSansCJKsc-Regular.otf')):
+            with self.subTest(font=font):
+                self.assertIn((folder, 'application/locales/' + folder), entries)
+                directory = ROOT / 'application/locales' / folder
+                self.assertEqual({file.name for file in directory.iterdir()}, {font, 'OFL.txt'})
+                self.assertIn('SIL OPEN FONT LICENSE Version 1.1', (directory / 'OFL.txt').read_text(encoding='utf-8'))
         self.assertIn(('user-country.mmdb', 'application/geoip'), entries)
         self.assertIn(('README.md', 'application/geoip'), entries)
         for name in EXCLUDED_LOCAL_DATA:

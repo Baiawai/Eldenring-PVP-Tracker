@@ -13,6 +13,22 @@ def http(status, headers=None):
 
 
 class NetworkRetryTests(unittest.TestCase):
+    @patch('application.network_retry.time.sleep')
+    def test_respect_maintenance_delay_and_windows_network_errors(self, sleep):
+        reset = OSError()
+        reset.winerror = 10054
+        request = Mock(side_effect=[http(503, {'Retry-After': '8'}), URLError(reset), 'ok'])
+        self.assertEqual(network_retry.execute(request, safe=True), 'ok')
+        self.assertEqual(sleep.call_args_list[0].args[0], 8)
+        self.assertEqual(request.call_count, 3)
+        error = http(503, {'Retry-After': '120'})
+        request = Mock(side_effect=error)
+        with self.assertRaises(HTTPError):
+            network_retry.execute(request, safe=True)
+        request.assert_called_once()
+        self.assertEqual(network_retry.retry_after(error), 120)
+        error.close()
+
     def test_only_explicit_operations_can_be_replayed(self):
         for method, path in [('GET', 'remote:ranking?mode=Arena'), ('POST', 'remote:legacy_events'), ('POST', 'remote:legacy_baseline')]:
             self.assertTrue(network_retry.replay_safe(method, path))

@@ -489,6 +489,132 @@ def check_account_and_loading(browser):
         page.close()
 
 
+def check_switch_account_without_restarting(browser, width=1280, height=800, rtl=False):
+    page = page_for(browser, width, height, rtl)
+    try:
+        page.evaluate('''() => {
+            window.accountA='76561198000000001'; window.accountB='76561198000000002';
+            window.accounts=[window.accountA,window.accountB];
+            window.refreshCalls=[]; window.selectCalls=[]; window.failB=false;
+            window.active={id:'profile-a',account_id:window.accountA};
+            window.makeState=account => ({state:'ready',accounts:window.accounts,account_id:account,
+                snapshot_token:'snapshot-'+account,selected:structuredClone(window.active),
+                requires_selection:false,
+                characters:account===window.accountA
+                    ? [{slot_index:0,name:'Alpha',candidates:[{id:'profile-a',match:'consistent_unverified'}]}]
+                    : [{slot_index:3,name:'Beta',candidates:[]}]});
+            window.state=window.makeState(window.accountA);
+            window.picker=TrackerCharacterSelection.mount({api:{
+                status:async()=>structuredClone(window.state),
+                refresh:async account=>{
+                    window.refreshCalls.push(account);
+                    window.state=window.failB && account===window.accountB
+                        ? {state:'copy_error',accounts:window.accounts,selected:structuredClone(window.active),
+                           requires_selection:false}
+                        : window.makeState(account);
+                    return structuredClone(window.state);
+                },
+                select:async payload=>{
+                    window.selectCalls.push(payload);
+                    window.active={id:'profile-b',account_id:window.accountB};
+                    window.state=window.makeState(window.accountB);
+                    return {success:true,status:structuredClone(window.state)};
+                }
+            }});
+        }''')
+        page.wait_for_function("window.trackerSelectedCharacter?.id === 'profile-a'")
+        page.evaluate('window.picker.open()')
+        account = page.locator('.character-account select')
+        page.wait_for_selector('.character-account select')
+        assert account.input_value() == page.evaluate('window.accountA')
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+        # Browsing the other account changes neither the active profile nor data.
+        account.select_option(page.evaluate('window.accountB'))
+        page.wait_for_function("window.refreshCalls.length === 1 && document.querySelector('.character-card-name')?.textContent === 'Beta'")
+        assert page.locator('.character-card input').count() == 1
+        assert page.evaluate("window.trackerSelectedCharacter?.id") == 'profile-a'
+        assert page.evaluate('window.selectCalls.length') == 0
+        assert not page.locator('.character-card input').is_checked()
+        page.locator('.character-card input').focus()
+        page.keyboard.press('Space')
+        page.wait_for_function("!document.querySelector('.character-dialog-submit').disabled")
+        assert page.evaluate('window.selectCalls.length') == 0
+        page.keyboard.press('Escape')
+        assert page.locator('.character-dialog').is_hidden()
+        assert page.evaluate("window.trackerSelectedCharacter?.id") == 'profile-a'
+        page.evaluate('window.picker.open()')
+        page.wait_for_function("document.querySelector('.character-card-name')?.textContent === 'Beta'")
+
+        # Return to A without confirming B; closing keeps A selected.
+        account.select_option(page.evaluate('window.accountA'))
+        page.wait_for_function("window.refreshCalls.length === 2 && document.querySelector('.character-card-name')?.textContent === 'Alpha'")
+        assert page.evaluate("window.trackerSelectedCharacter?.id") == 'profile-a'
+        assert page.evaluate('window.selectCalls.length') == 0
+        page.locator('.character-dialog-actions button').nth(1).click()
+        assert page.locator('.character-dialog').is_hidden()
+        page.evaluate('window.picker.open()')
+        page.wait_for_selector('.character-account select')
+
+        # An unreadable B must leave an accessible account choice for recovery.
+        page.evaluate('window.failB=true')
+        account.select_option(page.evaluate('window.accountB'))
+        page.wait_for_function("window.refreshCalls.length === 3 && window.state.state === 'copy_error'")
+        assert page.locator('.character-card').count() == 0
+        assert page.evaluate("window.trackerSelectedCharacter?.id") == 'profile-a'
+        assert page.evaluate('window.selectCalls.length') == 0
+        assert account.is_visible()
+        account.select_option(page.evaluate('window.accountA'))
+        page.wait_for_function("window.refreshCalls.length === 4 && document.querySelector('.character-card-name')?.textContent === 'Alpha'")
+
+        # Only an explicit confirmation selects B with B's snapshot and slot.
+        page.evaluate('window.failB=false')
+        account.select_option(page.evaluate('window.accountB'))
+        page.wait_for_function("window.refreshCalls.length === 5 && document.querySelector('.character-card-name')?.textContent === 'Beta'")
+        page.locator('.character-card input').focus()
+        page.keyboard.press('Space')
+        page.locator('.character-dialog-submit').click()
+        page.wait_for_function('window.selectCalls.length === 1')
+        assert page.evaluate('window.selectCalls[0]') == {
+            'account_id':'76561198000000002', 'slot_index':3, 'existing_id':None,
+            'confirm_ambiguous':False, 'associate_legacy':False,
+            'snapshot_token':'snapshot-76561198000000002'}
+        page.wait_for_function("window.trackerSelectedCharacter?.id === 'profile-b'")
+    finally:
+        page.close()
+
+
+def check_account_preview_does_not_force_dialog(browser):
+    page = page_for(browser)
+    try:
+        # A fresh UI can receive a B preview while A remains the valid active profile.
+        page.evaluate('''() => {
+            window.selectCalls=[];
+            window.state={state:'ready',accounts:['76561198000000001','76561198000000002'],
+                account_id:'76561198000000002',snapshot_token:'snapshot-b',
+                selected:{id:'profile-a',account_id:'76561198000000001'},
+                requires_selection:false,legacy_association_required:false,
+                characters:[{slot_index:3,name:'Beta',candidates:[]}]};
+            window.picker=TrackerCharacterSelection.mount({api:{
+                status:async()=>structuredClone(window.state),
+                select:async payload=>{window.selectCalls.push(payload);return {success:true};}
+            }});
+        }''')
+        page.wait_for_function("window.trackerSelectedCharacter?.id === 'profile-a'")
+        assert page.locator('.character-dialog').is_hidden()
+        assert not page.evaluate('window.picker.requiresSelection()')
+        assert page.evaluate('window.selectCalls.length') == 0
+        page.evaluate('window.picker.open()')
+        page.wait_for_function("document.querySelector('.character-card-name')?.textContent === 'Beta'")
+        assert page.locator('.character-dialog').is_visible()
+        assert page.locator('.character-account select').input_value() == '76561198000000002'
+        assert not page.locator('.character-card input').is_checked()
+        assert page.evaluate("window.trackerSelectedCharacter?.id") == 'profile-a'
+        assert page.evaluate('window.selectCalls.length') == 0
+    finally:
+        page.close()
+
+
 def main():
     packs = json.loads(read('application/locales/ui_packs.json'))
     for language, pack in packs.items():
@@ -513,6 +639,9 @@ def main():
             for width, height in ((1280,720), (390,844), (320,360)):
                 check_empty_slots(browser, width, height)
             check_account_and_loading(browser)
+            check_switch_account_without_restarting(browser)
+            check_switch_account_without_restarting(browser, 390, 844, True)
+            check_account_preview_does_not_force_dialog(browser)
         finally:
             browser.close()
     print('Character picker: previews, races, identity, lock and responsive layout verified.')

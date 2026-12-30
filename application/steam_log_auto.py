@@ -118,7 +118,14 @@ def steam_session():
             pid = int(winreg.QueryValueEx(key, 'pid')[0])
         if pid <= 0 or not executable.is_file():
             return None
-        handle = win32api.OpenProcess(win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        try:
+            handle = win32api.OpenProcess(win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        except pywintypes.error as error:
+            # Steam may have exited after publishing its PID. On the next
+            # poll read the registry again and verify the replacement process.
+            if error.winerror == 87:
+                return None
+            raise
         try:
             buffer = ctypes.create_unicode_buffer(32768)
             size = ctypes.c_ulong(len(buffer))

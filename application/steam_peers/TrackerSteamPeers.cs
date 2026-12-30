@@ -178,29 +178,58 @@ class TrackerSteamPeers {
         }, ShutdownElevated, advanced));
         inputThread.IsBackground = true;
         inputThread.Start();
-        string pingMode = "admin_required";
-        if (advanced) {
-            lock (pingLifecycle) {
-                if (pingShutdown) return;
-                try { TracePing("before_etw"); ETWPingMonitor.Start(); TracePing("after_etw"); pingMode = "active"; }
-                catch (Exception error) {
-                    pingMode = "unavailable";
-                    // Fixed stage and numeric HRESULT only: never emit an
-                    // exception message, path, address or player identifier.
-                    Emit(new { type="ping_diagnostic", stage="etw_start", code=unchecked((uint)error.HResult) });
-                }
-            }
-        }
         Environment.SetEnvironmentVariable("SteamAppId", "1245620");
         try {
-            TracePing("before_steam_init");
-            bool steamReady = SteamAPI.Init();
-            TracePing("after_steam_init");
-            if (!steamReady) { Emit(new { status="steam_unavailable" }); return; }
+            using (var parent = Process.GetProcessById(Int32.Parse(args[1]))) {
+                bool firstGame = true;
+                while (!parent.HasExited) {
+                    if (advanced) {
+                        lock (pingLifecycle) {
+                            if (pingShutdown) return;
+                            try { TracePing("before_etw"); ETWPingMonitor.Start(); TracePing("after_etw"); }
+                            catch (Exception error) {
+                                Emit(new { type="ping_diagnostic", stage="etw_start", code=unchecked((uint)error.HResult) });
+                                return;
+                            }
+                        }
+                    }
+                    if (!TrackGame(parent, args, advanced, firstGame)) return;
+                    if (advanced) {
+                        lock (pingLifecycle) { ETWPingMonitor.Stop(); }
+                        registered.Clear();
+                        candidates.Clear();
+                        lobbyOwners.Clear();
+                        reportedEventThreadState = null;
+                    }
+                    Emit(new { status="game_closed" });
+                    if (!advanced) return;
+                    // Steam must be shut down before waiting, otherwise the
+                    // helper can keep the game marked as running in Steam.
+                    firstGame = false;
+                    while (!parent.WaitForExit(2000)) {
+                        if (HasGameProcessAndDispose(Process.GetProcessesByName("eldenring"))) break;
+                        Emit(new { status="game_closed" });
+                    }
+                }
+            }
+        } catch (Exception) { try { Emit(new { status="helper_error" }); } catch (Exception) { } }
+        finally {
+            lock (pingLifecycle) {
+                if (ETWPingMonitor.Running) ETWPingMonitor.Stop();
+            }
+        }
+    }
+
+    static bool TrackGame(Process parent, string[] args, bool advanced, bool firstGame) {
+        string pingMode = advanced ? "active" : "admin_required";
+        TracePing("before_steam_init");
+        bool steamReady = SteamAPI.Init();
+        TracePing("after_steam_init");
+        if (!steamReady) { Emit(new { status="steam_unavailable" }); return false; }
+        try {
             Emit(new { status="waiting_log" });
-            var parent = Process.GetProcessById(Int32.Parse(args[1]));
             var seedCandidates = new List<ulong>();
-            if (args.Length == 4) {
+            if (firstGame && args.Length == 4) {
                 foreach (string token in args[3].Split(',')) {
                     ulong seed;
                     if (UInt64.TryParse(token, out seed) && seed >= 0x0110000100000000UL) seedCandidates.Add(seed);
@@ -349,11 +378,16 @@ class TrackerSteamPeers {
                                 steamFriend = SteamFriends.GetFriendRelationship(sid) == EFriendRelationship.k_EFriendRelationshipFriend;
                         } catch (Exception) { /* An unavailable relationship is not a negative result. */ }
                         finally { TracePing("after_relationship"); }
-                        int? ping = connected && realtime.m_nPing >= 0 ? (int?)realtime.m_nPing : null;
-                        double? averagePing = null, jitter = null, quality = null;
+                        // A connecting session can still have zero-initialized statistics.
+                        int? ping = established && realtime.m_nPing >= 0 ? (int?)realtime.m_nPing : null;
+                        int? pingSample = null;
+                        double? averagePing = null, jitter = null, quality = null, remoteQuality = null;
                         if (established && !Single.IsNaN(realtime.m_flConnectionQualityLocal) &&
                             realtime.m_flConnectionQualityLocal >= 0 && realtime.m_flConnectionQualityLocal <= 1)
                             quality = realtime.m_flConnectionQualityLocal;
+                        if (established && realtime.m_flConnectionQualityRemote >= 0 &&
+                            realtime.m_flConnectionQualityRemote <= 1)
+                            remoteQuality = realtime.m_flConnectionQualityRemote;
                         string address = null;
                         if (old && legacy.m_nRemoteIP != 0) address = new IPAddress(BitConverter.GetBytes(legacy.m_nRemoteIP).Reverse().ToArray()).ToString();
                         if (!advanced && privateEndpointsEnabled && old) {
@@ -370,10 +404,14 @@ class TrackerSteamPeers {
                                 finally { TracePing("after_etw_register"); }
                             }
                             double measured;
+                            int sample;
                             TracePing("before_etw_get_ping");
-                            try { measured = ETWPingMonitor.GetPing(netId); }
+                            try { measured = ETWPingMonitor.GetPing(netId, out sample); }
                             finally { TracePing("after_etw_get_ping"); }
-                            if (measured >= 0 && measured < 60000) ping = (int)Math.Round(measured);
+                            if (measured >= 0 && measured < 60000) {
+                                ping = (int)Math.Round(measured);
+                                pingSample = sample;
+                            }
                             double average, spread;
                             bool gotStatistics;
                             TracePing("before_etw_statistics");
@@ -389,7 +427,8 @@ class TrackerSteamPeers {
                         try { avatarPng = SelectLiveAvatar(advanced, () => AvatarUpdate(sid, id, DateTime.UtcNow)); }
                         finally { TracePing("after_avatar"); }
                         peers.Add(new { id=id.ToString(), name=String.IsNullOrWhiteSpace(name) ? id.ToString() : name, ping=ping,
-                            average_ping=averagePing, jitter=jitter, quality=quality, avatar_png=avatarPng, steam_friend=steamFriend,
+                            ping_sample=pingSample, average_ping=averagePing, jitter=jitter, quality=quality,
+                            remote_quality=remoteQuality, avatar_png=avatarPng, steam_friend=steamFriend,
                             ip=address, relay=old && legacy.m_bUsingRelay != 0, lobby_owner=(lobbyOwner != 0 && lobbyOwner == id) });
                     } else if ((DateTime.UtcNow - candidates[id]).TotalSeconds > 5) candidates.Remove(id);
                 }
@@ -424,12 +463,9 @@ class TrackerSteamPeers {
                 TracePing("after_emit");
                 Thread.Sleep(1000);
             }
-            TracePing("before_shutdown"); SteamAPI.Shutdown(); TracePing("after_shutdown"); Emit(new { status="game_closed" });
-        } catch (Exception) { try { Emit(new { status="helper_error" }); } catch (Exception) { } }
-        finally {
-            lock (pingLifecycle) {
-                if (ETWPingMonitor.Running) ETWPingMonitor.Stop();
-            }
+            return true;
+        } finally {
+            TracePing("before_shutdown"); SteamAPI.Shutdown(); TracePing("after_shutdown");
         }
     }
 }

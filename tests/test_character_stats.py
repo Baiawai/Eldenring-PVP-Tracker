@@ -40,6 +40,26 @@ class CharacterStatsTests(unittest.TestCase):
         self.db.rollback()
         self.assertEqual(stats.snapshot(self.db, self.ident)['Arena']['combats'], 1)
 
+    def test_only_a_repeated_same_character_arena_start_can_resume(self):
+        begin = (0, 0, 0, 1, 0, 0, 1, 0, 0)
+        self.begin()
+        stats.record_delta(self.db, self.ident, 'Arena', begin)
+        self.db.commit()
+        self.begin()
+        with self.assertRaises(stats.ArenaMatchAlreadyActive):
+            stats.record_delta(self.db, self.ident, 'Arena', begin)
+        self.db.rollback()
+        self.begin()
+        with self.assertRaisesRegex(ValueError, 'character_match_active') as conflict:
+            stats.record_delta(self.db, self.other, 'Arena', begin)
+        self.assertNotIsInstance(conflict.exception, stats.ArenaMatchAlreadyActive)
+        self.db.rollback()
+        self.begin()
+        stats.record_delta(self.db, self.ident, 'Arena', (1, 0, 0, 0, 0, 0, 0, 0, 0))
+        self.db.commit()
+        arena = stats.snapshot(self.db, self.ident)['Arena']
+        self.assertEqual((arena['combats'], arena['victory']), (1, 1))
+
     def test_last_played_mode_tracks_confirmed_starts_per_character_atomically(self):
         self.assertIsNone(stats.last_played_mode(self.db, self.ident))
         self.begin()

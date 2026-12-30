@@ -27,6 +27,10 @@ FIELDS = {
     'show_ping': '.steam-peer-ping',
     'show_ping_average': '.steam-peer-ping-detail',
     'show_jitter': '.steam-peer-jitter',
+    'show_latency_risk': '.steam-peer-latency-risk',
+    'show_stability': '.steam-peer-stability',
+    'show_ping_spikes': '.steam-peer-ping-spikes',
+    'show_packet_delivery': '.steam-peer-packet-delivery',
     'show_duration': '.steam-peer-duration',
     'show_player_stats': '.steam-peer-encounters',
 }
@@ -73,6 +77,7 @@ def run(browser, base, width, height):
     context.route('**/*', restrict)
     peer_id = '76561198000000001'
     peer = {'id': peer_id, 'name': 'Player Test', 'ping': 42, 'average_ping': 47,
+            'network': {'risk': 1, 'stability': 1, 'spikes': 1, 'samples': 10, 'delivery': 98.5},
             'jitter': 4, 'quality': .93, 'connected_seconds': 123, 'avatar_available': False,
             'country_code': 'FR', 'role': 'hunter', 'tracker_member': True, 'encounters': 8}
     calls = {'profile': [], 'peer': dict(peer)}
@@ -148,6 +153,10 @@ def run(browser, base, width, height):
             ('.steam-peer-duration', 'Connexion : 00:02:03'),
             ('.steam-peer-ping-detail', 'Ping moyen : 47 ms'),
             ('.steam-peer-jitter', 'Variation du ping : 4 ms'),
+            ('.steam-peer-latency-risk', 'Risque de latence · Modéré'),
+            ('.steam-peer-stability', 'Stabilité · Variable'),
+            ('.steam-peer-ping-spikes', 'Pics de latence · 1/10'),
+            ('.steam-peer-packet-delivery', 'Paquets reçus dans l’ordre · 98,5 %'),
             ('.steam-peer-encounters', 'Nombre de rencontres : 8'),
             ('.steam-peer-country', 'France'),
         ]
@@ -160,8 +169,14 @@ def run(browser, base, width, height):
                 const words = ELDEN_UI_PACKS[language]?.modern || {
                     hunter:'Chasseur', tracker_user_badge:'Utilisateur du tracker', steam_peer_duration:'Connexion',
                     steam_peer_ping_average:'Ping moyen', steam_peer_jitter:'Variation du ping',
+                    network_risk:'Risque de latence', network_risk_1:'Modéré', network_stability:'Stabilité',
+                    network_stability_1:'Variable', network_spikes:'Pics de latence', network_delivery:'Paquets reçus dans l’ordre',
                     overlay_encounter_count:'Nombre de rencontres'};
                 return {'.steam-peer-tracker-user':words.tracker_user_badge,
+                    '.steam-peer-latency-risk':words.network_risk + ' · ' + words.network_risk_1,
+                    '.steam-peer-stability':words.network_stability + ' · ' + words.network_stability_1,
+                    '.steam-peer-ping-spikes':words.network_spikes + ' · 1/10',
+                    '.steam-peer-packet-delivery':words.network_delivery + ' · ' + (98.5).toLocaleString(document.documentElement.lang) + ' %',
                     '.steam-peer-duration':words.steam_peer_duration + ' : 00:02:03',
                     '.steam-peer-ping-detail':words.steam_peer_ping_average + ' : 47 ms',
                     '.steam-peer-jitter':words.steam_peer_jitter + ' : 4 ms',
@@ -273,6 +288,7 @@ def run(browser, base, width, height):
         # An unavailable observation must never fabricate values. Role is
         # omitted and the encounter count indicates it is unavailable.
         calls['peer'] = {'id': peer_id, 'name': 'Player Test', 'ping': None,
+                         'network': {'samples': 0, 'risk': None, 'stability': None, 'spikes': None, 'delivery': None},
                          'average_ping': None, 'jitter': None, 'quality': None,
                          'connected_seconds': None, 'avatar_available': False, 'country_code': None}
         page.reload(wait_until='load')
@@ -280,6 +296,9 @@ def run(browser, base, width, height):
         page.wait_for_function("() => !document.querySelector('#overlay_custom_show_avatars').disabled")
         card = page.locator('.steam-peer-item').first
         assert card.get_attribute('data-peer-role') is None
+        assert card.locator('.steam-peer-latency-risk').get_attribute('data-level') == 'unknown'
+        for field in ('show_stability', 'show_ping_spikes', 'show_packet_delivery'):
+            assert not field_is_visible(card, FIELDS[field])
         assert not field_is_visible(card, FIELDS['show_tracker_user'])
         assert card.locator('.steam-peer-rank').count() == 0
         assert card.locator('.steam-peer-quality').count() == 0

@@ -92,6 +92,26 @@ class ErrorReportsTests(unittest.TestCase):
         self.assertTrue(all(any('fallback=' + value in item for item in details)
                             for value in ('screen', 'failed', 'waiting')))
 
+    def test_helper_timeout_phases_remain_distinct_and_old_report_still_works(self):
+        for phase in ('snapshot', 'shutdown', 'snapshot', None):
+            detail = 'diagnostic=steam_helper:timeout' + (' helper_phase=' + phase if phase else '')
+            error_reports._enqueue(error_reports._payload('steam_status', 'timeout', RuntimeError(detail)))
+        with closing(sqlite3.connect(self.path)) as db:
+            details = [json.loads(row[0])['details'] for row in db.execute('SELECT payload FROM pending')]
+        self.assertEqual(len(details), 3)
+        self.assertTrue(any('helper_phase=snapshot' in detail for detail in details))
+        self.assertTrue(any('helper_phase=shutdown' in detail for detail in details))
+        self.assertTrue(any(detail == 'RuntimeError: diagnostic=steam_helper:timeout' for detail in details))
+
+    def test_scoped_http_conflict_reasons_keep_distinct_diagnostic_reports(self):
+        for reason in ('participation_changed', 'observation_consent_unavailable', 'participation_changed'):
+            message = 'diagnostic=application:logging_error exception=HTTPError remote_reason=' + reason
+            error_reports._enqueue(error_reports._payload('application', 'http', RuntimeError(message), 409))
+        with closing(sqlite3.connect(self.path)) as db:
+            rows = db.execute('SELECT payload FROM pending').fetchall()
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(json.loads(row[0])['http_status'] == 409 for row in rows))
+
     def test_queue_is_bounded(self):
         for status in range(100, 100 + error_reports.MAX_PENDING + 5):
             error_reports._enqueue(error_reports._payload('steam_login', 'http', status=status))

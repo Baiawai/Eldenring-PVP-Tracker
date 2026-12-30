@@ -51,6 +51,14 @@ class LocalDiagnosticTests(unittest.TestCase):
         self.assertEqual((stage, category), ('application', 'browser'))
         self.assertEqual(str(detail), 'diagnostic=browser:uncaught source=app.js line=123 exception=ReferenceError')
 
+    def test_lock_contention_keeps_its_bounded_exception_type(self):
+        self.assertTrue(error_log.record_diagnostic(
+            'application', 'logging_error', source='steam_history.py', line=210,
+            exception='BlockingIOError'))
+        detail = str(self.report.call_args.args[2])
+        self.assertIn('source=steam_history.py line=210 exception=BlockingIOError', detail)
+        self.assertIn('exception=BlockingIOError', self.log.read_text(encoding='utf-8'))
+
     def test_untrusted_fields_cannot_enter_either_destination(self):
         self.assertTrue(error_log.record_diagnostic(
             'application', 'thread_exception', category='secret player name',
@@ -67,6 +75,35 @@ class LocalDiagnosticTests(unittest.TestCase):
         self.assertFalse(error_log.record_diagnostic('browser', 'private name'))
         self.assertEqual(self.report.call_count, 1)
 
+    def test_http_status_is_bounded_and_distinguishes_reports(self):
+        for status in (409, 503):
+            self.assertTrue(error_log.record_diagnostic(
+                'application', 'logging_error', category='http',
+                source='online_leaderboard.py', line=574, exception='HTTPError',
+                http_status=status))
+        self.assertEqual([call.args[3] for call in self.report.call_args_list], [409, 503])
+        for status in (True, 600, 'private'):
+            error_log._DIAGNOSTIC_RECENT.clear()
+            self.assertTrue(error_log.record_diagnostic(
+                'application', 'logging_error', category='http',
+                exception='HTTPError', http_status=status))
+            self.assertEqual(len(self.report.call_args.args), 3)
+        self.assertNotIn('private', self.log.read_text(encoding='utf-8'))
+
+    def test_http_remote_reason_accepts_only_fixed_409_observation_labels(self):
+        self.assertTrue(error_log.record_diagnostic(
+            'application', 'logging_error', category='http', exception='HTTPError',
+            http_status=409, remote_reason='observation_consent_unavailable'))
+        call = self.report.call_args.args
+        self.assertEqual(call[3], 409)
+        self.assertIn('remote_reason=observation_consent_unavailable', str(call[2]))
+        for reason, status in (('private-user', 409), ('participation_changed', 503)):
+            self.assertTrue(error_log.record_diagnostic(
+                'application', 'logging_error', category='http', exception='HTTPError',
+                http_status=status, remote_reason=reason))
+            self.assertNotIn('remote_reason=', str(self.report.call_args.args[2]))
+        self.assertNotIn('private-user', self.log.read_text(encoding='utf-8'))
+
     def test_capture_fallback_is_bounded_and_never_accepts_arbitrary_text(self):
         self.assertTrue(error_log.record_diagnostic('capture_wgc', 'blank_frame', fallback='screen'))
         self.assertEqual(str(self.report.call_args.args[2]), 'diagnostic=capture_wgc:blank_frame fallback=screen')
@@ -75,6 +112,20 @@ class LocalDiagnosticTests(unittest.TestCase):
         self.assertNotIn('private user', str(self.report.call_args.args[2]))
         self.assertTrue(error_log.record_diagnostic('capture_ocr', 'failed', fallback='screen'))
         self.assertNotIn('fallback=', str(self.report.call_args.args[2]))
+
+    def test_helper_timeout_phase_is_bounded_and_distinguishes_reports(self):
+        for phase in ('snapshot', 'shutdown'):
+            self.assertTrue(error_log.record_diagnostic(
+                'steam_helper', 'timeout', category='timeout', helper_phase=phase))
+            self.assertIn('helper_phase=' + phase, str(self.report.call_args.args[2]))
+        self.assertEqual(self.report.call_count, 2)
+        self.assertTrue(error_log.record_diagnostic(
+            'steam_helper', 'timeout', category='timeout', helper_phase='private-user'))
+        self.assertNotIn('helper_phase=', str(self.report.call_args.args[2]))
+        self.assertNotIn('private-user', self.log.read_text(encoding='utf-8'))
+        self.assertTrue(error_log.record_diagnostic(
+            'steam_helper', 'failed', helper_phase='snapshot'))
+        self.assertNotIn('helper_phase=', str(self.report.call_args.args[2]))
 
     def test_repeated_and_concurrent_events_are_bounded(self):
         def emit(_):

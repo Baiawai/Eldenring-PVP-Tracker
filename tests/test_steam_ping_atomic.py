@@ -342,6 +342,23 @@ class PingAtomicWorkerTests(unittest.TestCase):
         self.assertGreaterEqual(len(calls), 4)
         self.assertEqual(self.read(ident)['average_ping_ms'], 27)
 
+    def test_busy_character_selection_defers_and_writes_the_same_measurement(self):
+        session = self.begin()
+        ident = session['participants'][A]['id']
+        pending = threading.Event()
+        original = self.history._defer_ping
+        def deferred(task):
+            result = original(task)
+            pending.set()
+            return result
+        with patch.object(self.history, '_defer_ping', side_effect=deferred):
+            with self.online._CHARACTER_SELECTION_LOCK:
+                self.observe(self.peer(A, 27), self.peer(B, None))
+                self.assertTrue(pending.wait(3))
+                self.assertNotIn('average_ping_ms', self.read(ident))
+            self.assertTrue(self.history.flush_pending_peer_pings(timeout=5))
+        self.assertEqual(self.read(ident)['average_ping_ms'], 27)
+
     def test_full_queue_is_deferred_and_flushed(self):
         session = self.begin()
         ident = session['participants'][A]['id']

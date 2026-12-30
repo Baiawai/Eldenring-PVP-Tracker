@@ -13,7 +13,7 @@ _MAX_ENTRIES = 25
 _DATE = r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}'
 _LINE = re.compile(r'^(' + _DATE + r') - ([^\r\n]{1,500})$')
 _NUMBER = re.compile(r'^[0-9]{1,10}$')
-_FIELDS = frozenset(('source', 'line', 'exception', 'winerror', 'fallback'))
+_FIELDS = frozenset(('source', 'line', 'exception', 'winerror', 'fallback', 'remote_reason', 'helper_phase'))
 _STATES = frozenset(('loading', 'ready', 'account_selection_required', 'no_save',
                      'copy_error', 'unsupported_save', 'error', 'stale_snapshot'))
 _CHARACTER_STAGES = frozenset(('accounts', 'snapshot', 'read_save', 'parse_save', 'profile', 'status'))
@@ -50,9 +50,15 @@ def _safe_diagnostic(detail):
             return False
         if 'exception' in values and values['exception'] not in error_log._DIAGNOSTIC_EXCEPTIONS:
             return False
+        if 'remote_reason' in values and (parts != ['application', 'logging_error'] or
+                values.get('exception') != 'HTTPError' or values['remote_reason'] not in error_log.OBSERVATION_HTTP_REASONS):
+            return False
         if 'winerror' in values and not _safe_integer(values['winerror'], 0, 0xffffffff):
             return False
         if 'fallback' in values and (parts[0] != 'capture_wgc' or values['fallback'] not in ('screen', 'failed', 'waiting')):
+            return False
+        if 'helper_phase' in values and (parts != ['steam_helper', 'timeout'] or
+                values['helper_phase'] not in ('snapshot', 'shutdown')):
             return False
         return True
     if pairs[0][0] == 'stage' and set(values) <= {'stage', 'reason', 'sqlite_code'}:
