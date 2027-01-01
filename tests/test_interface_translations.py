@@ -8,6 +8,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 class InterfaceTranslationTests(unittest.TestCase):
+    def test_participation_copy_messages_in_every_language(self):
+        packs = json.loads((ROOT / 'application/locales/ui_packs.json').read_text(encoding='utf-8'))
+        for language, pack in packs.items():
+            with self.subTest(language=language):
+                labels = pack['modern']
+                self.assertTrue(labels['online_diagnostic_copy'].strip())
+                self.assertTrue(labels['online_diagnostic_unavailable'].strip())
+                for key in ('online_diagnostic_copied', 'online_diagnostic_manual'):
+                    self.assertIn('Steam', labels[key])
+                    self.assertIn('+V', labels[key])
+                self.assertIn('+C', labels['online_diagnostic_manual'])
+
     def test_consent_stop_notice_only_confirms_that_tracking_stopped(self):
         # Stopping cancels the active session but does not guarantee that a
         # neutral encounter or result was saved. Keep every locale factual.
@@ -81,6 +93,7 @@ class InterfaceTranslationTests(unittest.TestCase):
                 self.assertIn('Start', modern['faq_a_01'])
                 self.assertIn('OCR', modern['faq_a_04'])
                 self.assertIn('Steam', modern['faq_a_16'])
+                self.assertIn(modern['online_diagnostic_copy'], modern['faq_a_18'])
                 self.assertFalse(any(mark in modern['faq_a_16'] for mark in ('?', '؟', '？')))
                 for key in ('faq_a_04', 'faq_a_06'):
                     self.assertIn(modern['settings_tab_capture'].casefold(), modern[key].casefold(), key)

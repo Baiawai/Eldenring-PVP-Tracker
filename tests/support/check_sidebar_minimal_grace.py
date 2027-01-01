@@ -100,7 +100,12 @@ def check(page, width, height):
     page.evaluate("document.body.classList.remove('profile-sidebar-open')")
     page.wait_for_timeout(600)
     page.locator('.onboarding-card').evaluate('node => node.hidden = false')
-    page.evaluate("document.body.classList.add('profile-sidebar-open')")
+    # Reopening during the closing transition must allow immediate keyboard focus.
+    assert page.locator('.onboarding-card').evaluate('''node => {
+        document.body.classList.add('profile-sidebar-open');
+        node.focus();
+        return document.activeElement === node;
+    }''')
     page.wait_for_function("document.getElementById('profile_sidebar').classList.contains('sidebar-has-notice')")
     assert page.locator('.sidebar-scoreboard').is_hidden()
     page.locator('.onboarding-card').evaluate('node => node.hidden = true')
@@ -116,10 +121,33 @@ def check(page, width, height):
     # The decorative edge was removed from the sidebar.
     assert page.locator('.profile-sidebar').evaluate("node => getComputedStyle(node, '::before').content") == 'none'
     assert page.locator('.sidebar-drawer-rate-heading strong').text_content() == '50 %'
-    assert page.locator('.sidebar-drawer-rate-track').get_attribute('aria-valuenow') == '50'
+    chart = page.locator('.sidebar-drawer-rate-track')
+    header = page.locator('.profile-card-header')
+    scene = "node => getComputedStyle(node, '::before').backgroundImage"
+    assert 'pvp-duel.webp' in header.evaluate(scene)
+    assert chart.get_attribute('aria-valuenow') == '50'
+    assert chart.evaluate("n => getComputedStyle(n).backgroundImage.startsWith('conic-gradient')")
+    assert chart.evaluate("n => [n.style.getPropertyValue('--win-end'), n.style.getPropertyValue('--loss-end')]") == ['50%', '75%']
+    assert abs(chart.bounding_box()['width'] - chart.bounding_box()['height']) < 1
     page.evaluate("window.detected_stats_mode='Defense'; document.getElementById('sidebar_mode').textContent='Défense'")
     page.wait_for_function("document.querySelector('.sidebar-drawer-rate-track').getAttribute('aria-valuenow') === '66.67'")
     assert page.locator('.sidebar-drawer-mode #sidebar_mode').text_content() == 'Défense'
+    assert 'pvp-rings.png' in header.evaluate(scene)
+    assert chart.evaluate("n => n.style.getPropertyValue('--loss-end')") == '100%'
+    assert page.locator('.egality_count').is_hidden()
+    page.evaluate("window.detected_stats_mode='Invasion'; document.getElementById('sidebar_mode').textContent='Invasions'")
+    assert 'pvp-hall.png' in header.evaluate(scene)
+    assert page.locator('.egality_count').is_hidden()
+    page.evaluate("document.querySelector('.victory_count').textContent='0'")
+    assert chart.get_attribute('aria-valuenow') == '0'
+    page.evaluate("document.querySelector('.defeat_count').textContent='0'")
+    assert chart.get_attribute('aria-valuenow') is None
+    assert chart.evaluate("n => getComputedStyle(n).backgroundImage") == 'none'
+    assert page.locator('.sidebar-drawer-rate-heading strong').text_content() == '—'
+    page.evaluate("window.detected_stats_mode='Arena'; document.getElementById('sidebar_mode').textContent='Arène'")
+    assert page.locator('.egality_count').is_visible()
+    assert chart.get_attribute('aria-valuenow') == '0'  # One draw, no wins or losses
+    assert chart.evaluate("n => n.style.getPropertyValue('--loss-end')") == '0%'
     page.evaluate("document.querySelector('.sidebar-scoreboard .victory_count').textContent='—'")
     page.wait_for_function("!document.querySelector('.sidebar-drawer-rate-track').hasAttribute('aria-valuenow')")
     page.evaluate("document.querySelector('.sidebar-scoreboard .combats_count').textContent='9'; document.querySelector('.sidebar-profile-name').textContent='Autre joueur'; document.querySelector('.sidebar-last').hidden=false")
@@ -198,6 +226,7 @@ def check_fight_count_race(page):
 
 def check_dominance(page):
     page.set_content(HTML)
+    page.add_style_tag(content=contents('static/sidebar-minimal-grace.css'))
     page.evaluate('''() => {
         window.uiT = (key, fallback) => fallback;
         window.trackerSelectedCharacter = {id:'first'};
@@ -210,6 +239,8 @@ def check_dominance(page):
     page.add_script_tag(content=contents('static/sidebar-minimal-grace.js'))
     section = page.locator('.sidebar-drawer-accordion').nth(3)
     values = section.locator('.sidebar-drawer-info-row strong')
+    bar = section.locator('.sidebar-dominance-bar')
+    assert bar.is_hidden()
     section.locator('summary').click()
     assert section.locator('p').count() == 0
     page.wait_for_function('pendingDominance.length === 1')
@@ -220,6 +251,8 @@ def check_dominance(page):
     page.wait_for_function("document.querySelectorAll('.sidebar-drawer-accordion')[3].querySelector('strong').textContent === '4'")
     page.evaluate("completeDominance(0, {character_id:'first', dominated:9, dominant:9})")
     assert values.all_text_contents() == ['4', '2']
+    assert bar.is_visible()
+    assert round(bar.evaluate("n => parseFloat(n.style.getPropertyValue('--dominated-share'))"), 2) == 66.67
     page.locator('.victory_count').evaluate("node => node.textContent = '3'")
     page.wait_for_function('pendingDominance.length === 3')
     page.evaluate("completeDominance(2, {character_id:'second', dominated:5, dominant:1})")
@@ -230,17 +263,26 @@ def check_dominance(page):
     page.evaluate("completeDominance(3, {character_id:'first', dominated:8, dominant:8})")
     page.wait_for_function("document.querySelectorAll('.sidebar-drawer-accordion')[3].querySelector('strong').textContent === 'Indisponible'")
     assert values.all_text_contents() == ['Indisponible', 'Indisponible']
+    assert bar.is_hidden()
+    assert not bar.evaluate("n => n.style.getPropertyValue('--dominated-share')")
     page.evaluate("dominanceAjaxHandler(null, {responseJSON:{sightings_revision:3}}, {url:'/interval'})")
     page.evaluate("dominanceAjaxHandler(null, {responseJSON:{sightings_revision:4}}, {url:'/interval'})")
     page.wait_for_function('pendingDominance.length === 5')
     page.evaluate("completeDominance(4, {character_id:'second', dominated:6, dominant:1})")
     page.wait_for_function("document.querySelectorAll('.sidebar-drawer-accordion')[3].querySelector('strong').textContent === '6'")
+    assert bar.is_visible()
+    page.evaluate("window.dispatchEvent(new CustomEvent('tracker-character-selection', {detail:{id:'third'}}))")
+    assert bar.is_hidden()
+    page.wait_for_function('pendingDominance.length === 6')
+    page.evaluate("completeDominance(5, {character_id:'third', dominated:0, dominant:0})")
+    assert values.all_text_contents() == ['0', '0']
+    assert bar.is_hidden()
 
 
 def main():
     packs = json.loads(contents('application/locales/ui_packs.json'))
     keys = ('sidebar_character_class', 'sidebar_main_weapon', 'sidebar_technical_details',
-            'sidebar_dominance', 'sidebar_dominated_opponents', 'sidebar_dominant_opponents')
+            'sidebar_dominance', 'sidebar_dominated_opponents', 'sidebar_dominant_opponents', 'opponent')
     for language, pack in packs.items():
         assert all(pack['modern'].get(key, '').strip() for key in keys), language
     with sync_playwright() as playwright:

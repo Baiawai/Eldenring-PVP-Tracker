@@ -40,7 +40,10 @@ with sync_playwright() as playwright:
                 return
             selected = [player for player in players if query.get('q', [''])[0] in player['name']]
             batch = selected[offset:offset + 30]
+            wins = sum(p['victories'] for p in selected)
             route.fulfill(json={'players': batch, 'snapshot': str(state['version']),
+                                'summary': dict(count=len(selected), victories=wins, defeats=0, draws=0,
+                                                activity_modes={'Arena': wins}), 'countries': [],
                                 'next_offset': offset + len(batch), 'has_more': offset + len(batch) < len(selected),
                                 'count': len(players), 'filtered_count': len(selected), 'victories': len(players),
                                 'defeats': 0, 'unnamed_captures': 0, 'has_steam': False,
@@ -95,12 +98,15 @@ with sync_playwright() as playwright:
     # page leaves the complete visible view intact, and the next update retries.
     hold_refresh()
     state['fail_offset'] = 30
+    players[-1] = {**players[-1], 'total': 4, 'victories': 4}
     page.evaluate("$(document).trigger('ajaxSuccess', [{}, {url: '/capture'}])")
     page.wait_for_function('window.refreshHeld')
     assert page.locator('#players_list .player-card').count() == 60
     page.evaluate('window.releaseRefresh()')
     page.wait_for_timeout(500)
     assert state['fail_offset'] is None
+    assert page.locator('#players_victories').inner_text() == '90'
+    assert page.locator('.players-mode-bars strong').inner_text() == '90'
     assert page.locator('#players_list .player-card').count() == 60
     assert page.evaluate("window.firstCard === document.querySelector('#players_list .player-card')")
     assert abs(page.locator('.players-list-scroll').evaluate('(node) => node.scrollTop') - position) <= 2
@@ -109,6 +115,8 @@ with sync_playwright() as playwright:
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length === 60")
     page.wait_for_timeout(700)
     assert len(calls) >= before + 2
+    assert page.locator('#players_victories').inner_text() == '93'
+    assert page.locator('.players-mode-bars strong').inner_text() == '93'
     assert page.locator('#players_list .player-card[open] .player-name').inner_text() == 'Player 040'
     assert page.evaluate("window.firstCard === document.querySelector('#players_list .player-card')")
     assert abs(page.locator('.players-list-scroll').evaluate('(node) => node.scrollTop') - position) <= 2
@@ -123,6 +131,8 @@ with sync_playwright() as playwright:
     players[5] = {**players[5], 'total': 2, 'victories': 2}
     page.evaluate("$(document).trigger('ajaxSuccess', [{}, {url: '/capture'}])")
     page.wait_for_function("document.querySelector('#players_list .player-name')?.textContent === 'New encounter'")
+    assert page.locator('#players_count').inner_text() == '91'
+    assert page.locator('.players-mode-bars strong').inner_text() == '95'
     assert page.evaluate("window.firstCard === document.querySelectorAll('#players_list .player-card')[1]")
     assert page.evaluate('document.activeElement === window.focusedSummary')
     assert '2 combats' in page.locator('#players_list .player-card').nth(5).locator('.player-meta').inner_text()

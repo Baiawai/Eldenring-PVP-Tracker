@@ -9,15 +9,23 @@ from application import support_diagnostics
 
 
 class _Service:
-    def diagnostic_status(self):
+    def __init__(self):
+        self.ranking = mock.Mock()
+        self.ranking.participation_diagnostic.return_value = {
+            'configured': True, 'enabled': False, 'sync': 'steam_login_required', 'identity': 'bound',
+            'transition_nonce': 'private-nonce', 'uuid': 'private-id', 'server': 'private-url'}
+
+    def diagnostic_status(self, *, participation=False):
         return {'state': 'copy_error', 'stage': 'snapshot', 'reason': 'source_changed',
-                'secret': 'player-name-and-account'}
+                'secret': 'player-name-and-account', 'selected': True, 'snapshot_ready': False,
+                'character_consent': False, 'tracking': True, 'blocked': True}
 
 
 class SupportDiagnosticsTests(unittest.TestCase):
     def setUp(self):
         app = Flask(__name__)
-        support_diagnostics.register_routes(app, _Service())
+        self.service = _Service()
+        support_diagnostics.register_routes(app, self.service)
         self.client = app.test_client()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -44,6 +52,55 @@ class SupportDiagnosticsTests(unittest.TestCase):
         self.assertIn('character_stage=none', text)
         self.assertIn('character_reason=none', text)
         self.assertNotIn('private_name', text)
+
+    def test_participation_report_is_short_plain_text_without_credentials(self):
+        response = self.client.get('/diagnostics/participation?name=private-name')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, 'text/plain')
+        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        self.assertEqual(response.headers['X-Content-Type-Options'], 'nosniff')
+        text = response.get_data(as_text=True)
+        self.assertLess(len(text), 600)
+        for line in ('character_state=copy_error', 'character_reason=source_changed', 'selected=yes',
+                     'snapshot_ready=no', 'blocked=yes', 'tracking=yes', 'character_consent=no',
+                     'configured=yes', 'enabled=no', 'identity=bound', 'sync=steam_login_required'):
+            self.assertIn(line, text.splitlines())
+        for field in ('private-', 'player-name', 'transition_nonce', 'uuid', 'token'):
+            self.assertNotIn(field, text)
+        self.assertEqual(self.client.post('/diagnostics/participation').status_code, 405)
+
+    def test_participation_report_rejects_injected_codes_and_non_boolean_flags(self):
+        self.service.ranking.participation_diagnostic.return_value = {
+            'sync': 'success\nprivate', 'identity': 'private', 'enabled': 1, 'configured': 'private'}
+        with mock.patch.object(self.service, 'diagnostic_status', return_value={
+                'state': 'private', 'stage': 'private', 'reason': 'private', 'selected': {'name': 'private'},
+                'snapshot_ready': 'private', 'character_consent': 'private'}):
+            text = self.client.get('/diagnostics/participation').get_data(as_text=True)
+        self.assertNotIn('private', text)
+        self.assertIn('enabled=unknown', text)
+        self.assertIn('character_consent=unknown', text)
+        self.assertIn('sync=unavailable', text)
+        self.assertIn('identity=unavailable', text)
+
+    def test_participation_report_keeps_available_half_after_failure(self):
+        with mock.patch.object(self.service, 'diagnostic_status', side_effect=OSError('private-path')):
+            text = self.client.get('/diagnostics/participation').get_data(as_text=True)
+        self.assertIn('character_state=unavailable', text)
+        self.assertIn('sync=steam_login_required', text)
+        self.assertNotIn('private-path', text)
+        self.service.ranking.participation_diagnostic.side_effect = ValueError('private-id')
+        text = self.client.get('/diagnostics/participation').get_data(as_text=True)
+        self.assertIn('character_state=copy_error', text)
+        self.assertIn('enabled=unknown', text)
+        self.assertNotIn('private-id', text)
+
+    def test_participation_report_shows_only_known_migration_blocks(self):
+        for state in ('legacy_local_migration_pending', 'legacy_local_migration_unverifiable', 'private-name'):
+            app = Flask(__name__)
+            support_diagnostics.register_routes(app, self.service, migration_state=state)
+            text = app.test_client().get('/diagnostics/participation').get_data(as_text=True)
+            self.assertEqual('migration=' + state in text.splitlines(), state != 'private-name')
+            self.assertNotIn('private-name', text)
 
     def test_shareable_log_is_allowlisted_but_raw_report_shows_excerpt(self):
         log = ('2026-12-10T12:00:00 - diagnostic=capture_wgc:failed source=capture_backend.py line=20 exception=OSError\n'

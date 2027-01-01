@@ -189,9 +189,11 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
                 page_size_select = page.locator('.cadre_multi .dataTables_length select')
                 if page_size_select.input_value() != '10' or page_size_select.locator('option').all_text_contents() != ['5', '10', '20']:
                     raise AssertionError(('Incorrect leaderboard page-size options or default', width))
-                with page.expect_response(lambda response: '/online-leaderboard/entries?' in response.url and 'per_page=20' in response.url):
-                    page_size_select.select_option('20')
+                page.locator('.leaderboard-summary [data-ranking-stat="players"]').wait_for()
+                before_size_change = len(leaderboard_reads)
+                page_size_select.select_option('20')
                 page.wait_for_function("() => document.querySelectorAll('#table_multi tbody tr').length === 6")
+                assert not any('per_page=20' in url for url in leaderboard_reads[before_size_change:])
                 page_size_select.select_option('5')
                 page.wait_for_function("() => !document.querySelector('#table_multi tbody')?.textContent.includes('UniqueFoe')")
                 page.locator('.cadre_multi .dataTables_paginate .next').click()
@@ -245,8 +247,16 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
                 if not tooltip.is_visible() or score_info.get_attribute('aria-describedby') != 'tracker-info-tooltip':
                     raise AssertionError(('Score explanation unavailable on click', width))
                 meta = page.locator('.leaderboard-player-meta')
-                if meta.evaluate('(node) => getComputedStyle(node).justifyContent') != 'center':
-                    raise AssertionError(('Player rank and level must be centered', width))
+                # The desktop heading starts beside the portrait. On mobile it
+                # stacks underneath, with the whole identity centered.
+                assert meta.evaluate("""node => {
+                    const box = node.getBoundingClientRect();
+                    const items = [...node.children].map(c => c.getBoundingClientRect());
+                    const left = Math.min(...items.map(r => r.left)) - box.left;
+                    const right = box.right - Math.max(...items.map(r => r.right));
+                    return left >= -1 && right >= -1 && (innerWidth <= 660
+                        ? Math.abs(left - right) <= 1 : left <= 1);
+                }"""), ('Player identity alignment', width)
                 page.locator('.leaderboard-player-close').click()
                 page.locator('.cadre_multi .dataTables_paginate .previous').click()
                 page.wait_for_function("() => document.querySelector('#table_multi tbody')?.textContent.includes('Player 1')")
@@ -401,12 +411,20 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
             page.evaluate("() => launchLanguages('eng')")
             english_answer = page.locator('[data-i18n="faq_a_18"]').text_content()
             assert 'Steam' in english_answer and 'code' in english_answer
+            context.unroute_all(behavior='wait')
             context.close()
             # Reproduce a running server without its newer limiter: the UI must
             # still suppress repeat uploads and notices across tabs and reloads.
             context = context_with_selected_character()
             sync_calls = []
             legacy_steam_checks = []
+            # Two real page loads can exceed the production 10-second limit
+            # under load. Keep the tabs within the same simulated interval.
+            origin_ms = int(time.time() * 1000)
+            context.add_init_script(f"""(() => {{
+                const now = Date.now.bind(Date);
+                Date.now = () => {origin_ms} + Math.floor((now() - {origin_ms}) / 6);
+            }})();""")
             context.route('**/online-leaderboard/settings', lambda route: route.fulfill(json={'enabled': True, 'configured': True, 'state': 'idle'}))
             def legacy_steam_status(route):
                 legacy_steam_checks.append(route.request.url)
@@ -691,16 +709,19 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
 
             # Existing participants may review the new event consent later.
             context = context_with_selected_character()
-            consent = {'pending':True, 'accepted':0}
+            consent = {'pending':True, 'accepted':0, 'language_posts':0}
             def existing_settings(route):
-                route.fulfill(json={'enabled':True, 'configured':True, 'state':'event_consent_required' if consent['pending'] else 'idle', 'event_consent_pending':consent['pending'], 'language_shared':True, 'steam_consent':False})
+                route.fulfill(json={'enabled':True, 'configured':True, 'state':'event_consent_required' if consent['pending'] else 'idle', 'event_consent_pending':consent['pending'], 'language_shared':False, 'language_consent_pending':False, 'steam_consent':False})
             def accept_events(route):
                 consent['pending'] = False
                 consent['accepted'] += 1
                 route.fulfill(json={'ok':True})
             context.route('**/online-leaderboard/settings', existing_settings)
             context.route('**/online-leaderboard/event-consent', accept_events)
-            context.route('**/online-leaderboard/language-consent', lambda route: route.fulfill(json={'ok':True}))
+            def unexpected_language_change(route):
+                consent['language_posts'] += 1
+                route.fulfill(json={'ok':True})
+            context.route('**/online-leaderboard/language-consent', unexpected_language_change)
             context.route('**/online-leaderboard/sync', lambda route: route.fulfill(json={'state':'success'}))
             page = context.new_page()
             page.goto(url, wait_until='load')
@@ -715,6 +736,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
             page.wait_for_function("() => document.querySelector('.online-event-review').hidden")
             if consent['accepted'] != 1:
                 raise AssertionError('Event consent was not recorded explicitly')
+            assert not consent['language_posts'], 'Event consent must preserve the separate language choice'
             context.close()
 
             # A missing server configuration must be shown instead of looking
@@ -767,7 +789,6 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
             context.route('**/online-leaderboard/settings', migration_settings)
             context.route('**/online-leaderboard/migrate-server', migrate_server)
             page = context.new_page()
-            page.on('dialog', lambda dialog: dialog.accept())
             page.goto(url, wait_until='load')
             page.locator('#menu_button_settings').click()
             page.locator('.btn_menu_settings[menu="7"]').click()
@@ -783,6 +804,10 @@ with tempfile.TemporaryDirectory(prefix='tracker-browser-test-') as directory:
             page.set_viewport_size({'width':1440, 'height':900})
             page.wait_for_timeout(400)
             page.locator('.online-server-move button').click()
+            page.locator('.tracker-dialog[data-section="ranking"] .tracker-cancel').click()
+            assert not transition['migrated']
+            page.locator('.online-server-move button').click()
+            page.locator('.tracker-dialog[data-section="ranking"] .tracker-accept').click()
             page.wait_for_function("() => !document.querySelector('.online-server-move-notice').hidden")
             # The checkbox now represents per-character consent, which must be
             # preserved even though the global server connection is suspended.

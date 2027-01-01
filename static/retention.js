@@ -22,7 +22,15 @@
     Object.entries(fields).forEach(([kind, field]) => {
         field.select.addEventListener('change', async function () {
             const days = Number(field.select.value);
-            if (days && !window.confirm(tr('retention_confirm', 'Les données plus anciennes seront supprimées au prochain démarrage. Continuer ?'))) { render(); return; }
+            if (days) {
+                const duration = field.select.selectedOptions[0];
+                const confirmed = await window.uiConfirm({
+                    section:kind === 'captures' ? 'captures' : 'history', destructive:true,
+                    title:() => kind === 'captures' ? tr('retention_captures', 'Conservation des captures') : tr('retention_steam', 'Conservation de l’historique Steam'),
+                    message:() => duration.textContent + ' · ' + tr('retention_confirm', 'Les données plus anciennes seront supprimées au prochain démarrage. Continuer ?')
+                });
+                if (!confirmed || Number(field.select.value) !== days) { render(); return; }
+            }
             busy(true);
             try {
                 const response = await fetch('/retention-settings', {method:'POST', body:new URLSearchParams({kind, days:String(days)})});

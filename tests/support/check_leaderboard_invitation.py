@@ -1,7 +1,6 @@
 """Browser checks for the optional leaderboard invitation, using isolated data.
 
-Run this from an isolated project copy so generated images cannot touch a real
-installation. The server has a temporary APPDATA and never contacts the API.
+The test server uses temporary data and runtime images, with no external API.
 """
 import os
 import socket
@@ -13,12 +12,11 @@ import urllib.request
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
+from check_online_profile_notice import LANGUAGES
 
 ROOT = Path(__file__).resolve().parents[2]
 CHROME = Path(os.environ.get('ProgramFiles', r'C:\Program Files')) / 'Google/Chrome/Application/chrome.exe'
 NOTICE = '.sidebar-guidance .carde_info[info="online-leaderboard"]'
-LANGUAGES = ['fra', 'eng', 'deu', 'ita', 'spaes', 'spaar', 'por', 'pol',
-             'rus', 'jap', 'kor', 'chi', 'zht', 'tha', 'ara']
 
 
 def scenario(browser, url, response, visible):
@@ -26,6 +24,12 @@ def scenario(browser, url, response, visible):
     context = browser.new_context(viewport={'width': 1440, 'height': 900})
     context.route('**/*', lambda route: route.continue_()
                   if route.request.url.startswith(url + '/') else route.abort())
+    identity = '5a2f5355-3ff2-4b20-85a6-3f12742384c1'
+    context.route('**/characters/status', lambda route: route.fulfill(json={
+        'state': 'ready', 'snapshot_token': 'fixture', 'requires_selection': False,
+        'selected': {'id': identity, 'starting_class': 'samurai', 'ranking_consent': True},
+        'characters': []}))
+    context.route('**/character-data-scope-status', lambda route: route.fulfill(json={'supported': False}))
     reads, posts = [], []
     state = dict(response) if response is not None else None
 
@@ -43,13 +47,14 @@ def scenario(browser, url, response, visible):
     def init(route):
         response = route.fetch()
         payload = response.json()
+        payload['character_id'] = identity
         payload['language_default'] = True
         payload['user'][1] = ''
         route.fulfill(response=response, json=payload)
 
-    context.route('**/init', init)
+    context.route('**/init?**', init)
     context.route('**/online-leaderboard/steam-status**',
-                  lambda route: route.fulfill(json={'connected': False}))
+                  lambda route: route.fulfill(json={'connected': False, 'confirmation_pending': False}))
     context.route('**/online-leaderboard/steam-login',
                   lambda route: route.fulfill(json={'url': 'https://steamcommunity.com/'}))
     context.route('https://steamcommunity.com/**',
@@ -107,7 +112,7 @@ def check(browser, url):
         for language in LANGUAGES:
             page.evaluate('(code) => launchLanguages(code)', language)
             expected = page.evaluate('''code => code === 'fra'
-                ? ['Classement en ligne', 'Rejoins le classement en ligne et compare tes résultats avec les autres joueurs.', 'Clique dans le cadre pour accéder à cette option.']
+                ? ['Classement en ligne', 'Rejoignez le classement en ligne et comparez vos résultats avec les autres joueurs.', 'Cliquez dans le cadre pour accéder à cette option.']
                 : [ELDEN_UI_PACKS[code].modern.online_title, ELDEN_UI_PACKS[code].modern.online_invitation_action, ELDEN_UI_PACKS[code].modern.sidebar_guidance_hint]''', language)
             actual = [card.locator('[data-online="online_title"]').inner_text(),
                       card.locator('[data-online="online_invitation_action"]').inner_text(),
@@ -122,7 +127,7 @@ def check(browser, url):
             risk = page.evaluate('''code => code === 'fra'
                 ? 'Les pseudonymes et avatars sont fournis par les joueurs. Malgré une modération manuelle, des contenus choquants ou inappropriés peuvent apparaître. La nudité et la violence explicite sont interdites ; signale tout contenu sur Discord.'
                 : ELDEN_UI_PACKS[code].modern.online_player_content_risk''', language)
-            if risk not in page.locator('#online_dialog_text').inner_text():
+            if risk not in page.locator('#online_dialog_text').text_content():
                 raise AssertionError(('Consent risk warning not translated', language))
             page.locator('#online_cancel').click()
         page.evaluate("() => launchLanguages('fra')")
@@ -175,23 +180,28 @@ def check(browser, url):
         page.wait_for_function("() => document.querySelector('#table_multi tbody')?.textContent.includes('Test player')")
         if not ranking_reads or page.locator('#leaderboard_status').is_visible():
             raise AssertionError(('Accepted participation did not display the players', ranking_reads))
-        page.route('**/online-leaderboard/steam-status**', lambda route: route.fulfill(json={
-            'connected': True, 'confirmation_pending': False}))
-        page.evaluate("() => window.dispatchEvent(new Event('focus'))")
-        page.wait_for_function("() => document.querySelector('#online_steam_state').dataset.state === 'connected'")
-        page.locator('#menu_button_settings').click()
-        page.locator('.online-ranking-tab').click()
-        page.locator('#online_enabled').evaluate("node => { node.checked = false; node.dispatchEvent(new Event('change')); }")
-        page.locator('#online_keep').click()
-        page.wait_for_function("() => document.querySelector('#online_enabled').checked === false")
-        page.locator('#menu_button_settings').click()
-        page.locator('#menu_button_multi').click()
+        # Restore the pending sign-in dialog. Cancelling first activation
+        # disables the installation, independently of any character decision.
+        dialog.evaluate('node => node.showModal()')
+        page.locator('#online_cancel').click()
+        page.wait_for_function('(selector) => !document.querySelector(selector).hidden', arg=NOTICE)
+        assert len(posts) == 2 and posts[-1]['enabled'] is False and posts[-1]['remove'] is False
+        page.wait_for_function("() => document.querySelector('#leaderboard_status').offsetHeight > 0")
         if 'Test player' in page.locator('#table_multi tbody').inner_text() or not page.locator('#leaderboard_status').is_visible():
             raise AssertionError('Disabling participation must clear player content')
         count = len(ranking_reads)
         page.wait_for_timeout(300)
         if len(ranking_reads) != count:
             raise AssertionError('Player content was requested after participation was disabled')
+        # A separate, completed sign-in must still update the account state.
+        card.click()
+        with page.expect_popup() as popup:
+            page.locator('#online_accept').click()
+        popup.value.wait_for_load_state('domcontentloaded')
+        page.route('**/online-leaderboard/steam-status**', lambda route: route.fulfill(json={
+            'connected': True, 'confirmation_pending': False}))
+        page.wait_for_function("() => document.querySelector('#online_steam_state').dataset.state === 'connected'")
+        assert len(posts) == 3 and posts[-1]['enabled'] is True
         if errors:
             raise AssertionError(('JavaScript errors', errors))
     finally:
@@ -223,7 +233,7 @@ def main():
         port = sock.getsockname()[1]
     with tempfile.TemporaryDirectory(prefix='tracker-invitation-test-', ignore_cleanup_errors=True) as directory:
         env = os.environ.copy()
-        env.update(APPDATA=directory, TRACKER_TEST_PORT=str(port))
+        env.update(APPDATA=directory, LOCALAPPDATA=directory, TRACKER_TEST_PORT=str(port), TRACKER_TEST_NO_STEAM='1')
         server = subprocess.Popen([sys.executable, str(ROOT / 'tests/support/browser_server.py')],
                                   cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         url = 'http://127.0.0.1:' + str(port)
@@ -244,7 +254,7 @@ def main():
                     check(browser, url)
                 finally:
                     browser.close()
-            print('Leaderboard invitation browser checks passed (15 languages).')
+            print(f'Leaderboard invitation browser checks passed ({len(LANGUAGES)} languages).')
         finally:
             # On Windows the venv launcher can spawn a second Python process;
             # terminate its own process tree, not the running user tracker.

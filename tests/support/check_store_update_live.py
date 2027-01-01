@@ -87,6 +87,8 @@ def main():
                 page.route('**/monitor-status', intercept_status)
                 page.route('**/exit', intercept_exit)
                 page.route('**/store-update-status', intercept_update_status)
+                page.route('**/store-update-install-status', lambda r: r.fulfill(json={'state':'idle'}))
+                page.route('**/store-update-install', lambda r: r.fulfill(json={'state':'unavailable'}))
                 page.route(url + '/', intercept_home)
                 page.goto(url + '/', wait_until='load')
                 page.wait_for_selector('#start', timeout=15000)
@@ -95,8 +97,9 @@ def main():
                 page.wait_for_selector('.update-panel', timeout=12000)
                 assert state['blocked_polls'] > 0
                 assert page.locator('.update-panel h1').text_content().strip() == 'Mise à jour requise'
-                assert page.locator('.update-button').get_attribute('href') == store_update.STORE_URL
-                assert 'ferme le tracker' in page.locator('.update-instruction').inner_text().lower()
+                assert page.locator('.update-store').get_attribute('href') == store_update.STORE_URL
+                assert 'ferme le tracker' in page.locator('.update-store + .update-instruction').inner_text().lower()
+                assert page.locator('.update-direct').is_visible()
                 page.wait_for_function("document.querySelector('#update-available-version')?.textContent.trim() === '1.0.12.0'", timeout=8000)
                 assert 'indicative' in page.locator('#update-available-label').inner_text().lower()
                 assert state['version_polls'] == 2
@@ -112,8 +115,8 @@ def main():
                         if (event.target.closest('.update-button')) event.preventDefault();
                     });
                 }""")
-                page.locator('.update-button').click()
-                page.locator('.update-button').click()
+                page.locator('.update-store').click()
+                page.locator('.update-store').click()
                 page.wait_for_timeout(800)
                 assert state['exit_requests'] == ['POST'], state['exit_requests']
                 assert page.evaluate("window.testExitOptions.credentials") == 'same-origin'
@@ -134,6 +137,7 @@ def main():
 
                 second.route(url + '/', lambda route: route.fulfill(status=200, content_type='text/html; charset=utf-8', body=html))
                 second.route('**/store-update-status', intercept_late_status)
+                second.route('**/store-update-install-status', lambda r: r.fulfill(json={'state':'idle'}))
                 second.goto(url + '/', wait_until='load')
                 second.wait_for_function("document.querySelector('#update-available-version')?.textContent.trim() === '1.0.13.0'", timeout=8000)
                 second.wait_for_timeout(2200)

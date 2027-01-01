@@ -28,6 +28,7 @@
     let loading = false;
     let totalPlayers = 0;
     let filteredCount = 0;
+    let directoryStats = null;
     let hasSummoning = false;
     let hasSteam = false;
     let searchTimer = null;
@@ -136,9 +137,24 @@
         const toolbar = element('div', 'players-directory-toolbar');
         controls.before(directory);
         directory.appendChild(toolbar);
-        toolbar.append(controls, categoryTools);
+        toolbar.appendChild(categoryTools);
         directory.appendChild(scrollArea);
     }
+    // The filter drawer and the character-scope notice still use the original controls.
+    const header = panel.querySelector('.players-header');
+    const shown = element('span', 'players-shown');
+    shown.hidden = true;
+    controls.prepend(shown);
+    const metrics = panel.querySelector('.players-overview');
+    const drawsMetric = element('div', 'players-metric tracker-frame draw');
+    const drawsCount = element('strong');
+    drawsCount.id = 'players_draws';
+    drawsMetric.append(element('span'), drawsCount);
+    metrics.appendChild(drawsMetric);
+    header.append(controls, metrics);
+    const charts = element('div', 'players-charts');
+    charts.hidden = drawsMetric.hidden = true;
+    scrollArea.closest('.players-directory').prepend(charts);
     scrollArea.setAttribute('aria-labelledby', 'players_title');
     scrollArea.setAttribute('role', 'region');
     list.removeAttribute('aria-live');
@@ -157,6 +173,7 @@
     const tr = (key, fallback) => window.uiT ? window.uiT(key, fallback) : fallback;
     function translateColumns() {
         columns.forEach(([key, fallback], index) => { columnHeading.children[index].textContent = tr(key, fallback); });
+        shown.textContent = tr('players_shown', 'Joueurs affichés') + ' · ' + filteredCount;
     }
     translateColumns();
     const countryHost = element('div', 'players-country-filter');
@@ -292,9 +309,13 @@
                 remove.addEventListener('click', async () => {
                     const requestedCharacter = selectedCharacter;
                     const generation = scopeGeneration;
-                    const message = tr('player_category_delete_confirm', 'Supprimer la catégorie « {name} » ? Les joueurs associés seront retirés de cette catégorie, mais conserveront leurs favoris.').replace('{name}', categoryName(category));
-                    if (!window.confirm(message)) return;
-                    if (generation !== scopeGeneration || readOnly()) return;
+                    const confirmed = await window.uiConfirm({
+                        section:'players', destructive:true,
+                        title:() => tr('player_category_delete', 'Supprimer la catégorie'),
+                        message:() => tr('player_category_delete_confirm', 'Supprimer la catégorie « {name} » ? Les joueurs associés seront retirés de cette catégorie, mais conserveront leurs favoris.').replace('{name}', () => categoryName(category)),
+                        accept:() => tr('history_archive_delete', 'Supprimer')
+                    });
+                    if (!confirmed || generation !== scopeGeneration || readOnly() || requestedCharacter !== selectedCharacter) return;
                     remove.disabled = true;
                     setCategoryStatus();
                     try {
@@ -701,6 +722,142 @@
         return JSON.stringify([categories, categoryColoursSupported, multipleCategoriesSupported]);
     }
 
+    // The API totals cover the entire record. History is a window onto recent
+    // events and includes sightings and other participants' results as well.
+    function encounterStats(player) {
+        const wins = player.victories ?? 0;
+        const losses = player.defeats ?? 0;
+        const draws = player.draws ?? 0;
+        const total = wins + losses + draws;
+        const hasDraws = draws > 0 || !!player.steam || player.activity_modes?.Arena || player.history.some(item => item.mode === 'Arena');
+        const results = [
+            ['win', 'victories', 'Victoires', wins],
+            ['loss', 'defeats', 'Défaites', losses],
+            ['draw', 'draw', 'Égalités', hasDraws ? draws : null]
+        ];
+        return {total, wins, losses, results};
+    }
+
+    function activityModes(player) {
+        if (player.activity_modes) return player.activity_modes;
+        const modes = {};
+        for (const match of player.history) {
+            const mode = match.mode || 'Unknown';
+            modes[mode] = (modes[mode] || 0) + 1;
+        }
+        return modes;
+    }
+
+    function activityBars(modes, className) {
+        const total = Object.values(modes).reduce((sum, count) => sum + count, 0);
+        const bars = element('div', className);
+        for (const [mode, count] of Object.entries(modes)) {
+            if (!count) continue;
+            const row = element('div');
+            row.dataset.mode = mode;
+            const track = element('span', 'encounter-track');
+            const fill = element('i');
+            fill.style.width = (100 * count / total) + '%';
+            track.appendChild(fill);
+            row.append(element('span', '', modeLabel(mode)), track, element('strong', '', count));
+            bars.appendChild(row);
+        }
+        return bars;
+    }
+
+    function winRate(wins, total) {
+        const locale = window.ELDEN_UI_PACKS?.[window.uiCurrentLanguage?.()]?.html_lang || 'fr';
+        return (100 * wins / total).toLocaleString(locale, {maximumFractionDigits:2}) + ' %';
+    }
+
+    function renderDirectoryStats() {
+        const stats = directoryStats;
+        for (const name of ['count', 'victories', 'defeats', 'draws']) {
+            document.getElementById('players_' + name).textContent = stats?.[name] ?? '—';
+        }
+        document.getElementById('players_count').dataset.of = stats && stats.count !== totalPlayers ? ' / ' + totalPlayers : '';
+        drawsMetric.hidden = stats?.draws == null;
+        drawsMetric.firstChild.textContent = tr('draw', 'Égalités');
+        shown.hidden = !stats || stats.draws != null || filteredCount === totalPlayers;
+        charts.replaceChildren();
+        charts.hidden = true;
+        if (!stats?.count || stats.draws == null) return;
+        const total = stats.victories + stats.defeats + stats.draws;
+        if (total) {
+            const balance = element('div', 'players-balance');
+            const ring = element('strong', 'players-rate', winRate(stats.victories, total));
+            ring.style.setProperty('--won', (100 * stats.victories / total) + '%');
+            ring.style.setProperty('--decided', (100 * (stats.victories + stats.defeats) / total) + '%');
+            const labels = element('div');
+            labels.append(element('span', '', tr('stats_win_rate', 'Taux de victoire')),
+                          element('span', '', tr('player_result_total', 'Résultats cumulés') + ' · ' + total));
+            balance.append(ring, labels);
+            charts.appendChild(balance);
+        }
+        const activity = Object.values(stats.activity_modes).reduce((sum, count) => sum + count, 0);
+        if (activity) {
+            const section = element('div', 'players-activity');
+            section.append(element('span', '', tr('player_activity_modes', 'Activités par mode') + ' · ' + activity),
+                           activityBars(stats.activity_modes, 'players-mode-bars'));
+            charts.appendChild(section);
+        }
+        charts.hidden = !charts.childElementCount;
+    }
+
+    function encounterReport(player, stats) {
+        const report = element('section', 'encounter-report');
+        if (!stats.total) {
+            // A co-player can have activity without a single attributable duel.
+            const modes = activityModes(player);
+            if (!Object.keys(modes).length) {
+                report.appendChild(element('p', '', tr('last_combat_empty', 'Aucun combat enregistré.')));
+                return report;
+            }
+            report.classList.add('encounter-observations');
+            report.append(element('h3', '', tr('player_activity_modes', 'Activités par mode')),
+                          activityBars(modes, 'encounter-modes'));
+            return report;
+        }
+
+        const ring = element('div', 'encounter-rate');
+        ring.append(element('strong', '', winRate(stats.wins, stats.total)), element('span', '', tr('stats_win_rate', 'Taux de victoire')));
+        ring.title = tr('stats_rate_explanation', 'Victoires divisées par les victoires, les défaites et les égalités en arène.');
+        const body = element('div', 'encounter-breakdown');
+        const title = tr('player_local_record', 'Votre bilan');
+        body.appendChild(element('h3', '', player.steam ? title + ' · ' + modeLabel('Arena') : title));
+        const figures = element('div', 'encounter-figures');
+        const figuresData = [['total', 'fights', 'Combats', stats.total], ...stats.results];
+        for (const [className, key, fallback, value] of figuresData) {
+            if (value == null) continue;
+            const figure = element('div', className);
+            figure.append(element('strong', '', value), element('span', '', tr(key, fallback)));
+            figures.appendChild(figure);
+        }
+        body.appendChild(figures);
+        report.append(ring, body);
+
+        // Only these entries contribute to the record above. Steam outcomes
+        // outside the arena describe the session, not a head-to-head result.
+        const recent = player.recent_results ?? player.history.filter(match =>
+            (match.kind === 'combat' || (match.mode === 'Arena' && (!match.kind || match.kind === 'steam'))) &&
+            (match.outcome === 'victory' || match.outcome === 'defeat' ||
+                (match.mode === 'Arena' && match.outcome === 'draw'))
+        ).slice(0, 10);
+        if (recent.length > 1) {
+            const trend = element('div', 'encounter-trend');
+            const marks = element('ol');
+            for (const match of recent.slice().reverse()) {
+                const item = element('li', match.outcome);
+                item.title = [formatDate(match.date), modeLabel(match.mode), outcomeLabel(match.outcome)].join(' · ');
+                item.setAttribute('aria-label', item.title);
+                marks.appendChild(item);
+            }
+            trend.append(element('span', '', tr('stats_dashboard_recent', 'Combats récents')), marks);
+            report.appendChild(trend);
+        }
+        return report;
+    }
+
     function playerCard(player) {
         const cardGeneration = scopeGeneration;
         const cardCharacter = selectedCharacter;
@@ -709,6 +866,12 @@
         card.setAttribute('name', 'encountered-player');
         cardCategoryVersions.set(card, categoryVersion());
         card.dataset.playerKey = playerKey(player);
+        card.dataset.mode = player.history[0]?.mode || player.steam?.mode || '';
+        const stats = encounterStats(player);
+        if (stats.total) {
+            card.style.setProperty('--won', (100 * stats.wins / stats.total) + '%');
+            card.style.setProperty('--decided', (100 * (stats.wins + stats.losses) / stats.total) + '%');
+        }
         const summary = element('summary');
         // Only a direct activation of the row should reposition the list.
         // Programmatic restoration and the buttons within a row must not jump.
@@ -718,23 +881,25 @@
                 if (!card.isConnected || !card.open || panel.hidden) return;
                 const bounds = scrollArea.getBoundingClientRect();
                 const header = columnHeading.getBoundingClientRect();
-                const top = Math.max(bounds.top + scrollArea.clientTop, header.bottom);
+                // Client rects include the tracker zoom. Scroll offsets use CSS pixels.
+                const zoom = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
+                const top = Math.max(bounds.top + scrollArea.clientTop * zoom, header.bottom);
                 // Put the opened row below the sticky header even when the
                 // whole card fits the list: its bottom may be off screen.
                 const delta = summary.getBoundingClientRect().top - top;
-                if (delta) scrollArea.scrollTop += delta;
+                if (delta) scrollArea.scrollTop += delta / zoom;
 
                 // The list itself can extend below the visible panel/window.
                 // Reveal as much of the card as possible without moving the
                 // page or hiding its row above the fixed table heading.
                 const panelBounds = panel.getBoundingClientRect();
-                const visibleTop = Math.max(panelBounds.top + panel.clientTop, 0);
-                const visibleBottom = Math.min(panelBounds.top + panel.clientTop + panel.clientHeight, window.innerHeight);
+                const visibleTop = Math.max(panelBounds.top + panel.clientTop * zoom, 0);
+                const visibleBottom = Math.min(panelBounds.top + (panel.clientTop + panel.clientHeight) * zoom, window.innerHeight);
                 const headingTop = columnHeading.getBoundingClientRect().top;
                 const cardBottom = card.getBoundingClientRect().bottom;
-                if (headingTop < visibleTop) panel.scrollTop += headingTop - visibleTop;
+                if (headingTop < visibleTop) panel.scrollTop += (headingTop - visibleTop) / zoom;
                 else if (cardBottom > visibleBottom)
-                    panel.scrollTop += Math.min(cardBottom - visibleBottom, Math.max(0, headingTop - visibleTop));
+                    panel.scrollTop += Math.min(cardBottom - visibleBottom, Math.max(0, headingTop - visibleTop)) / zoom;
             });
         });
         const steamId = player.steam && /^[0-9]{17}$/.test(player.steam.id) ? player.steam.id : null;
@@ -803,7 +968,11 @@
         if (player.total) activity.push((window.uiCurrentLanguage && window.uiCurrentLanguage() !== 'fra' ? tr('fights', 'Combats') + ' : ' + player.total : player.total + (player.total === 1 ? ' combat' : ' combats')));
         if (player.steam && ['Invasion', 'Defense'].includes(player.steam.mode)) activity.push(tr('steam_profile_unlinked', 'Personnage non confirmé'));
         if (player.sightings) activity.push((window.uiCurrentLanguage && window.uiCurrentLanguage() !== 'fra' ? tr('sightings', 'Observations') + ' : ' + player.sightings : player.sightings + (player.sightings === 1 ? ' apparition observée' : ' apparitions observées')));
-        if (activity.length) identity.appendChild(element('span', 'player-meta', activity.join(' · ')));
+        if (activity.length) {
+            const meta = element('span', 'player-meta', activity.join(' · '));
+            if (activity.length === 1 && stats.total && player.total === stats.total) meta.classList.add('player-combat-count');
+            identity.appendChild(meta);
+        }
         main.appendChild(identity);
         summary.appendChild(main);
         const country = element('span', 'player-country');
@@ -812,15 +981,12 @@
         if (!country.childElementCount) country.textContent = '—';
         summary.appendChild(country);
         const record = element('span', 'player-record');
-        const hasDraws = player.total && (player.draws > 0 || player.history.some(match => match.mode === 'Arena'));
-        const results = [
-            ['win', 'victories', 'Victoires', player.total ? player.victories : null],
-            ['loss', 'defeats', 'Défaites', player.total ? player.defeats : null],
-            ['draw', 'draw', 'Égalités', hasDraws ? player.draws : null]
-        ];
-        results.forEach(([className, key, fallback, value]) => {
+        if (stats.total) record.classList.add('has-results');
+        stats.results.forEach(([className, key, fallback, count]) => {
+            const value = player.total ? count : null;
             const cell = element('span', className, value == null ? '—' : String(value));
-            cell.setAttribute('aria-label', tr(key, fallback) + ' : ' + cell.textContent);
+            cell.dataset.label = tr(key, fallback);
+            cell.setAttribute('aria-label', cell.dataset.label + ' : ' + cell.textContent);
             if (value == null) {
                 cell.classList.add('none');
                 if (!player.total) cell.title = sightingLabel(player);
@@ -853,7 +1019,7 @@
         const history = element('div', 'player-history');
         const details = element('div', 'player-details-meta');
         const activities = element('section', 'player-activity-section');
-        history.append(details, activities);
+        history.append(encounterReport(player, stats), details, activities);
         const hasCustomCategory = categories.some(item => !item.builtin && !item.automatic && !item.former_default && item.id !== 'steam_friend' && item.id !== 'tracker_user');
         const personal = element('div', 'player-category-setting');
         personal.hidden = !hasCustomCategory;
@@ -973,17 +1139,12 @@
                 'icon-player-profile-bronze.png', '/players/steam/' + steamId + '/website');
             details.appendChild(links);
         }
-        if (player.steam && player.steam.country_code) {
-            const country = element('div', 'player-steam-country');
-            window.appendIpCountry(country, player.steam.country_code);
-            details.appendChild(country);
-        }
-        // Avoid an empty profile panel for a game-only player with no custom categories.
-        details.hidden = !hasCustomCategory && !steamId && !(player.steam && player.steam.country_code);
+        details.hidden = !hasCustomCategory && !steamId;
         activities.appendChild(element('h3', '', player.history_has_more ? tr('recent_activity', 'Historique des rencontres') :
             player.total + player.sightings > 20 ? tr('recent_twenty', '20 dernières activités') : tr('recent_activity', 'Historique des rencontres')));
         function appendHistoryMatch(match, before) {
             const line = element('div', 'player-match');
+            if (match.kind !== 'sighting') line.dataset.outcome = match.outcome || '';
             let label = outcomeLabel(match.outcome);
             if (match.kind === 'steam') {
                 label = match.outcome ? outcomeLabel(match.outcome) : tr('steam_history_encounter', 'Joueur Steam rencontré');
@@ -1175,7 +1336,7 @@
     }
     document.addEventListener('ui-language-change', function() {
         translateCategoryTools();
-        if (!panel.hidden) { renderNotice(); render(); }
+        if (!panel.hidden) { renderDirectoryStats(); renderNotice(); render(); }
     });
 
     function observeNextPage() {
@@ -1192,7 +1353,7 @@
             // Build the replacement snapshot off-screen. Keep the visible cards
             // and the original pagination state until every required page arrives.
             restoreState = restoreState || {count:players.length, previousPlayers:players,
-                snapshot, nextOffset, hasMore, legacyPlayers, restarts:0};
+                snapshot, nextOffset, hasMore, legacyPlayers, totalPlayers, filteredCount, restarts:0};
             restoreState.open = new Set(Array.from(list.querySelectorAll('.player-card[open]'), card => card.dataset.playerKey));
         } else {
             restoreState = null;
@@ -1209,6 +1370,9 @@
         players = [];
         if (pageObserver) pageObserver.unobserve(sentinel);
         if (!restoreState) {
+            directoryStats = null;
+            renderDirectoryStats();
+            panel.scrollTop = 0;
             scrollArea.scrollTop = 0;
             if (avatarObserver) avatarObserver.disconnect();
             list.replaceChildren();
@@ -1246,9 +1410,7 @@
                 data = {snapshot:'legacy', players:legacyPlayers.slice(nextOffset, nextOffset + 30),
                     next_offset:Math.min(nextOffset + 30, legacyPlayers.length), has_more:nextOffset + 30 < legacyPlayers.length,
                     filtered_count:filteredCount, count:totalPlayers, unnamed_captures:unnamedCaptures,
-                    has_summoning:hasSummoning, has_steam:hasSteam,
-                    victories:document.getElementById('players_victories').textContent,
-                    defeats:document.getElementById('players_defeats').textContent};
+                    has_summoning:hasSummoning, has_steam:hasSteam};
             } else {
                 const response = await fetch('/players?' + params.toString());
                 if (generation !== lastRequest || panel.hidden) return;
@@ -1294,14 +1456,20 @@
                 unnamedCaptures = data.unnamed_captures || 0;
                 hasSummoning = all.some(p => p.history.some(h => h.event === 'summoning'));
                 hasSteam = all.some(p => !!p.steam);
-                document.getElementById('players_count').textContent = all.length;
-                document.getElementById('players_victories').textContent = all.reduce((n, p) => n + p.victories, 0);
-                document.getElementById('players_defeats').textContent = all.reduce((n, p) => n + p.defeats, 0);
+                const summary = {count:filteredCount, victories:0, defeats:0, draws:0, activity_modes:{}};
+                let complete = true;
+                for (const player of legacyPlayers) {
+                    for (const name of ['victories', 'defeats', 'draws']) summary[name] += player[name] || 0;
+                    if (!player.activity_modes && player.history_total > player.history.length) complete = false;
+                    for (const [mode, count] of Object.entries(activityModes(player))) {
+                        summary.activity_modes[mode] = (summary.activity_modes[mode] || 0) + count;
+                    }
+                }
+                if (!complete) summary.activity_modes = {};
                 data = {snapshot:'legacy', players:legacyPlayers.slice(0, 30), next_offset:Math.min(30, legacyPlayers.length),
                     has_more:legacyPlayers.length > 30, filtered_count:filteredCount, count:totalPlayers,
                     unnamed_captures:unnamedCaptures, has_summoning:hasSummoning, has_steam:hasSteam,
-                    victories:document.getElementById('players_victories').textContent,
-                    defeats:document.getElementById('players_defeats').textContent, exact_match:matches.length === 1};
+                    summary, exact_match:matches.length === 1};
             }
             const previousTrackerRevision = trackerUserRevision;
             if (Array.isArray(data.countries)) updateCountryFilter(data.countries);
@@ -1322,7 +1490,13 @@
             unnamedCaptures = data.unnamed_captures;
             hasSummoning = data.has_summoning;
             hasSteam = data.has_steam;
+            // A refreshed list and its charts become visible together. Later
+            // pages of the same snapshot never change the displayed totals.
+            const stats = first ? (data.summary || {count:data.count, victories:data.victories, defeats:data.defeats})
+                : restoreState?.summary;
+            const openingTarget = first && !restoreState && requestedPlayer && data.exact_match;
             if (restoreState) {
+                if (first) restoreState.summary = stats;
                 players.push(...data.players);
                 data.players.forEach(player => restoreState.open.delete(playerKey(player)));
                 loading = false;
@@ -1337,11 +1511,6 @@
                 players = data.players;
                 loading = false;
                 renderNotice(); render();
-                if (requestedPlayer && data.exact_match && list.firstElementChild) {
-                    list.firstElementChild.open = true;
-                    list.firstElementChild.dataset.requestedPlayer = 'true';
-                    list.firstElementChild.scrollIntoView({block:'nearest'});
-                }
                 requestedPlayer = null;
             } else {
                 players.push(...data.players);
@@ -1350,9 +1519,16 @@
                 list.appendChild(fragment);
                 loading = false;
             }
-            document.getElementById('players_count').textContent = data.count;
-            document.getElementById('players_victories').textContent = data.victories;
-            document.getElementById('players_defeats').textContent = data.defeats;
+            if (stats) {
+                directoryStats = stats;
+                shown.textContent = tr('players_shown', 'Joueurs affichés') + ' · ' + filteredCount;
+                renderDirectoryStats();
+            }
+            if (openingTarget && players.length) {
+                list.firstElementChild.open = true;
+                list.firstElementChild.dataset.requestedPlayer = 'true';
+                list.firstElementChild.scrollIntoView({block:'nearest'});
+            }
             observeNextPage();
         } catch (_) {
             if (generation !== lastRequest || panel.hidden) return;
@@ -1363,6 +1539,8 @@
                 nextOffset = restoreState.nextOffset;
                 hasMore = restoreState.hasMore;
                 legacyPlayers = restoreState.legacyPlayers;
+                totalPlayers = restoreState.totalPlayers;
+                filteredCount = restoreState.filteredCount;
                 restoreState = null;
                 document.getElementById('players_notice').textContent = tr('players_error', 'Impossible de charger les joueurs. Réessayez dans un instant.');
                 if (pageObserver) pageObserver.unobserve(sentinel);
@@ -1435,6 +1613,8 @@
         legacyPlayers = null;
         players = [];
         list.replaceChildren();
+        directoryStats = null;
+        renderDirectoryStats();
         avatarQueue.length = 0;
         categoryButton.hidden = readOnly();
         categoryForm.hidden = true;

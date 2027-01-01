@@ -15,6 +15,7 @@
         return node;
     }
     function unavailable() { return translated('strong', 'store_update_version_unavailable', 'Indisponible'); }
+    const validCount = value => Number.isSafeInteger(value) && value >= 0;
     function infoRow(key, french, value) {
         const row = document.createElement('div');
         row.className = 'sidebar-drawer-info-row';
@@ -38,7 +39,6 @@
     const profileHeader = profile.querySelector('.profile-card-header');
 
     const scoreboard = profile.querySelector('.sidebar-scoreboard');
-    let rate;
     if (scoreboard) {
         // Move the existing mode row rather than duplicating it: the tracker
         // and the win-rate observer both use the same live #sidebar_mode.
@@ -55,37 +55,57 @@
             fightCount.textContent = window.trackerSidebarFightCount == null ? '—' : String(window.trackerSidebarFightCount);
             fightMetric.append(translated('span', 'fights', 'Combats'), fightCount); metrics.appendChild(fightMetric);
         }
-        rate = document.createElement('div'); rate.className = 'sidebar-drawer-rate'; rate.hidden = scoreboard.hidden;
+        const rate = document.createElement('div'); rate.className = 'sidebar-drawer-rate';
         const rateHeading = document.createElement('div'); rateHeading.className = 'sidebar-drawer-rate-heading';
         const rateLabel = translated('span', 'stats_win_rate', 'Taux de victoire');
         const rateValue = document.createElement('strong'); rateValue.textContent = '—';
         const track = document.createElement('div'); track.className = 'sidebar-drawer-rate-track'; track.setAttribute('role', 'progressbar');
         track.setAttribute('aria-valuemin', '0'); track.setAttribute('aria-valuemax', '100');
-        const fill = document.createElement('span'); track.appendChild(fill); rateHeading.append(rateLabel, rateValue); rate.append(rateHeading, track);
-        scoreboard.after(rate);
-        function updateRate() {
-            rate.hidden = scoreboard.hidden;
-            const value = name => {
-                const node = scoreboard.querySelector('.' + name + '_count');
-                const raw = node ? node.textContent.trim() : '';
-                const number = raw ? Number(raw) : NaN;
-                return Number.isFinite(number) && number >= 0 ? number : null;
-            };
-            const wins = value('victory'), losses = value('defeat'), draws = value('egality');
-            const mode = typeof window.detected_stats_mode === 'string' ? window.detected_stats_mode : null;
-            const usable = wins !== null && losses !== null && (mode && mode !== 'Arena' || draws !== null);
-            const total = usable ? wins + losses + (mode && mode !== 'Arena' ? 0 : draws) : 0;
-            const ratio = usable ? (window.TrackerStats ? window.TrackerStats.winRate([null,null,wins,losses,draws], mode) : (total ? Math.round(wins / total * 10000) / 100 : 0)) : 0;
-            const formatted = usable ? new Intl.NumberFormat(document.documentElement.lang || undefined, {maximumFractionDigits:2}).format(ratio) + ' %' : '—';
-            rateValue.textContent = formatted; fill.style.width = Math.max(0, Math.min(100, ratio)) + '%';
-            track.setAttribute('aria-label', text('stats_win_rate', 'Taux de victoire'));
-            if (usable) track.setAttribute('aria-valuenow', String(ratio)); else track.removeAttribute('aria-valuenow');
-            track.setAttribute('aria-valuetext', usable ? formatted : text('store_update_version_unavailable', 'Indisponible'));
+        rateValue.setAttribute('aria-hidden', 'true');
+        rateHeading.append(track, rateValue);
+        rate.append(rateHeading, rateLabel);
+        scoreboard.insertBefore(rate, metrics);
+        function value(name) {
+            const raw = metrics?.querySelector('.' + name + '_count')?.textContent.trim();
+            const number = raw ? Number(raw) : NaN;
+            return validCount(number) ? number : null;
         }
-        new MutationObserver(updateRate).observe(scoreboard, {subtree:true, childList:true, characterData:true, attributes:true, attributeFilter:['hidden']});
-        const modeNode = document.getElementById('sidebar_mode');
-        if (modeNode) new MutationObserver(updateRate).observe(modeNode, {subtree:true, childList:true, characterData:true});
-        document.addEventListener('ui-language-change', updateRate); updateRate();
+        let lastRateKey;
+        function updateRate() {
+            const mode = window.detected_stats_mode || '';
+            const wins = value('victory'), losses = value('defeat');
+            const draws = mode === 'Invasion' || mode === 'Defense' ? 0 : value('egality');
+            // The tracking poll rewrites the counters even between fights.
+            const key = [mode, wins, losses, draws].join('|');
+            if (lastRateKey === key) return;
+            lastRateKey = key;
+            if (scoreboard.dataset.sidebarMode !== mode) scoreboard.dataset.sidebarMode = mode;
+            // The fight counter also includes encounters without a result.
+            const total = [wins, losses, draws].includes(null) ? 0 : wins + losses + draws;
+            track.setAttribute('aria-label', text('stats_win_rate', 'Taux de victoire'));
+            if (!total) {
+                rateValue.textContent = '—';
+                track.removeAttribute('aria-valuenow');
+                track.setAttribute('aria-valuetext', text('store_update_version_unavailable', 'Indisponible'));
+                track.style.removeProperty('--win-end');
+                track.style.removeProperty('--loss-end');
+                return;
+            }
+            const ratio = window.TrackerStats ? window.TrackerStats.winRate([null, null, wins, losses, draws], mode)
+                : Math.round(wins / total * 10000) / 100;
+            const formatted = new Intl.NumberFormat(document.documentElement.lang || undefined, {maximumFractionDigits:2}).format(ratio) + ' %';
+            rateValue.textContent = formatted;
+            track.style.setProperty('--win-end', wins / total * 100 + '%');
+            track.style.setProperty('--loss-end', (wins + losses) / total * 100 + '%');
+            track.setAttribute('aria-valuenow', String(ratio));
+            track.setAttribute('aria-valuetext', formatted);
+        }
+        // Watch only the inputs. The chart itself now lives inside the scoreboard.
+        const observer = new MutationObserver(updateRate);
+        if (metrics) observer.observe(metrics, {subtree:true, childList:true, characterData:true});
+        if (modeRow) observer.observe(modeRow, {subtree:true, childList:true, characterData:true});
+        document.addEventListener('ui-language-change', () => { lastRateKey = null; updateRate(); });
+        updateRate();
     }
 
     const accordions = document.createElement('div'); accordions.className = 'sidebar-drawer-accordions';
@@ -196,7 +216,11 @@
     accordions.appendChild(technical.details);
     const dominance = accordion('sidebar_dominance', 'Relations de dominance', false);
     const dominatedValue = unavailable(), dominantValue = unavailable();
-    dominance.content.append(infoRow('sidebar_dominated_opponents', 'Adversaires dominés', dominatedValue),
+    const dominanceBar = document.createElement('div');
+    dominanceBar.className = 'sidebar-dominance-bar';
+    dominanceBar.setAttribute('aria-hidden', 'true');
+    dominanceBar.hidden = true;
+    dominance.content.append(dominanceBar, infoRow('sidebar_dominated_opponents', 'Adversaires dominés', dominatedValue),
         infoRow('sidebar_dominant_opponents', 'Adversaires dominants', dominantValue));
     accordions.appendChild(dominance.details);
     profile.after(accordions);
@@ -206,7 +230,7 @@
     let dominanceSerial = 0, dominanceTimer = null;
     const dominanceVisible = () => dominance.details.open && document.body.classList.contains('profile-sidebar-open');
     function setDominanceValue(node, value) {
-        if (Number.isSafeInteger(value) && value >= 0) {
+        if (validCount(value)) {
             delete node.dataset.i18n; delete node.dataset.i18nFr;
             node.textContent = String(value);
         } else {
@@ -215,8 +239,12 @@
             node.textContent = text(node.dataset.i18n, node.dataset.i18nFr);
         }
     }
-    function clearDominance() {
-        setDominanceValue(dominatedValue, null); setDominanceValue(dominantValue, null);
+    function renderDominance(dominated, dominant) {
+        setDominanceValue(dominatedValue, dominated);
+        setDominanceValue(dominantValue, dominant);
+        dominanceBar.hidden = !validCount(dominated) || !validCount(dominant) || dominated + dominant === 0;
+        if (dominanceBar.hidden) dominanceBar.style.removeProperty('--dominated-share');
+        else dominanceBar.style.setProperty('--dominated-share', dominated / (dominated + dominant) * 100 + '%');
     }
     function refreshDominance() {
         window.clearTimeout(dominanceTimer);
@@ -228,16 +256,15 @@
                 if (serial !== dominanceSerial) return;
                 if (selectedCharacter && typeof selectedCharacter.id === 'string' &&
                     data && Object.prototype.hasOwnProperty.call(data, 'character_id') && data.character_id !== selectedCharacter.id) {
-                    clearDominance(); return;
+                    renderDominance(); return;
                 }
-                setDominanceValue(dominatedValue, data && data.dominated);
-                setDominanceValue(dominantValue, data && data.dominant);
-            }).catch(() => { if (serial === dominanceSerial) clearDominance(); });
+                renderDominance(data?.dominated, data?.dominant);
+            }).catch(() => { if (serial === dominanceSerial) renderDominance(); });
     }
     function scheduleDominance(reset) {
         ++dominanceSerial;
         window.clearTimeout(dominanceTimer);
-        if (reset) clearDominance();
+        if (reset) renderDominance();
         if (dominanceVisible()) dominanceTimer = window.setTimeout(refreshDominance, 100);
     }
     dominance.details.addEventListener('toggle', () => scheduleDominance(false));

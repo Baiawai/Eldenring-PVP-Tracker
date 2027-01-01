@@ -43,6 +43,24 @@ class GameLauncherTests(unittest.TestCase):
         self.start.assert_not_called()
         self.startup.assert_called_once_with(self.context)
 
+    def test_status_survives_windows_file_replacement_but_reports_persistent_failure(self):
+        self.os_state = 'enabled'
+        healthy = json.dumps({'updatedUtc': launcher.datetime.now(launcher.timezone.utc).isoformat()})
+        with patch.object(launcher, '_configured', return_value=True), \
+                patch.object(launcher, '_running', return_value=True), \
+                patch.object(launcher.time, 'sleep') as sleep, patch.object(Path, 'read_text') as read:
+            read.side_effect = [PermissionError(), FileNotFoundError(), healthy]
+            self.assertIsNone(launcher.get_status()['reason'])
+            self.assertEqual(sleep.call_count, 2)
+            read.reset_mock()
+            read.side_effect = PermissionError()
+            self.assertEqual(launcher.get_status()['reason'], 'helper_stopped')
+            self.assertEqual(read.call_count, 4)
+            read.reset_mock()
+            read.side_effect = ['{invalid']
+            self.assertEqual(launcher.get_status()['reason'], 'helper_stopped')
+            read.assert_called_once()
+
     def test_enable_registers_starts_and_disable_stops_removes(self):
         self.assertTrue(launcher.set_enabled(True)['enabled'])
         self.assertEqual(self.os_state, 'enabled')

@@ -20,6 +20,8 @@ categories=[{'id':'friend','builtin':True,'color':'#69c37b'}, {'id':'rival','bui
 with sync_playwright() as p:
     browser=p.chromium.launch(headless=True, executable_path=r'C:\Program Files\Google\Chrome\Application\chrome.exe')
     page=browser.new_page(viewport={'width':1200,'height':800})
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
     def serve(route):
         u=urlparse(route.request.url); q=parse_qs(u.query)
         if u.path=='/': route.fulfill(content_type='text/html',body=html); return
@@ -76,7 +78,7 @@ with sync_playwright() as p:
                 found=next((i for i,x in enumerate(selected) if x['name']==target),None)
                 if found is not None: offset=(found//limit)*limit
             subset=selected[offset:offset+limit]
-            route.fulfill(json={'request':'success','players':subset,'snapshot':'synthetic','next_offset':offset+len(subset),'has_more':offset+len(subset)<len(selected),'filtered_count':len(selected),'count':len(players),'victories':sum(x['victories'] for x in players),'defeats':sum(x['defeats'] for x in players),'unnamed_captures':0,'exact_match':bool(target and len(selected)==1),'has_summoning':False,'has_steam':False}); return
+            route.fulfill(json={'request':'success','players':subset,'snapshot':'synthetic','countries':[],'next_offset':offset+len(subset),'has_more':offset+len(subset)<len(selected),'filtered_count':len(selected),'count':len(players),'victories':sum(x['victories'] for x in players),'defeats':sum(x['defeats'] for x in players),'unnamed_captures':0,'exact_match':bool(target and len(selected)==1),'has_summoning':False,'has_steam':False}); return
         if u.path=='/detection-history':
             history_calls.append(q)
             if q.get('before') and fail_older:
@@ -95,19 +97,27 @@ with sync_playwright() as p:
     for name in ('style.css','selects.css','players.css','history.css','stats-page.css','app-typography.css'):
         page.add_style_tag(path=str(ROOT/'static'/name))
     page.add_script_tag(path=str(ROOT/'static/jquery.js'))
-    page.evaluate("document.documentElement.lang='fr'; window.uiSetStatus = () => {}; window.appendIpCountry = () => {}")
+    page.add_script_tag(path=str(ROOT/'static/country.js'))
+    page.evaluate("document.documentElement.lang='fr'; window.appendIpCountry = () => {}")
+    page.add_script_tag(path=str(ROOT/'static/ui-i18n.js'))
     page.add_script_tag(path=str(ROOT/'static/players.js'))
     page.add_script_tag(path=str(ROOT/'static/history.js'))
+    assert not errors, errors
 
     def select_player_filter(value):
-        page.locator('.players-filter-toggle').click()
+        page.locator('#players_panel .players-filter-toggle').click()
         page.locator(f'.players-filter[data-filter="{value}"]').click()
-        page.locator('.players-filter-dialog-close').click()
+        page.locator('#players_panel .players-filter-dialog-close').click()
+
+    def search_players(text):
+        page.locator('#players_panel .players-filter-toggle').click()
+        page.locator('#players_search').fill(text)
+        page.locator('#players_panel .players-filter-dialog-close').click()
 
     page.locator('#menu_button_players').evaluate('(el) => el.click()')
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length === 30")
     assert page.locator('#players_count').inner_text()=='75', (page.locator('#players_count').inner_text(), player_calls)
-    assert len(player_calls)==1 and player_calls[0].get('limit')==['30']
+    assert len(player_calls)==1 and player_calls[0].get('limit')==['30'], player_calls
     assert page.locator('.player-category-remove[data-category-id=friend], .player-category-remove[data-category-id=rival], .player-category-remove[data-category-id=partner]').count() == 0
     for ident, color, rendered in [('friend','#69c37b','rgb(105, 195, 123)'),('rival','#dc6a6a','rgb(220, 106, 106)'),('partner','#d4af37','rgb(212, 175, 55)')]:
         assert page.locator(f'.player-category-tag[data-category-id={ident}]').locator('..').evaluate('(el) => el.style.getPropertyValue("--category-colour")') == color
@@ -186,13 +196,13 @@ with sync_playwright() as p:
     assert page.evaluate("window.originalFavouriteCard === document.querySelector('#players_list .player-card')")
     page.locator('#players_list .player-favourite').first.click()
     page.wait_for_function("document.querySelector('#players_list .player-favourite')?.getAttribute('aria-pressed') === 'true'")
-    page.locator('.players-filter-toggle').click()
+    page.locator('#players_panel .players-filter-toggle').click()
     page.locator('.players-category-filter select').select_option('custom1')
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length === 1")
     assert page.locator('#players_list .player-name').inner_text()==player_name
     assert page.locator('.player-category-tag[data-category-id=custom1] .player-category-count').inner_text() == '1'
     page.locator('.players-category-filter select').select_option('')
-    page.locator('.players-filter-dialog-close').click()
+    page.locator('#players_panel .players-filter-dialog-close').click()
     page.locator('.player-category-tag[data-category-id=custom1]').click()
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length === 1 && document.querySelector('.player-category-tag[data-category-id=custom1]').getAttribute('aria-pressed') === 'true'")
     page.locator('.player-category-tag[data-category-id=custom1]').click()
@@ -211,11 +221,13 @@ with sync_playwright() as p:
     # Cancel, then confirm deletion while the category filter is active.
     page.locator('.player-category-tag[data-category-id=custom1]').click()
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length === 1")
-    page.once('dialog', lambda dialog: dialog.dismiss())
+    confirmation = page.locator('dialog.tracker-dialog[data-section="players"]')
     page.locator('.player-category-remove[data-category-id=custom1]').click()
+    confirmation.locator('.tracker-cancel').click()
+    confirmation.wait_for(state='detached')
     assert page.locator('.player-category-tag[data-category-id=custom1]').count() == 1
-    page.once('dialog', lambda dialog: dialog.accept())
     page.locator('.player-category-remove[data-category-id=custom1]').click()
+    confirmation.locator('.tracker-accept').click()
     page.wait_for_function("!document.querySelector('.player-category-tag[data-category-id=custom1]') && document.querySelectorAll('#players_list .player-card').length === 30")
     assert page.locator('.players-category-filter select').input_value() == ''
     select_player_filter('favourite')
@@ -254,10 +266,10 @@ with sync_playwright() as p:
     assert page.locator('#players_list .player-card[open] .player-name').inner_text()==opened_name
     assert abs(page.locator('.players-list-scroll').evaluate('(e) => e.scrollTop')-position) <= 2
     assert page.locator('#players_count').inner_text()=='75'
-    page.locator('#players_search').fill('Player 074')
+    search_players('Player 074')
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length === 1")
     assert page.locator('#players_list .player-name').inner_text()=='Player 074'
-    page.locator('#players_search').fill('')
+    search_players('')
     page.locator('.players-filter[data-filter="victory"]').evaluate('(e) => e.click()')
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length === 30")
     assert page.locator('#players_count').inner_text()=='75', (page.locator('#players_count').inner_text(), player_calls)
@@ -266,7 +278,7 @@ with sync_playwright() as p:
     # A still-running older backend returns all players at once. Render those
     # locally in the same batches until the backend is restarted.
     legacy_mode.append(True)
-    page.locator('#players_search').fill('')
+    search_players('')
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length === 30")
     legacy_calls = len(player_calls)
     assert page.locator('.players-list-scroll').evaluate('(e) => e.scrollHeight > e.clientHeight')
@@ -300,7 +312,9 @@ with sync_playwright() as p:
     ids=page.locator('#history_list .history-entry').evaluate_all('(xs) => xs.map(x => x.dataset.historyId)')
     assert len(ids)==len(set(ids))==95 and ids[0]=='125' and ids[-1]=='31'
     assert page.locator('#history_list').evaluate('(e) => e.scrollTop') > before_top
+    page.locator('.history-filter-toggle').click()
     page.locator('#history_mode').select_option('Defense')
+    page.locator('.history-filter-dialog-close').click()
     page.wait_for_function("document.querySelectorAll('#history_list .history-entry').length === 30")
     assert page.locator('#history_list .history-entry').count()==30
     fail_older.append(True)
@@ -338,5 +352,6 @@ with sync_playwright() as p:
     page.locator('.player-category-form button[type=submit]').click()
     assert 'tracker' in page.locator('.player-category-tools > .player-category-status').inner_text().lower()
     assert len(category_posts)==previous_posts
+    assert not errors, errors
     browser.close()
 print('Lazy player and history pages: paging, filters, navigation, counts and archives OK.')

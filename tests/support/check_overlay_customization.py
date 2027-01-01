@@ -22,6 +22,8 @@ def open_settings(page):
     page.locator('#menu_button_settings').click()
     page.locator('.btn_menu_settings[menu="8"]').click()
     page.wait_for_function("() => !document.querySelector('#overlay_custom_background_opacity').disabled")
+    assert page.locator('.overlay-sample').is_visible()
+    assert page.locator('.overlay-custom-group[open]').count() == 0
     page.locator('.overlay-custom-group').evaluate_all('(groups) => groups.forEach(group => group.open = true)')
 
 
@@ -243,6 +245,7 @@ with tempfile.TemporaryDirectory(prefix='overlay-custom-ui-', ignore_cleanup_err
                 for position in ('top_left', 'top_right', 'bottom_left', 'bottom_right'):
                     page.locator('#overlay_custom_position').select_option(position)
                     wait_option(page, 'position', position)
+                    assert page.locator('.overlay-sample').get_attribute('data-position') == position
                 for name in ('show_mode','show_peers','show_event', 'show_player_count',
                              'show_avatars', 'show_player_name', 'show_role', 'show_tracker_user', 'show_steam_id', 'show_country', 'show_ping',
                              'show_ping_average', 'show_jitter', 'show_duration',

@@ -104,6 +104,11 @@ def run(arguments):
         def on_closed():
             pass
 
+        # A static surface may only be delivered once. Starting before the
+        # command thread consumes the first F would discard that sole frame.
+        # The command reader also exits this process on parent disconnect.
+        if not wanted.wait(timeout=5.0):
+            return 1
         capture.start()
         return 0
     except Exception:

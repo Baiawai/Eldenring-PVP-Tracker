@@ -62,8 +62,9 @@
         const fallback = /^fr(?:-|$)/i.test(document.documentElement.lang || 'fr') ? french : english;
         return typeof window.uiT === 'function' ? window.uiT(key, fallback) : fallback;
     }
+    const validCount = value => Number.isSafeInteger(value) && value >= 0;
     function durationLabel(seconds) {
-        if (!Number.isSafeInteger(seconds) || seconds < 0) return translateLabel('unknown');
+        if (!validCount(seconds)) return translateLabel('unknown');
         const language = document.documentElement.lang || 'en';
         const unit = (number, name, fallback) => {
             try { return new Intl.NumberFormat(language, {style:'unit', unit:name, unitDisplay:'short'}).format(number); }
@@ -83,12 +84,18 @@
                 ? interfaceText('character_tracker_yes', 'Oui', 'Yes')
                 : interfaceText('character_tracker_no', 'Non', 'No')
             : unknown;
-        const fights = Number.isSafeInteger(summary.combats) && summary.combats >= 0
+        const fights = validCount(summary.combats)
             ? new Intl.NumberFormat(document.documentElement.lang || 'en').format(summary.combats) : unknown;
         const section = el('span', 'character-card-summary');
         section.append(el('span', 'character-card-summary-title', interfaceText('character_tracker_summary', 'Activité du tracker', 'Tracker activity')));
+        const time = durationLabel(summary.tracker_seconds);
+        if (!validCount(summary.tracker_seconds) && typeof consent !== 'boolean' && !validCount(summary.combats)) {
+            section.classList.add('is-empty');
+            section.append(el('span', '', unknown));
+            return section;
+        }
         [
-            [interfaceText('character_tracker_time', 'Temps d’utilisation', 'Time used'), durationLabel(summary.tracker_seconds),
+            [interfaceText('character_tracker_time', 'Temps d’utilisation', 'Time used'), time,
                 interfaceText('character_tracker_time_hint', 'Temps enregistré lorsque ce personnage est sélectionné. Les anciennes sessions peuvent être associées au profil reconnu.', 'Time recorded while this character is selected. Earlier sessions may be associated with the matched profile.')],
             [interfaceText('character_ranking_participation', 'Classement', 'Leaderboard'), ranking,
                 consent === true ? interfaceText('character_ranking_participation_hint', 'Accord propre à ce personnage. La publication nécessite aussi l’accord général et la synchronisation.', 'Consent for this character. Publication also requires general consent and synchronization.') : null],
@@ -120,24 +127,100 @@
         }
         return portrait;
     }
-    function characterStat(stats, key) {
-        if (!stats || typeof stats !== 'object') return '—';
-        const values = ['Arena', 'Invasion', 'Defense'].map(mode => stats[mode] && stats[mode][key]);
-        if (!values.every(value => Number.isSafeInteger(value) && value >= 0)) return '—';
-        const total = values.reduce((sum, value) => sum + value, 0);
-        return Number.isSafeInteger(total) ? new Intl.NumberFormat(document.documentElement.lang || 'en').format(total) : '—';
+    const modes = [
+        ['Arena', 'arena', 'Arène 1v1', 'Arena 1v1'],
+        ['Invasion', 'invasion', 'Invasions', 'Invasion'],
+        ['Defense', 'defense', 'Monde envahi', 'Invaded world']
+    ];
+    const outcomes = [
+        ['victories', 'Victoires', 'Victories'],
+        ['defeats', 'Défaites', 'Defeats'],
+        ['draw', 'Égalité', 'Draw']
+    ];
+    const winRateLabel = () => interfaceText('stats_win_rate', 'Taux de victoire', 'Win rate');
+    function characterResults(stats) {
+        if (!stats) return null;
+        const percent = new Intl.NumberFormat(document.documentElement.lang || 'en',
+            {style:'percent', maximumFractionDigits:2});
+        // Tracked fights can include unfinished fights. Only known outcomes
+        // contribute to the rate, with draws restricted to the arena.
+        function result(values) {
+            const count = values.reduce((sum, value) => sum + value, 0);
+            if (!validCount(count)) return null;
+            return {values, count, rate:count ? percent.format(values[0] / count) : '—'};
+        }
+        const rows = modes.map(([mode]) => {
+            const row = stats[mode];
+            if (!row) return null;
+            const values = [row.victory, row.defeat, mode === 'Arena' ? row.egality : 0];
+            return values.every(validCount) ? result(values) : null;
+        });
+        if (rows.includes(null)) return null;
+        const total = result(outcomes.map((_, i) => rows.reduce((sum, row) => sum + row.values[i], 0)));
+        return total && {total, rows};
     }
-    function characterPvpStats(stats) {
+    function resultChart(result, className) {
+        const chart = el('span', className);
+        chart.setAttribute('aria-hidden', 'true');
+        if (result && result.count) {
+            const [wins, losses] = result.values;
+            chart.style.setProperty('--wins-end', (wins / result.count * 100) + '%');
+            chart.style.setProperty('--losses-end', ((wins + losses) / result.count * 100) + '%');
+        } else chart.classList.add('is-empty');
+        return chart;
+    }
+    function cardResults(results) {
+        const preview = el('span', 'character-card-results');
+        if (results && results.total.count) {
+            const rate = el('span', 'character-card-rate', results.total.rate);
+            rate.title = winRateLabel() + ' · ' + results.total.rate;
+            rate.setAttribute('role', 'img');
+            rate.setAttribute('aria-label', rate.title);
+            preview.append(resultChart(results.total, 'character-result-bar'), rate);
+        }
+        return preview;
+    }
+    function characterPvpStats(results) {
         const section = el('div', 'character-pvp-stats');
-        [
-            ['victory', 'victories', 'Victoires', 'Victories'],
-            ['defeat', 'defeats', 'Défaites', 'Defeats'],
-            ['egality', 'draw', 'Égalité', 'Draw']
-        ].forEach(([key, label, french, english]) => {
+        const total = results && results.total;
+        const numbers = new Intl.NumberFormat(document.documentElement.lang || 'en');
+        const overview = el('div', 'character-pvp-overview');
+        const rate = el('div', 'character-pvp-rate');
+        const ring = resultChart(total, 'character-result-ring');
+        const caption = el('span', 'character-pvp-caption');
+        caption.append(el('span', '', winRateLabel()),
+            el('span', '', interfaceText('all_modes', 'Tous les modes', 'All modes')));
+        const dial = el('div', 'character-pvp-dial');
+        dial.append(ring, el('strong', '', total ? total.rate : '—'));
+        rate.append(dial, caption);
+        overview.append(rate);
+        const labels = outcomes.map(strings => interfaceText(...strings));
+        labels.forEach((label, index) => {
             const counter = el('div', 'character-pvp-stat');
-            counter.append(el('strong', 'character-pvp-value', characterStat(stats, key)),
-                el('span', 'character-pvp-label', interfaceText(label, french, english)));
-            section.append(counter);
+            counter.append(el('strong', 'character-pvp-value', total ? numbers.format(total.values[index]) : '—'),
+                el('span', 'character-pvp-label', label));
+            overview.append(counter);
+        });
+        section.append(overview);
+        if (!total || !total.count) return section;
+        modes.forEach(([mode, ...strings], index) => {
+            const result = results.rows[index];
+            const row = el('div', 'character-pvp-mode');
+            const breakdown = el('div', 'character-mode-breakdown');
+            const name = el('span', 'character-mode-name', interfaceText(...strings));
+            name.dataset.characterMode = mode;
+            breakdown.append(name, resultChart(result, 'character-result-bar'), el('span', 'character-mode-rate', result.rate));
+            row.append(breakdown);
+            const description = [name.textContent, winRateLabel(), result.rate];
+            result.values.forEach((number, i) => {
+                const applicable = i !== 2 || mode === 'Arena';
+                const text = applicable ? numbers.format(number) : '—';
+                if (applicable) description.push(labels[i], text);
+                row.append(el('span', 'character-mode-count', text));
+            });
+            row.setAttribute('role', 'img');
+            row.setAttribute('aria-label', description.join(' '));
+            section.append(row);
         });
         return section;
     }
@@ -199,7 +282,7 @@
         const association = el('div', 'character-dialog-association');
         const actions = el('div', 'character-dialog-actions');
         const refresh = el('button'); refresh.type = 'button';
-        const close = el('button'); close.type = 'button';
+        const close = el('button'); close.type = 'button'; close.autofocus = true;
         const submit = el('button', 'character-dialog-submit'); submit.type = 'button';
         actions.append(refresh, close, submit); dialog.append(heading, status, content, association, actions); document.body.append(dialog);
 
@@ -208,7 +291,7 @@
             legacyStoredName = '',
             busy = false, previewChecking = false, previewStale = false, previewError = 'stale',
             sequence = 0, previewSequence = 0, accountId = null, pollTimer = null;
-        let helpPinned = false, helpHovered = false;
+        let helpPinned = false, helpHovered = false, reading = false, dismissed = false;
         function fitHelpPanel() {
             if (helpPanel.hidden || !dialog.open) return;
             // Keep the action buttons visible even in a short window. Long
@@ -261,8 +344,17 @@
             return candidate && typeof candidate.id === 'string' && candidate.match === 'consistent_unverified'
                 ? candidate : null;
         }
-        function clearActiveBadges() {
+        function previewResults(character) {
+            return !previewStale && automaticCandidate(character) ? characterResults(character.stats) : null;
+        }
+        function invalidatePreview(error) {
+            previewStale = true;
+            previewError = error;
+            content.querySelectorAll('.character-card-results').forEach(node => node.replaceChildren());
+            content.querySelector('.character-pvp-stats')?.replaceWith(characterPvpStats(null));
             content.querySelectorAll('.character-card-active, .character-detail-active').forEach(node => node.remove());
+            content.querySelector('.character-card-summary')?.remove();
+            status.textContent = translateLabel(error);
         }
         function refreshPreview(character) {
             // A status read never selects a profile. Update only the same
@@ -278,15 +370,9 @@
             previewChecking = true; syncControls();
             Promise.resolve().then(() => api.status()).then(value => {
                 if (ticket !== previewSequence || !dialog.open || !current || current.state !== 'ready' ||
-                        chosenSlot !== slot || current.account_id !== account || current.snapshot_token !== snapshot ||
-                        !value) return;
-                if (value.state !== 'ready') {
-                    previewStale = true;
-                    previewError = 'unavailable';
-                    content.querySelectorAll('.character-pvp-value').forEach(node => { node.textContent = '—'; });
-                    content.querySelectorAll('.character-card-active, .character-detail-active').forEach(node => node.remove());
-                    content.querySelector('.character-card-summary')?.remove();
-                    status.textContent = translateLabel(previewError);
+                        chosenSlot !== slot || current.account_id !== account || current.snapshot_token !== snapshot) return;
+                if (!value || value.state !== 'ready') {
+                    invalidatePreview('unavailable');
                     return;
                 }
                 const oldCharacter = (current.characters || []).find(item => item.slot_index === slot);
@@ -297,20 +383,24 @@
                 const oldActive = current.selected && current.selected.id, newActive = value.selected && value.selected.id;
                 if (!oldCharacter || !newCharacter || value.account_id !== account || value.snapshot_token !== snapshot ||
                         signature(oldCharacter) !== signature(newCharacter) || oldActive !== newActive) {
-                    previewStale = true;
-                    previewError = 'stale';
-                    if (oldCharacter) oldCharacter.stats = null;
                     const sameSnapshot = value.account_id === account && value.snapshot_token === snapshot;
                     current.selected = sameSnapshot ? value.selected || null : null;
                     if (sameSnapshot && oldActive !== newActive) publishSelection();
-                    clearActiveBadges();
-                    content.querySelector('.character-card-summary')?.remove();
-                    status.textContent = translateLabel('stale');
+                    invalidatePreview('stale');
+                    return;
                 } else if (!previewStale) {
-                    // A missing or ambiguous association never supplies stats.
-                    oldCharacter.stats = selected ? newCharacter.stats : null;
-                    oldCharacter.tracker_summary = selected ? newCharacter.tracker_summary : null;
-                    oldCharacter.ranking_consent = selected ? newCharacter.ranking_consent : null;
+                    // The list also shows results. Update only matching profiles,
+                    // without replacing the radios or resetting the form.
+                    current.characters.forEach(item => {
+                        const fresh = value.characters.find(other => other.slot_index === item.slot_index);
+                        const matched = automaticCandidate(item) && fresh && signature(item) === signature(fresh);
+                        item.stats = matched ? fresh.stats : null;
+                        item.tracker_summary = matched ? fresh.tracker_summary : null;
+                        item.ranking_consent = matched ? fresh.ranking_consent : null;
+                        const card = content.querySelector('.character-card[data-slot-index="' + item.slot_index + '"]');
+                        card?.querySelector('.character-card-results')?.replaceWith(cardResults(previewResults(item)));
+                    });
+                    content.querySelector('.character-pvp-stats')?.replaceWith(characterPvpStats(previewResults(oldCharacter)));
                     const summary = content.querySelector('.character-card-summary');
                     if (summary) {
                         const focused = document.activeElement;
@@ -321,18 +411,11 @@
                         if (focusIndex >= 0) replacement.querySelectorAll('.character-card-summary-help')[focusIndex]?.focus({preventScroll:true});
                     }
                 }
-                content.querySelectorAll('.character-pvp-value').forEach((node, index) => {
-                    node.textContent = characterStat(previewStale ? null : oldCharacter && oldCharacter.stats, ['victory', 'defeat', 'egality'][index]);
-                });
                 if (!previewStale && blocked() && (!current.selected || !selected || current.selected.id !== selected.id)) status.textContent = translateLabel('busy');
                 else if (status.textContent === translateLabel('busy')) status.textContent = '';
             }).catch(() => {
                 if (ticket !== previewSequence || !dialog.open || !current || chosenSlot !== slot) return;
-                previewStale = true; previewError = 'unavailable';
-                content.querySelectorAll('.character-pvp-value').forEach(node => { node.textContent = '—'; });
-                clearActiveBadges();
-                content.querySelector('.character-card-summary')?.remove();
-                status.textContent = translateLabel(previewError);
+                invalidatePreview('unavailable');
             }).finally(() => {
                 if (ticket === previewSequence) { previewChecking = false; syncControls(); }
             });
@@ -350,7 +433,7 @@
             const renameValid = !legacyRenameRequested || (!!legacyRenameName.trim() && legacyRenameConfirmed);
             const unavailable = busy || previewChecking || previewStale || !ready || blocked();
             refresh.disabled = busy || !!(current && current.state === 'loading') || !!(accountChoice && !accountId);
-            close.disabled = busy;
+            close.disabled = busy && !reading;
             // Browsing is safe while tracking: only changes and associations
             // are locked, not the preview of another character.
             content.querySelectorAll('.character-card input').forEach(node => { node.disabled = busy || !ready; });
@@ -379,15 +462,20 @@
             fitHelpPanel();
         }
         function openDialog() {
+            dismissed = false;
             if (!dialog.open) {
                 if (typeof dialog.showModal === 'function') dialog.showModal();
                 else dialog.setAttribute('open', '');
+                // Focusing the help icon opens its panel. Keep focus on an
+                // available action while reading the save, also during polls.
+                close.focus({preventScroll:true});
             }
             trigger.setAttribute('aria-expanded', 'true');
-            if (!refresh.disabled) refresh.focus(); else dialog.focus();
         }
         function closeDialog() {
-            if (busy) return;
+            if (busy && !reading) return;
+            dismissed = true;
+            helpHovered = false;
             closeHelp(false);
             ++previewSequence;
             previewChecking = false;
@@ -397,7 +485,7 @@
         }
         function detailsRow(label, value) {
             const row = el('span', 'character-card-detail');
-            row.append(el('span', '', translateLabel(label)), document.createTextNode(' : '), el('strong', '', value || translateLabel('unknown')));
+            row.append(el('span', '', translateLabel(label)), el('strong', '', value || translateLabel('unknown')));
             return row;
         }
         function render() {
@@ -472,10 +560,8 @@
                     const empty = el('div', 'character-card character-card-empty');
                     empty.dataset.slotIndex = String(slot);
                     empty.setAttribute('aria-disabled', 'true');
-                    const body = el('span', 'character-card-body');
-                    body.append(el('span', 'character-card-empty-name', interfaceText('character_slot_empty', 'Emplacement vide', 'Empty slot')),
-                        el('span', 'character-card-level', '#' + (slot + 1)));
-                    empty.append(characterPortrait(null, 'character-card-portrait'), body);
+                    empty.append(el('span', 'character-empty-index', '#' + (slot + 1)),
+                        el('span', 'character-card-empty-name', interfaceText('character_slot_empty', 'Emplacement vide', 'Empty slot')));
                     list.append(empty);
                     continue;
                 }
@@ -501,7 +587,7 @@
                 const meta = el('span', 'character-card-meta');
                 meta.append(el('span', 'character-card-level', translateLabel('level') + ' ' + level));
                 if (isActive(character)) meta.append(el('span', 'character-card-active', interfaceText('character_profile_active', 'Actif', 'Active')));
-                body.append(meta);
+                body.append(meta, cardResults(previewResults(character)));
                 label.append(radio, characterPortrait(character, 'character-card-portrait'), body); list.append(label);
             }
             const detail = el('section', 'character-detail');
@@ -511,9 +597,9 @@
             } else {
                 const header = el('div', 'character-detail-header');
                 const identity = el('div', 'character-detail-identity');
-                identity.append(el('span', 'character-detail-eyebrow', interfaceText('character_preview_selected', 'Sélectionné', 'Selected')),
-                    el('h3', 'character-detail-name', typeof chosen.name === 'string' ? chosen.name : translateLabel('unknown')));
+                identity.append(el('h3', 'character-detail-name', typeof chosen.name === 'string' ? chosen.name : translateLabel('unknown')));
                 if (isActive(chosen)) identity.append(el('span', 'character-detail-active', interfaceText('character_profile_active', 'Actif', 'Active')));
+                else identity.append(el('span', 'character-detail-eyebrow', interfaceText('character_preview_selected', 'Sélectionné', 'Selected')));
                 const level = el('div', 'character-detail-level');
                 level.append(el('span', '', translateLabel('level')),
                     el('strong', '', Number.isInteger(chosen.level) && chosen.level > 0 ? String(chosen.level) : '—'));
@@ -521,8 +607,12 @@
                 const facts = el('div', 'character-detail-facts');
                 facts.append(detailsRow('class', className(chosen)), detailsRow('weapon', weaponLabel(chosen)),
                     detailsRow('playtime', durationLabel(chosen.seconds_played)));
-                detail.append(header, facts, characterPvpStats(previewStale ? null : chosen.stats));
-                if (!previewStale) detail.append(characterTrackerSummary(chosen.tracker_summary, chosen.ranking_consent));
+                header.append(facts);
+                detail.append(header, characterPvpStats(previewResults(chosen)));
+                if (!previewStale) {
+                    const profile = automaticCandidate(chosen) ? chosen : {};
+                    detail.append(characterTrackerSummary(profile.tracker_summary, profile.ranking_consent));
+                }
             }
             picker.append(list, detail); content.append(picker);
             const candidates = chosen && Array.isArray(chosen.candidates) ? chosen.candidates.filter(item => item && typeof item.id === 'string') : [];
@@ -584,10 +674,12 @@
             content.scrollTop = previousContentScroll;
         }
         async function load(action, pollCount) {
+            if (busy && !reading) return;
             clearTimeout(pollTimer);
             const previousAccounts = current && Array.isArray(current.accounts) ? current.accounts : [];
             ++previewSequence;
             previewChecking = false; previewStale = false; previewError = 'stale';
+            reading = true;
             const token = ++sequence; setBusy(true); status.textContent = translateLabel('loading');
             try {
                 const value = action === 'refresh' ? await api.refresh(accountId) : await api.status();
@@ -607,7 +699,7 @@
                     if (same.length === 1) chosenSlot = same[0].slot_index;
                 }
                 publishSelection(); render();
-                if (pending()) {
+                if (pending() && !dismissed) {
                     openDialog();
                 }
                 if (current.state === 'loading') {
@@ -616,7 +708,9 @@
             } catch (_) {
                 if (token !== sequence) return;
                 current = {state: 'error', accounts: previousAccounts}; render();
-            } finally { if (token === sequence) setBusy(false); }
+            } finally {
+                if (token === sequence) { reading = false; setBusy(false); }
+            }
         }
         trigger.addEventListener('click', () => {openDialog(); load('status');});
         trigger.addEventListener('keydown', event => {

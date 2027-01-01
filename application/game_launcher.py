@@ -169,6 +169,18 @@ def _allowed():
         raise LauncherError('unavailable')
 
 
+def _read_health(state):
+    """Windows can briefly deny a read while the helper replaces its status."""
+    path = state / 'status.json'
+    for attempt in range(4):
+        try:
+            return json.loads(path.read_text(encoding='utf-8'))
+        except (PermissionError, FileNotFoundError):
+            if attempt == 3:
+                raise
+            time.sleep(.02)
+
+
 def _start(context):
     _, scope, state, executable = context
     if _running(scope):
@@ -184,7 +196,7 @@ def _start(context):
         if _running(scope):
             try:
                 health_file = state / 'status.json'
-                health = json.loads(health_file.read_text(encoding='utf-8'))
+                health = _read_health(state)
                 if health_file.stat().st_mtime >= started - 0.1 and health.get('reason') != 'launcher_failed':
                     return
             except (OSError, ValueError, AttributeError):
@@ -228,7 +240,7 @@ def get_status():
                 reason = 'helper_stopped'
             else:
                 try:
-                    health = json.loads((state / 'status.json').read_text(encoding='utf-8'))
+                    health = _read_health(state)
                     if health.get('reason') in ('launch_failed', 'detection_unavailable'):
                         reason = health['reason']
                     updated = datetime.fromisoformat(health['updatedUtc'].replace('Z', '+00:00'))

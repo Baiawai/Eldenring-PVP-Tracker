@@ -15,6 +15,23 @@ logger = logging.getLogger(__name__)
 # Keep trying WGC briefly before abandoning its worker for the normal cooldown.
 _BLANK_FRAME_GRACE_SECONDS = 1.0
 _RECOVERY_DELAYS = (2, 5, 15, 30)
+# A static window can stop producing new compositor frames. Never keep
+# waiting indefinitely for a silent process, even on a static screen.
+_MAX_QUIET_SECONDS = 15.0
+
+
+def _blank_frame(image):
+    return max(high for low, high in image.getextrema()) <= 2
+
+
+def _client_box(image, display, client):
+    """Translate physical client coordinates into the monitor capture."""
+    x, y = display['x'], display['y']
+    left, top, right, bottom = client
+    if (0 <= left - x < right - x <= image.width and
+            0 <= top - y < bottom - y <= image.height):
+        return left - x, top - y, right - x, bottom - y
+    return None
 
 
 def _failure_reason(error):
@@ -113,13 +130,21 @@ class CaptureSession:
         self._screen_failure_since = None
         self._screen_failure_reported = False
         self._wgc_failed = False
+        self._worker_ready = False
+        self._screen_signature = self._unchanged_since = None
         self._blank_since = None
         self.status = {'backend': 'waiting', 'reason': ''}
 
     def close(self):
+        self._wgc_failed = False
+        self._key = None
+        self._close_worker()
+
+    def _close_worker(self):
         worker = self._worker
         self._worker = None
-        self._key = None
+        self._worker_ready = False
+        self._screen_signature = self._unchanged_since = None
         self._blank_since = None
         if worker is not None:
             try:
@@ -127,24 +152,42 @@ class CaptureSession:
             except Exception:
                 logger.exception('Unable to close capture helper')
 
-    def _failed(self, reason, error):
-        self.close()
-        # A stopped renderer or a lost worker often recovers as soon as the
-        # loading screen ends. Bound process creation on a persistent failure.
-        delay = _RECOVERY_DELAYS[self._retry_index]
-        self._retry_index = min(self._retry_index + 1, len(_RECOVERY_DELAYS) - 1)
-        self._retry_at = self._clock() + delay
-        self.status = {'backend': 'waiting', 'reason': reason}
-        self._wgc_failed = True
-        logger.warning('Window capture unavailable (%s); foreground screen fallback enabled', reason)
-
-    def _report_failure(self, error):
+    def _failed(self, error):
         diagnostic = _failure_reason(error)
+        # A previously healthy reader that diverges from a moving game
+        # gets a fresh session on the next pass. Failed starts back off.
+        restart = self._worker_ready and diagnostic in ('frame_timeout', 'blank_frame')
+        self._close_worker()
+        if restart:
+            self._retry_at = 0
+        else:
+            self._retry_at = self._clock() + _RECOVERY_DELAYS[self._retry_index]
+            self._retry_index = min(self._retry_index + 1, len(_RECOVERY_DELAYS) - 1)
+        self._wgc_failed = True
         fallback = ('screen' if self.status['backend'] == 'screen' else
-                    'failed' if self.status['reason'] == 'screen_unavailable' else 'waiting')
+                    'failed' if self.status['reason'] in ('screen_unavailable', 'screen_blank') else 'waiting')
+        if fallback != 'failed' and self.status['reason'] != 'window_changed':
+            self.status['reason'] = 'wgc_unavailable'
+        logger.warning('Window capture unavailable (%s), fallback=%s', diagnostic, fallback)
         error_log.record_diagnostic('capture_wgc', diagnostic,
                                     category='timeout' if diagnostic in ('timeout', 'frame_timeout', 'stale_frame') else 'other',
                                     code=getattr(error, 'winerror', None), fallback=fallback)
+
+    def _observe_screen(self, image, display):
+        # Compare only the verified foreground game's area. No screenshot is
+        # kept between calls, and no desktop capture is requested for this.
+        box = _client_box(image, display, self._key[2])
+        client = image if box is None or box == (0, 0, *image.size) else image.crop(box)
+        blank = _blank_frame(client)
+        if box is not None and self._worker_ready:
+            signature = hash(client.resize((64, 36), resample=0).tobytes())
+            now = self._clock()
+            if self._screen_signature != signature or self._unchanged_since is None or now < self._unchanged_since:
+                self._unchanged_since = now
+            self._screen_signature = signature
+        else:
+            self._screen_signature = self._unchanged_since = None
+        return blank
 
     def capture(self, hwnd, display, overlay_blocked=False):
         wgc_error = None
@@ -188,16 +231,18 @@ class CaptureSession:
                     if image.size != expected:
                         raise OSError('geometry_mismatch')
                     # A solid black frame is not a usable source for OCR.
-                    if max(high for low, high in image.getextrema()) <= 2:
+                    if _blank_frame(image):
                         now = self._clock()
                         if self._blank_since is None or now < self._blank_since:
                             self._blank_since = now
                         elif now - self._blank_since >= _BLANK_FRAME_GRACE_SECONDS:
-                            raise OSError('blank_frame')
+                            wgc_error = OSError('blank_frame')
                         # The normal foreground-only fallback remains available
                         # immediately; never send the black WGC frame to OCR.
                         self.status = {'backend': 'waiting', 'reason': 'no_frame'}
                     else:
+                        self._worker_ready = True
+                        self._screen_signature = self._unchanged_since = None
                         self._blank_since = None
                         self._retry_at = self._retry_index = 0
                         self.status = {'backend': 'wgc', 'reason': ''}
@@ -210,21 +255,41 @@ class CaptureSession:
                         self._screen_failure_reported = False
                         return CapturedFrame(image, ['wgc', hwnd, state['pid'], *state['client']], 'wgc')
             except (OSError, RuntimeError, ValueError, ImportError) as error:
-                self._failed('wgc_unavailable', error)
+                # The window can go away while the worker is waiting. Discard
+                # the old session before attempting any desktop fallback.
+                if capture_display.window_state(hwnd) != state or capture_display.overlay_blocks(hwnd):
+                    self.close()
+                    self.status = {'backend': 'waiting', 'reason': 'window_changed'}
+                    return None
                 wgc_error = error
         # Recheck foreground immediately before and after desktop capture.
         # A failed WGC session must never turn the user's browser into game OCR.
-        try:
-            return self._capture_fallback(hwnd, display)
-        finally:
-            if wgc_error is not None:
-                self._report_failure(wgc_error)
+        frame = self._capture_fallback(hwnd, display)
+        if self.status['reason'] == 'screen_blank' and self._blank_since is not None:
+            # Two independent black views agree. Keep the live WGC stream
+            # through the fade and start the mismatch timer only on divergence.
+            self._blank_since = None
+            if wgc_error is not None and _failure_reason(wgc_error) == 'blank_frame':
+                return None
+        if wgc_error is not None:
+            if _failure_reason(wgc_error) == 'frame_timeout' and self._unchanged_since is not None:
+                quiet = self._clock() - self._unchanged_since
+                if _BLANK_FRAME_GRACE_SECONDS <= quiet < _MAX_QUIET_SECONDS:
+                    # The pending request is still armed for the first new
+                    # frame. Closing it here loses that frame on resume.
+                    return frame
+            self._failed(wgc_error)
+        return frame
 
     def _capture_fallback(self, hwnd, display):
+        reason = 'wgc_unavailable' if self._wgc_failed else ''
+        if self._blank_since is not None:
+            reason = 'no_frame'
         if display and capture_display.foreground_game(hwnd):
             try:
                 image = capture_display.capture(display)
             except OSError as error:
+                self._screen_signature = self._unchanged_since = None
                 now = self._clock()
                 if self._screen_failure_since is None:
                     self._screen_failure_since = now
@@ -240,12 +305,18 @@ class CaptureSession:
             self._screen_failure_since = None
             self._screen_failure_reported = False
             if not capture_display.foreground_game(hwnd):
+                self._screen_signature = self._unchanged_since = None
                 self.status = {'backend': 'waiting', 'reason': 'window_changed'}
                 return None
-            reason = self.status['reason'] if self.mode == 'auto' else ''
+            # Even before the worker times out, a black desktop fallback
+            # supplies no OCR pixels. The foreground game is still visible.
+            if self.mode == 'auto' and self._observe_screen(image, display):
+                self.status = {'backend': 'waiting', 'reason': 'screen_blank'}
+                return None
             self.status = {'backend': 'screen', 'reason': reason}
             return CapturedFrame(image, capture_display.game_geometry(display), 'screen')
         self._screen_failure_since = None
         self._screen_failure_reported = False
-        self.status = {'backend': 'waiting', 'reason': self.status['reason'] or 'no_frame'}
+        self._screen_signature = self._unchanged_since = None
+        self.status = {'backend': 'waiting', 'reason': reason or 'no_frame'}
         return None

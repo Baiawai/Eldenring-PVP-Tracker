@@ -100,6 +100,16 @@
         status.dataset.statusFallback = fallback || '';
         status.textContent = key ? tr(key, fallback) : '';
     }
+    function showRate(rate) {
+        const value = panel.querySelector('.stats-overview .ratio_count');
+        if (!value) return;
+        const locale = document.documentElement.lang || undefined;
+        value.textContent = rate === null ? '—' : new Intl.NumberFormat(locale, {maximumFractionDigits:2}).format(rate);
+        // The cached template includes a literal percent sign even without a rate.
+        if (value.parentElement.matches('.stat-card--rate strong')) {
+            value.parentElement.replaceChildren(value, rate === null ? '' : ' %');
+        }
+    }
     function mode() {
         const current = window.selected_stats_mode;
         return ['Arena', 'Invasion', 'Defense'].includes(current) ? current :
@@ -185,7 +195,8 @@
     function setupDrawOverview() {
         const overview = panel.querySelector('.stats-overview');
         if (!overview) return;
-        overview.tabIndex = 0;
+        // The overview wraps to fit the pane and no longer needs a scroll stop.
+        overview.removeAttribute('tabindex');
         overview.setAttribute('role', 'group');
         overview.dataset.i18nAria = 'stats_title';
         overview.dataset.i18nAriaFr = 'Statistiques';
@@ -208,6 +219,71 @@
             if (losses) losses.after(card); else overview.appendChild(card);
         }
         card.hidden = mode() !== 'Arena';
+    }
+    // Reuse the translated totals in both current and cached templates.
+    // Only the ring includes captures whose result is unknown.
+    function setupOverview() {
+        const overview = panel.querySelector('.stats-overview');
+        const total = overview?.querySelector('.combats_count')?.closest('.stat-card');
+        const ring = node('outcomes_chart')?.closest('.stats-dashboard-chart');
+        const breakdown = node('outcomes_text');
+        if (!total || !breakdown) return;
+        const oldPanel = breakdown.closest('.stats-dashboard-card');
+        total.classList.add('stat-card--total');
+        if (ring) total.prepend(ring);
+        overview.prepend(total);
+        overview.append(breakdown);
+        const unknown = document.createElement('div');
+        unknown.className = 'stat-card stat-card--unknown';
+        unknown.hidden = true;
+        const label = document.createElement('span');
+        label.dataset.i18n = 'encounter_result_unknown';
+        label.dataset.i18nFr = 'Résultat indéterminé';
+        label.textContent = tr(label.dataset.i18n, label.dataset.i18nFr);
+        unknown.append(label, document.createElement('strong'));
+        const cards = [overview.querySelector('.victory_count')?.closest('.stat-card'),
+            overview.querySelector('.defeat_count')?.closest('.stat-card'),
+            overview.querySelector('.arena-draw-overview'), unknown];
+        breakdown.replaceChildren(...cards.filter(Boolean));
+        oldPanel?.remove();
+    }
+
+    function setupChartViews() {
+        const graph = panel.querySelector('.stats-graph');
+        const timeline = panel.querySelector('.stats-dashboard-timeline');
+        const durationCard = node('duration_title')?.closest('.stats-dashboard-card');
+        const details = panel.querySelector('.stats-details');
+        if (!graph || !timeline || !durationCard || !details) return;
+
+        // Keep the period-specific views together, before the lifetime totals.
+        durationCard.before(details);
+        graph.after(durationCard);
+        const plots = document.createElement('div');
+        plots.className = 'stats-plots';
+        const controls = document.createElement('div');
+        controls.className = 'stats-chart-views';
+        graph.before(plots);
+        plots.append(controls, graph, timeline);
+        const views = [graph, timeline];
+        views.forEach((view, index) => {
+            const heading = view.querySelector('h2');
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.dataset.i18n = heading.dataset.i18n;
+            button.dataset.i18nFr = heading.dataset.i18nFr || heading.textContent;
+            button.textContent = heading.textContent;
+            view.id = index ? 'stats_daily' : 'stats_trends';
+            button.setAttribute('aria-controls', view.id);
+            button.setAttribute('aria-pressed', String(index === 0));
+            view.hidden = index !== 0;
+            button.addEventListener('click', () => {
+                views.forEach((section, i) => {
+                    section.hidden = i !== index;
+                    controls.children[i].setAttribute('aria-pressed', String(i === index));
+                });
+            });
+            controls.append(button);
+        });
     }
     function setupGlobalPeriods() {
         const tabs = panel.querySelector('.stats-mode-tabs');
@@ -248,11 +324,19 @@
     }
     function clearData() {
         clearCharts(); cached = null;
-        panel.querySelectorAll('.stats-overview .victory_count, .stats-overview .defeat_count, .stats-overview .egality_count, .stats-overview .combats_count, .stats-overview .ratio_count').forEach(element => { element.textContent = '—'; });
+        panel.querySelectorAll('.stats-overview .victory_count, .stats-overview .defeat_count, .stats-overview .egality_count, .stats-overview .combats_count').forEach(element => { element.textContent = '—'; });
+        showRate(null);
         dominanceSignature = null;
         avatarQueue.length = 0;
         ['sample','duration_mean','duration_median','duration_min','duration_max','duration_count','dominated','dominant'].forEach(id => setText(id, '—'));
-        ['outcomes_text','timeline_text'].forEach(id => { const el = node(id); if (el) el.replaceChildren(); });
+        node('timeline_text')?.replaceChildren();
+        const unknown = panel.querySelector('.stat-card--unknown');
+        if (unknown) {
+            unknown.hidden = true;
+            unknown.querySelector('strong').textContent = '—';
+        }
+        const dominance = node('dominance');
+        if (dominance) dominance.hidden = true;
         panel.querySelectorAll('.stats-dominance-players').forEach(list => {
             if (avatarObserver) list.querySelectorAll('img').forEach(image => avatarObserver.unobserve(image));
             const body = list.querySelector('tbody');
@@ -275,20 +359,15 @@
     }
     function renderGraphs(data) {
         clearCharts();
-        const names = labels(), modes = ['victory', 'defeat', 'draw', 'unknown'];
-        const keys = data.mode === 'Arena' ? modes : modes.filter(key => key !== 'draw');
-        const colors = {victory:'#9ab982', defeat:'#c77d6a', draw:'#c7ad6b', unknown:'#858078'};
+        const names = labels(), keys = ['victory', 'defeat'];
+        if (data.mode === 'Arena') keys.push('draw');
+        const colors = window.statsChartColors;
         const outcomes = data.outcomes || {};
-        const summary = node('outcomes_text');
-        if (summary) {
-            summary.replaceChildren();
-            if (!data.sample_count) summary.textContent = tr('stats_chart_empty', 'Aucune capture de résultat sur cette période.');
-            else keys.forEach(key => {
-                const item = document.createElement('span');
-                item.dataset.statsOutcome = key;
-                item.textContent = names[key] + ' : ' + number(outcomes[key]);
-                summary.appendChild(item);
-            });
+        const unknown = panel.querySelector('.stat-card--unknown');
+        if (integer(outcomes.unknown) && outcomes.unknown > 0) keys.push('unknown');
+        if (unknown) {
+            unknown.hidden = !keys.includes('unknown');
+            unknown.querySelector('strong').textContent = number(outcomes.unknown);
         }
         const timeline = data.timeline.filter(item => item && typeof item.date === 'string');
         const tableHost = node('timeline_text');
@@ -318,15 +397,14 @@
         if (!canChart) return;
         if (outcomesCanvas && outcomeHasData) {
             outcomeChart = new window.Chart(outcomesCanvas, {type:'doughnut', data:{labels:keys.map(key => names[key]),
-                datasets:[{data:keys.map(key => integer(outcomes[key]) ? outcomes[key] : 0), backgroundColor:keys.map(key => colors[key]), borderColor:'#14130f', borderWidth:2}]},
-                options:{responsive:true, maintainAspectRatio:false, plugins:{legend:{display:false}}}});
+                datasets:[{data:keys.map(key => integer(outcomes[key]) ? outcomes[key] : 0), backgroundColor:keys.map(key => colors?.[key]), borderColor:'#12110e', borderWidth:2}]},
+                options:{responsive:true, maintainAspectRatio:false, animation:false, cutout:'87%', plugins:{legend:{display:false}}}});
         }
         if (timelineCanvas && timeline.length) {
             timelineChart = new window.Chart(timelineCanvas, {type:'bar', data:{labels:timeline.map(item => formatDate(item.date, false)),
-                datasets:keys.map(key => ({label:names[key], data:timeline.map(item => integer(item[key]) ? item[key] : 0), backgroundColor:colors[key]}))},
-                options:{responsive:true, maintainAspectRatio:false, interaction:{mode:'index', intersect:false},
-                    plugins:{legend:{labels:{color:'#ded2b8'}}}, scales:{x:{stacked:true, ticks:{color:'#c5b79b'}, grid:{display:false}},
-                    y:{stacked:true, beginAtZero:true, ticks:{precision:0,color:'#c5b79b'}, grid:{color:'rgba(196,170,110,.12)'}}}}});
+                datasets:keys.map(key => ({label:names[key], data:timeline.map(item => integer(item[key]) ? item[key] : 0),
+                    backgroundColor:colors?.[key], maxBarThickness:40}))},
+                options:window.statsChartOptions?.(true)});
         }
     }
     function setupDominance() {
@@ -430,15 +508,19 @@
             update('.victory_count', number(results.victory));
             update('.defeat_count', number(results.defeat));
             update('.egality_count', number(results.draw));
-            update('.combats_count', number(data.sample_count));
+            const count = number(data.sample_count);
+            update('.combats_count', count);
+            overview.querySelector('.combats_count')?.classList.toggle('is-long', count.length > 5);
             const valid = integer(results.victory) && integer(results.defeat) && (data.mode !== 'Arena' || integer(results.draw));
             const total = valid ? results.victory + results.defeat + (data.mode === 'Arena' ? results.draw : 0) : 0;
             const rate = total ? Math.round((results.victory / total * 100 + Number.EPSILON) * 100) / 100 : null;
-            update('.ratio_count', rate === null ? '—' : new Intl.NumberFormat(document.documentElement.lang || undefined, {maximumFractionDigits:2}).format(rate));
+            showRate(rate);
         }
         setText('sample', number(data.sample_count));
         const durationHeading = node('duration_title');
         if (durationHeading) {
+            const card = durationHeading.closest('.stats-dashboard-card');
+            if (card) card.hidden = data.sample_count === 0;
             let description = node('duration_mode');
             if (!description) {
                 description = document.createElement('p'); description.id = 'stats_dashboard_duration_mode';
@@ -524,5 +606,14 @@
         if (lastRevision !== null && revision !== lastRevision && !panel.hidden) schedule(false);
         lastRevision = revision;
     });
-    setupDominance(); setupGlobalPeriods(); setupDetailHelp(); setupDrawOverview(); setupDurationRange(); clearData(); syncTabs(); if (!panel.hidden) schedule(false);
+    setupDominance();
+    setupGlobalPeriods();
+    setupDetailHelp();
+    setupDrawOverview();
+    setupDurationRange();
+    setupOverview();
+    setupChartViews();
+    clearData();
+    syncTabs();
+    if (!panel.hidden) schedule(false);
 })();

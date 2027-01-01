@@ -92,8 +92,8 @@ def check(browser, url):
             document.querySelector('.btn_menu_settings[menu="9"]').click();
         }''')
         page.wait_for_function("() => !document.getElementById('history_purge').disabled")
-        page.once('dialog', lambda dialog: dialog.accept())
         page.evaluate("() => document.getElementById('history_purge').click()")
+        page.locator('dialog.tracker-dialog[open][data-section="history"] .tracker-accept').click()
         check_status('#history_action_status', 'history_purge_done', 'Historique actif purgé.')
 
         # Player records use numeric columns; both their visible column

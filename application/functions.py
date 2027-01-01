@@ -111,6 +111,10 @@ invasion_return_stage = None
 recent_invasion_no_result = None
 opponent_name = ''
 monitor_lock = threading.Lock()
+# A consent dialog can request an idle stop. Only the monitor, between two
+# frames, knows that a result is no longer being written.
+_consent_stop_lock = threading.Lock()
+_consent_stop_request = None
 # Installed by the executable after the local character service is created.
 # Imports used by isolated tests do not start a snapshot or a background worker.
 character_service = None
@@ -277,8 +281,10 @@ try:
 except Exception:
     app.logger.exception('Unable to load notification example')
 preview_wait_slots = threading.BoundedSemaphore(2)
-captures = []
-captures_stats = []
+# /capture only returns the latest result. Older images are paged from
+# storage and must not accumulate in memory throughout a long session.
+captures = deque(maxlen=1)
+captures_stats = deque(maxlen=1)
 array_stats = {
     "run":False,
     "text":"",
@@ -1176,25 +1182,25 @@ def init():
 
 
 
-    path_exemple_template = os.path.join(base_dir, 'template_notif.jpg') 
-    if os.path.exists(path_exemple_template):
-         
-        image_notif = cv2.imread(path_exemple_template)
-       
-        # Récupérez la taille de l'image
-        (h, w) = image_notif.shape[:2]
-        left = 0
-        top = 0
-        right = int(w)
-        bottom = int(h)
-        size_notification = [left, top, right, bottom, h, w]
-        notif_base64 = base64.b64encode(cv2.imencode('.jpg', image_notif)[1]).decode()
-        
-
-        return jsonify({"request": "success", "captures":captures, "capture_owner":owner, "character_id":character_id, "steam_names":steam_names, "user":user, "notif": notif_base64, "size_notification":size_notification, "settings":settings, "language_default": language_default, "interface_language":langue_select, "development_build":not STORE_BUILD})
-    else:                  
-        notif_base64 = ""               
-        return jsonify({"request": "success", "captures":captures, "capture_owner":owner, "character_id":character_id, "steam_names":steam_names, "user":user, "notif": notif_base64, "settings":settings, "language_default": language_default, "interface_language":langue_select, "development_build":not STORE_BUILD})
+    payload = dict(request='success', captures=captures, capture_owner=owner,
+                   character_id=character_id, steam_names=steam_names, user=user, notif='',
+                   settings=settings, language_default=language_default,
+                   interface_language=langue_select, development_build=not STORE_BUILD)
+    # This optional runtime preview may be missing or mid-write. The saved
+    # notification sample and locked region have a separate persistent source.
+    preview = os.path.join(base_dir, 'template_notif.jpg')
+    if os.path.isfile(preview):
+        try:
+            image = cv2.imread(preview)
+            if image is not None and image.size:
+                ok, encoded = cv2.imencode('.jpg', image)
+                if ok:
+                    h, w = image.shape[:2]
+                    payload.update(notif=base64.b64encode(encoded).decode(),
+                                   size_notification=[0, 0, w, h, h, w])
+        except cv2.error:
+            app.logger.warning('Unable to decode the temporary notification preview')
+    return jsonify(payload)
 
 @app.route("/nextCaptures", endpoint="nextCaptures", methods={"GET"})
 def next_captures():
@@ -1331,6 +1337,7 @@ def _run_monitor():
             app.logger.exception('Unable to save capture error log')
     finally:
         run_monitor = False
+        _finish_consent_stop(exiting=True)
         # A capture failure can end tracking without going through /stop.
         _cancel_monitor_ping()
         if capture_session is not None:
@@ -1471,6 +1478,56 @@ def stop():
     return jsonify({"request": "success"})
 
 
+@app.route("/stop-for-consent", methods={"POST"})
+def stop_for_consent():
+    """Never turn a late click in the ranking settings into a combat stop."""
+    global _consent_stop_request
+    from concurrent.futures import Future
+    with _consent_stop_lock:
+        if fight:
+            return jsonify(request='error', error='active_combat'), 409
+        if not run_monitor:
+            return jsonify(request='success')
+        if _consent_stop_request is not None:
+            return jsonify(request='error', error='busy'), 409
+        ticket = _consent_stop_request = Future()
+    try:
+        reason = ticket.result(timeout=5)
+    except TimeoutError:
+        # A stalled reader must not stop tracking later, after a retry or
+        # even after the player has started another session.
+        with _consent_stop_lock:
+            if _consent_stop_request is ticket:
+                _consent_stop_request = None
+                return jsonify(request='error', error='busy'), 409
+            reason = ticket.result()
+    if reason:
+        return jsonify(request='error', error=reason), 409
+    return jsonify(request='success')
+
+
+def _finish_consent_stop(*, exiting=False):
+    global _consent_stop_request
+    if _consent_stop_request is None:
+        return False
+    with _consent_stop_lock:
+        ticket = _consent_stop_request
+        if ticket is None:
+            return False
+        _consent_stop_request = None
+        if exiting or not run_monitor or fight:
+            ticket.set_result('active_combat' if fight else 'busy')
+            return False
+        try:
+            with app.app_context():
+                stop()
+        except Exception:
+            ticket.set_result('stop_failed')
+            raise
+        ticket.set_result(None)
+        return True
+
+
 def _stop_for_pending_store_update():
     """Stop at the capture-loop boundary, after any result has been saved."""
     if not (run_monitor and store_update.is_pending() and not fight):
@@ -1490,21 +1547,25 @@ def set_auto_start():
 
 @app.route("/capture", methods={"GET"})
 def capture_select():
-    global captures
     from application.init import database_user
+    try:
+        last = captures_stats[-1]
+    except IndexError:
+        # A late request can arrive just after the selected character changed.
+        return jsonify(request='error', reason='capture_unavailable'), 404
     user, character_id = character_view.project_with_owner(mode_user(load_user()[0], mode_select), mode_select, database_user)
     victory = user[2]
     defeat = user[3]
     egality = user[4]
     ratio = user[7]
-    global captures_stats
-    
-    last = captures_stats[-1]
     if len(last) > 5:
         image = last[5]
     else:
-        with open(path_start_fight, "rb") as f:
-            image = b64encode(f.read()).decode("utf-8")
+        try:
+            with open(path_start_fight, "rb") as f:
+                image = b64encode(f.read()).decode("utf-8")
+        except FileNotFoundError:
+            return jsonify(request='error', reason='capture_unavailable'), 404
     captures.append(image)
         
     
@@ -3499,7 +3560,7 @@ def monitor(ocr_executor, death_observer=None):
     # path_icon_runes = os.path.join(base_dir, 'icon_runes.png')  
     # icon_runes = cv2.imread(path_icon_runes, cv2.IMREAD_GRAYSCALE)
      
-    ever_game_visible = False
+    was_game_visible = False
     overlay_detector = steam_overlay.OverlayDetector()
     participant_verifier = game_ocr.ParticipantNotificationVerifier()
     last_preview_key = None
@@ -3508,7 +3569,7 @@ def monitor(ocr_executor, death_observer=None):
     while(True):
         # Do not stop from the Store checker thread: a result handler may set
         # fight=False before it has finished writing the capture and score.
-        if _stop_for_pending_store_update():
+        if _finish_consent_stop() or _stop_for_pending_store_update():
             return
         if count < count_limit and run_monitor == True:
             # Process consecutive frames as soon as the previous analysis ends.
@@ -3576,7 +3637,7 @@ def monitor(ocr_executor, death_observer=None):
             capture_available = captured_frame is not None
             if capture_available:
                 _use_capture_geometry(captured_frame)
-                ever_game_visible = True
+                was_game_visible = True
         
                 if game_detected == False:
                     with preview_condition:
@@ -3717,7 +3778,6 @@ def monitor(ocr_executor, death_observer=None):
             else:
                 _missing_defense_frame(death_observer, capture_session.status,
                                        overlay_detector.capture_blocked)
-                notify_hidden = False
                 last_preview_key, last_preview_box, last_preview_pixels = None, None, None
                 with preview_condition:
                     if game_detected:
@@ -3726,9 +3786,12 @@ def monitor(ocr_executor, death_observer=None):
                             preview_notification_box = None
                             preview_notification_version += 1
                         preview_condition.notify_all()
-                        notify_hidden = bool(ever_game_visible and game_running and not overlay_detector.capture_blocked)
-                if notify_hidden:
-                    tracker_notifications.notify('game_hidden')
+                # A black foreground frame can be a loading transition. Keep
+                # the notification armed if the game actually disappears next.
+                if was_game_visible and capture_session.status.get('reason') != 'screen_blank':
+                    was_game_visible = False
+                    if game_running and not overlay_detector.capture_blocked:
+                        tracker_notifications.notify('game_hidden')
                 time.sleep(.05)
                 
                 

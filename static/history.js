@@ -51,6 +51,8 @@
         allOption.after(option);
     }
     let entries = [];
+    let journalSummary = null;
+    let jumpId = 0;
     let hasMore = false;
     let generation = 0;
     let loading = false;
@@ -71,7 +73,7 @@
     if (!list.closest('.history-journal')) {
         const journal = element('div', 'history-journal');
         const toolbar = element('div', 'history-toolbar');
-    const heading = panel.querySelector('.players-list-heading');
+        const heading = panel.querySelector('.players-list-heading');
         const filters = panel.querySelector('.history-controls');
         list.before(journal);
         journal.appendChild(toolbar);
@@ -195,6 +197,52 @@
             list.setAttribute('aria-labelledby', title.id);
         }
     }
+    // Keep the original controls and heading when upgrading a cached template.
+    const journal = list.closest('.history-journal');
+    const header = panel.querySelector('.history-header') || element('header', 'players-header history-header');
+    const overview = journal.querySelector('.history-toolbar') || element('div');
+    overview.className = 'history-overview';
+    header.classList.add('history-toolbar');
+    journal.prepend(header);
+    const metrics = element('div', 'players-overview history-metrics');
+    filterButton.querySelector('.history-filter-toggle-label').classList.add('players-filter-toggle-label');
+    header.append(filterButton, metrics);
+    const applied = element('div', 'history-applied');
+    const appliedText = element('span');
+    const clearApplied = element('button');
+    clearApplied.type = 'button';
+    clearApplied.addEventListener('click', () => {
+        resetFilters.click();
+        filterButton.focus({preventScroll:true});
+    });
+    applied.append(appliedText, clearApplied);
+    const distribution = element('div', 'history-distribution');
+    const ring = element('div', 'history-ring');
+    ring.setAttribute('aria-hidden', 'true');
+    const legend = element('div', 'history-legend');
+    legend.setAttribute('role', 'group');
+    distribution.append(ring, legend);
+    const activity = element('div', 'history-activity');
+    const activityDate = element('span');
+    const readout = element('span', 'history-readout');
+    const activityHeading = element('div', 'history-activity-heading');
+    const scale = element('div', 'history-scale');
+    scale.setAttribute('aria-hidden', 'true');
+    const bars = element('div', 'history-bars');
+    bars.setAttribute('role', 'group');
+    bars.setAttribute('aria-labelledby', 'history_count');
+    const axis = element('div', 'history-axis');
+    activityHeading.append(count, activityDate, readout);
+    activity.append(activityHeading, scale, bars, axis);
+    overview.append(distribution, activity);
+    const jumpBanner = element('div', 'history-jump');
+    const jumpDate = element('span');
+    const recent = element('button');
+    recent.type = 'button';
+    recent.addEventListener('click', () => load('jump', 0));
+    jumpBanner.append(jumpDate, recent);
+    header.after(applied, overview, jumpBanner);
+    if (heading) list.before(heading);
     if (!more.closest('.history-footer')) {
         const footer = element('div', 'history-footer');
         more.before(footer);
@@ -223,7 +271,7 @@
     archiveReturn.type = 'button';
     archiveBanner.hidden = true;
     archiveBanner.append(archiveLabel, archiveReturn);
-    list.before(archiveBanner);
+    header.after(archiveBanner);
     // Keep the journal scrollable without pushing the archive controls away.
     list.tabIndex = 0;
     const moreError = element('p', 'history-action-status');
@@ -464,14 +512,26 @@
     async function mutate(url, kind) {
         if (mutationPending || dataScope() === 'unassigned' || !storage) return;
         const revision = scopeRevision;
-        const confirmation = kind === 'purge'
+        const character = storage.character_id;
+        const title = () => {
+            if (kind === 'purge') return tr('history_purge', 'Purger l’historique');
+            if (kind === 'archive') return tr('history_archive', 'Archiver l’historique');
+            return tr('history_archives_title', 'Archives');
+        };
+        const message = () => kind === 'purge'
             ? tr('history_purge_scope_confirm', 'Supprimer définitivement l’historique actif affiché, y compris les rencontres Steam ? Les autres personnages, archives, captures et statistiques sont conservés.')
             : kind === 'archive'
                 ? tr('history_archive_scope_confirm', 'Archiver l’historique actif affiché, y compris les rencontres Steam ? Les autres personnages, captures et statistiques sont conservés.')
                 : kind === 'delete'
                     ? tr('history_archive_scope_delete_confirm', 'Supprimer les événements affichés dans cette archive ? Les autres personnages, l’historique actif, les captures et les statistiques sont conservés.')
                     : tr('history_restore_scope_confirm', 'Restaurer les événements affichés de cette archive dans l’historique actif ? L’archive est conservée.');
-        if (!window.confirm(confirmation)) return;
+        const confirmed = await window.uiConfirm({
+            section:'history', title, message, destructive:kind === 'purge' || kind === 'delete',
+            accept:() => kind === 'restore' ? tr('history_restore', 'Restaurer')
+                : kind === 'archive' ? tr('history_archive', 'Archiver l’historique') : tr('history_archive_delete', 'Supprimer')
+        });
+        if (!confirmed || mutationPending || revision !== scopeRevision || dataScope() === 'unassigned'
+                || !storage || storage.character_id !== character || storage.monitor_running) return;
         mutationPending = true; renderStorage(); window.uiSetStatus(actionStatus);
         try {
             const query = new URLSearchParams();
@@ -524,15 +584,227 @@
         observer.observe(settingsPanel, {attributes:true, attributeFilter:['class','style','hidden']});
         updateStorageVisibility();
     }
-    function render(preservePosition) {
+    const modeNames = ['Arena', 'Invasion', 'Defense', 'System', 'Unknown'];
+    const typeLabels = {
+        detection:['history_type_detection', 'Détection'],
+        steam:['history_type_steam', 'Rencontre Steam'],
+        monitor:['history_type_monitor', 'Suivi']
+    };
+    function eventGroup(kind) {
+        if (kind === 'detection') return 'detection';
+        if (kind?.startsWith('steam_')) return 'steam';
+        if (kind?.startsWith('monitor_')) return 'monitor';
+        return '';
+    }
+    function renderAppliedFilters() {
+        const labels = [];
+        if (mode.value !== 'all') labels.push(modeLabel(mode.value));
+        if (eventType.value !== 'all') labels.push(tr(...typeLabels[eventType.value]));
+        if (search.value.trim()) labels.push(search.value.trim());
+        for (const field of [fromDate, toDate]) {
+            if (field.value) labels.push(field.labels[0].textContent + ' ' + field.value.split('-').reverse().join('/'));
+        }
+        applied.hidden = !labels.length;
+        appliedText.textContent = labels.join(' · ');
+        clearApplied.textContent = tr('history_filters_reset', 'Réinitialiser');
+        header.dataset.mode = mode.value;
+        header.dataset.type = eventType.value;
+        header.toggleAttribute('data-archive', Boolean(archiveView));
+    }
+
+    // A tracker already running before the update can still serve the old API.
+    function loadedSummary() {
+        const groups = {detection:0, steam:0, monitor:0};
+        const categories = new Map(modeNames.map(name => [name, 0]));
+        const points = [];
+        for (const entry of entries) {
+            const group = eventGroup(entry.kind);
+            if (group) groups[group]++;
+            const name = categories.has(entry.mode) ? entry.mode : 'Unknown';
+            categories.set(name, categories.get(name) + 1);
+            // Times in the log are local wall-clock values. Use a uniform axis
+            // without converting them through the browser's time zone.
+            const date = /^(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d)/.exec(entry.date);
+            if (date) {
+                const minute = Date.UTC(+date[1], date[2] - 1, +date[3], +date[4], +date[5]) / 60000;
+                points.push({minute, name, id:entry.id});
+            }
+        }
+        return {total:entries.length, types:groups, modes:Object.fromEntries(categories), activity:loadedActivity(points)};
+    }
+
+    function renderOverview() {
+        renderAppliedFilters();
+        metrics.hidden = overview.hidden = !entries.length;
+        if (!entries.length) {
+            metrics.replaceChildren();
+            legend.replaceChildren();
+            bars.replaceChildren();
+            ring.style.removeProperty('--breakdown');
+            for (const node of [ring, count, activityDate, readout, scale, axis]) node.replaceChildren();
+            return;
+        }
+        const stats = journalSummary || loadedSummary();
+        count.textContent = stats.total + ' ' + (stats.total === 1 ? tr('history_event', 'Événement') : tr('history_archive_events', 'événements'));
+        if (!journalSummary && hasMore) count.textContent = tr('events_shown', 'Événements affichés') + ' · ' + stats.total;
+        metrics.replaceChildren();
+        for (const group of Object.keys(typeLabels)) {
+            const stat = element('div', 'players-metric');
+            stat.dataset.group = group;
+            const label = group === 'detection' ? tr('history_detections', 'Détections')
+                : group === 'steam' ? 'Steam' : tr(...typeLabels[group]);
+            stat.append(element('span', '', label), element('strong', '', stats.types[group]));
+            metrics.appendChild(stat);
+        }
+        const stops = [];
+        let used = 0;
+        legend.setAttribute('aria-label', tr('history_category', 'Catégorie'));
+        for (const name of modeNames) {
+            const total = stats.modes[name];
+            let item = legend.querySelector('[data-mode="' + name + '"]');
+            if (!item) {
+                item = element('button');
+                item.type = 'button';
+                item.dataset.mode = name;
+                item.append(element('span'), element('strong'));
+                item.addEventListener('click', () => {
+                    mode.value = mode.value === name ? 'all' : name;
+                    filtersChanged();
+                    filterButton.focus({preventScroll:true});
+                });
+                legend.appendChild(item);
+            }
+            item.hidden = !total;
+            if (!total) continue;
+            const start = 100 * used / stats.total;
+            used += total;
+            stops.push('var(--' + name + ') ' + start + '% ' + 100 * used / stats.total + '%');
+            item.firstChild.textContent = modeLabel(name);
+            item.lastChild.textContent = total;
+            item.setAttribute('aria-pressed', String(mode.value === name));
+            item.title = mode.value === name ? tr('history_all_categories', 'Toutes les catégories')
+                : tr('history_filter_drawer', 'Filtre') + ' · ' + modeLabel(name);
+        }
+        ring.style.setProperty('--breakdown', 'conic-gradient(' + stops.join(',') + ')');
+        ring.textContent = stats.total;
+        ring.classList.toggle('is-large', stats.total >= 10000);
+        renderActivity(stats.activity);
+    }
+
+    function loadedActivity(points) {
+        if (points.length !== entries.length) return null;
+        let first = points[0].minute, last = first;
+        for (const {minute} of points) {
+            first = Math.min(first, minute);
+            last = Math.max(last, minute);
+        }
+        // Choose a readable interval from minutes through days, keeping gaps.
+        const day = 1440;
+        const minimum = Math.ceil((last - first + 1) / 18);
+        const step = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, day, 2 * day, 7 * day]
+            .find(size => size >= minimum) || Math.ceil(minimum / day) * day;
+        const start = Math.floor(first / step) * step;
+        const bins = Array.from({length:Math.floor((last - start) / step) + 1}, () => ({total:0, counts:{}}));
+        for (const point of points) {
+            const bin = bins[Math.floor((point.minute - start) / step)];
+            if (!bin.total) bin.id = point.id;
+            bin.total++;
+            bin.counts[point.name] = (bin.counts[point.name] || 0) + 1;
+        }
+        return {first, last, start, step, bins};
+    }
+
+    function renderActivity(series) {
+        const previous = bars.contains(document.activeElement) ? document.activeElement.dataset.start : null;
+        bars.replaceChildren();
+        axis.replaceChildren();
+        activityDate.textContent = readout.textContent = '';
+        bars.hidden = axis.hidden = scale.hidden = !series;
+        if (!series) return;
+        const {first, last, start, step, bins} = series;
+        const day = 1440;
+        const peak = Math.max(...bins.map(bin => bin.total));
+        scale.replaceChildren(element('span', '', peak), element('span', '', 0));
+        const stamp = minute => new Date(minute * 60000).toISOString();
+        const clock = minute => stamp(minute).slice(11, 16);
+        const date = minute => stamp(minute).slice(0, 10).split('-').reverse().join('/');
+        const sameDay = date(first) === date(last);
+        const label = minute => sameDay ? clock(minute) : date(minute) + (step < day ? ' · ' + clock(minute) : '');
+        const summary = sameDay ? date(first) : '';
+        activityDate.textContent = summary;
+        axis.appendChild(element('span', '', label(first)));
+        if (first !== last) axis.appendChild(element('span', '', label(last)));
+        const action = tr('history_jump', 'Voir les événements');
+        let firstBar;
+        bins.forEach((bin, index) => {
+            if (!bin.total) {
+                bars.appendChild(element('span', 'history-gap'));
+                return;
+            }
+            const bar = element('button', 'history-bar');
+            const left = Math.max(first, start + index * step);
+            const right = Math.min(last, start + (index + 1) * step - 1);
+            const range = label(left) + (label(left) === label(right) ? '' : ' – ' + label(right));
+            const value = range + ' · ' + bin.total;
+            bar.type = 'button';
+            bar.dataset.start = start + index * step;
+            const period = (sameDay ? summary + ' · ' : '') + range;
+            bar.setAttribute('aria-label', action + ' · ' + period + ' · ' + bin.total);
+            bar.title = action + ' · ' + period + '\n' + modeNames.filter(key => bin.counts[key])
+                .map(key => modeLabel(key) + ' · ' + bin.counts[key]).join('\n');
+            bar.tabIndex = firstBar ? -1 : 0;
+            if (!firstBar) firstBar = bar;
+            for (const name of modeNames) {
+                if (!bin.counts[name]) continue;
+                const segment = element('span');
+                segment.dataset.mode = name;
+                segment.style.height = 100 * bin.counts[name] / peak + '%';
+                bar.appendChild(segment);
+            }
+            bar.dataset.value = value;
+            bar.addEventListener('mouseenter', () => { readout.textContent = value; });
+            bar.addEventListener('focus', () => { readout.textContent = value; });
+            bar.addEventListener('mouseleave', () => { readout.textContent = bars.querySelector(':focus')?.dataset.value || ''; });
+            bar.addEventListener('blur', () => { readout.textContent = ''; });
+            bar.addEventListener('click', () => {
+                const row = tableBody.querySelector('[data-history-id="' + bin.id + '"]');
+                if (row) focusRow(row);
+                else load('jump', bin.id);
+            });
+            bars.appendChild(bar);
+        });
+        if (previous) (bars.querySelector('[data-start="' + previous + '"]') || firstBar).focus({preventScroll:true});
+    }
+    function focusRow(row) {
+        row.focus({preventScroll:true});
+        list.style.scrollPaddingTop = tableHead.offsetHeight + 'px';
+        row.scrollIntoView({block:row === tableBody.rows[0] ? 'nearest' : 'start', inline:'nearest'});
+    }
+    bars.addEventListener('keydown', event => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        event.preventDefault();
+        const buttons = Array.from(bars.querySelectorAll('button'));
+        const next = buttons.indexOf(event.target) + (event.key === 'ArrowLeft' ? -1 : 1);
+        buttons[next]?.focus({preventScroll:true});
+    });
+
+    function render(preservePosition, keepOverview = false) {
+        if (!entries.length) {
+            journalSummary = null;
+            jumpId = 0;
+        }
+        jumpBanner.hidden = !jumpId;
+        jumpDate.textContent = jumpId ? formatDate(entries[0].date) : '';
+        recent.textContent = '↑ ' + tr('recent_events', 'Événements récents');
         archiveBanner.hidden = !archiveView;
         archiveLabel.textContent = archiveView ? tr('history_archives_title', 'Archives') + ' · ' + formatDate(archiveView.created_at) : '';
         archiveReturn.textContent = tr('history_archive_return', 'Historique actif');
         columns.forEach(([key, fallback], index) => { headerRow.cells[index].textContent = tr(key, fallback); });
+        headerRow.cells[2].dataset.secondary = headerRow.cells[3].textContent;
         const anchor = preservePosition && Array.from(tableBody.querySelectorAll('.history-entry')).find(card => card.getBoundingClientRect().bottom > tableHead.getBoundingClientRect().bottom);
         const anchorId = anchor && anchor.dataset.historyId;
         const anchorOffset = anchor && anchor.getBoundingClientRect().top;
-        count.textContent = window.uiCurrentLanguage && window.uiCurrentLanguage() !== 'fra' ? tr('events_shown', 'Événements affichés') + ' : ' + entries.length : entries.length + (entries.length === 1 ? ' événement affiché' : ' événements affichés');
+        if (!journalSummary || !keepOverview) renderOverview();
         more.hidden = !hasMore;
         if (!entries.length) {
             const labels = {
@@ -563,6 +835,7 @@
             }
             const card = element('tr', 'history-entry');
             card.dataset.historyId = entry.id;
+            card.tabIndex = -1;
             const date = element('td', 'history-date');
             const time = element('time');
             const dateParts = formatDate(entry.date).split(' · ');
@@ -612,14 +885,13 @@
             badge.dataset.mode = entry.mode;
             category.appendChild(badge);
             const type = element('td', 'history-event-type');
-            const eventTypeLabel = entry.kind === 'detection' ? tr('history_type_detection', 'Détection')
-                : entry.kind && entry.kind.startsWith('steam_') ? tr('history_type_steam', 'Rencontre Steam')
-                : entry.kind && entry.kind.startsWith('monitor_') ? tr('history_type_monitor', 'Suivi') : '—';
-            type.textContent = eventTypeLabel;
+            const group = eventGroup(entry.kind);
+            type.textContent = group ? tr(...typeLabels[group]) : '—';
             const metadata = entry.metadata && typeof entry.metadata === 'object' ? entry.metadata : {};
             const resultLabel = ({victory:tr('victory', 'Victoire'), defeat:tr('defeat', 'Défaite'),
                 draw:tr('draw', 'Égalité')})[metadata.outcome] || '—';
             const result = element('td', 'history-result', resultLabel);
+            if (resultLabel !== '—') result.dataset.outcome = metadata.outcome;
             const player = element('td', 'history-player');
             const steamEvent = entry.kind && entry.kind.startsWith('steam_');
             const playerName = steamEvent ? (metadata.name || metadata.id || '') : (metadata.opponent || '');
@@ -627,6 +899,7 @@
                 appendPlayerName(player, playerName, playerName, steamEvent ? 'steam' : (metadata.opponent_source || ''),
                     steamEvent ? String(metadata.id || '') : '');
             } else player.textContent = '—';
+            if (!playerName) player.classList.add('is-empty');
             card.append(date, message, category, type, result, player);
             rowSignatures.set(card, signature);
             if (previous) {
@@ -638,19 +911,28 @@
         });
         if (anchorId) {
             const replacement = Array.from(list.querySelectorAll('.history-entry')).find(card => card.dataset.historyId === anchorId);
-            if (replacement) list.scrollTop += replacement.getBoundingClientRect().top - anchorOffset;
+            const zoom = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
+            if (replacement) list.scrollTop += (replacement.getBoundingClientRect().top - anchorOffset) / zoom;
         }
     }
     function maybeLoadOlder() {
         if (panel.hidden || loading || !hasMore || autoLoadBlocked) return;
         if (list.scrollHeight - list.clientHeight - list.scrollTop <= 160) load('older');
     }
-    async function load(kind) {
-        if (loading || panel.hidden || (fromDate.value && toDate.value && fromDate.value > toDate.value)) return;
+    let queuedJump = null;
+    async function load(kind, targetId = 0) {
+        if (panel.hidden || (fromDate.value && toDate.value && fromDate.value > toDate.value)) return;
+        if (loading) {
+            if (kind === 'jump') queuedJump = targetId;
+            return;
+        }
         if (kind !== 'refresh') moreError.hidden = true;
         const version = generation;
         const filter = mode.value;
-        const before = kind === 'older' && entries.length ? entries[entries.length - 1].id : 0;
+        // A bar may point far beyond the loaded table. Seek directly to its
+        // newest event and keep that window when checking for fresh totals.
+        const anchor = kind === 'jump' ? targetId : kind === 'refresh' ? jumpId : 0;
+        const before = kind === 'older' && entries.length ? entries[entries.length - 1].id : anchor ? anchor + 1 : 0;
         loading = true;
         more.disabled = true;
         list.setAttribute('aria-busy', 'true');
@@ -664,14 +946,17 @@
             if (dataScope() === 'unassigned') query.set('scope', 'unassigned');
             if (archiveView) query.set('archive_id', String(archiveView.id));
             if (before) query.set('before', String(before));
+            if (kind === 'initial' || kind === 'refresh') query.set('summary', '1');
             const response = await fetch('/detection-history?' + query.toString(), {cache:'no-store'});
             if (!response.ok) throw new Error('history request failed');
             const data = await response.json();
             if (version !== generation || panel.hidden) return;
+            const summaryChanged = data.summary && JSON.stringify(data.summary) !== JSON.stringify(journalSummary);
             if (kind === 'older') {
                 entries = entries.concat(data.events);
                 hasMore = data.has_more;
-            } else if (kind === 'refresh') {
+            } else if (kind === 'refresh' && data.summary?.total !== 0) {
+                query.delete('summary');
                 const known = new Set(entries.map(entry => entry.id));
                 const refreshed = data.events.slice();
                 let cursorPage = data;
@@ -689,21 +974,38 @@
                 }
                 const fresh = new Map(refreshed.map(entry => [entry.id, entry]));
                 const added = refreshed.filter(entry => !known.has(entry.id));
-                if (!added.length && (entries.length || emptyState === 'empty') && entries.every(entry => !fresh.has(entry.id) || JSON.stringify(entry) === JSON.stringify(fresh.get(entry.id)))) return;
+                if (!summaryChanged && !added.length && (entries.length || emptyState === 'empty') && entries.every(entry => !fresh.has(entry.id) || JSON.stringify(entry) === JSON.stringify(fresh.get(entry.id)))) return;
                 entries = added.concat(entries.map(entry => fresh.get(entry.id) || entry));
                 if (!entries.length || entries.length <= data.events.length) hasMore = data.has_more;
             } else {
+                if (kind === 'jump' && targetId && data.events[0]?.id !== targetId) {
+                    queuedJump = 0;
+                    return;
+                }
+                jumpId = targetId;
+                autoLoadBlocked = false;
+                list.scrollTop = 0;
                 entries = data.events;
                 hasMore = data.has_more;
             }
+            if (data.summary) journalSummary = data.summary;
             emptyState = 'empty';
-            render(kind === 'older' || (kind === 'refresh' && list.scrollTop > 0));
+            render(kind === 'older' || (kind === 'refresh' && list.scrollTop > 0),
+                   kind === 'older' || kind === 'jump' || (kind === 'refresh' && !summaryChanged));
+            if (kind === 'jump' && entries.length) {
+                if (targetId) focusRow(tableBody.rows[0]);
+                else {
+                    panel.scrollTop = 0;
+                    list.focus({preventScroll:true});
+                }
+            }
         } catch (error) {
             if (version === generation && !panel.hidden && kind !== 'refresh') {
-                if (kind === 'older') {
-                    autoLoadBlocked = true;
+                if (kind === 'older' || kind === 'jump') {
+                    if (kind === 'older') autoLoadBlocked = true;
                     moreError.textContent = tr('history_error', 'Impossible de charger l’historique. Réessayez dans un instant.');
                     moreError.hidden = false;
+                    if (kind === 'jump') moreError.scrollIntoView({block:'nearest'});
                 }
                 else { emptyState = 'error'; render(); }
             }
@@ -711,7 +1013,10 @@
             loading = false;
             more.disabled = false;
             list.setAttribute('aria-busy', 'false');
+            const nextJump = queuedJump;
+            queuedJump = null;
             if (version !== generation && !panel.hidden && !searchTimer) load('initial');
+            else if (version === generation && nextJump !== null) load('jump', nextJump);
             else if (!panel.hidden && kind !== 'refresh') requestAnimationFrame(maybeLoadOlder);
         }
     }
@@ -730,8 +1035,11 @@
             if (other.classList.contains('active')) other.click();
         });
         panel.hidden = false;
+        panel.scrollTop = 0;
         button.classList.add('active');
         archiveView = null;
+        jumpId = 0;
+        journalSummary = null;
         entries = [];
         hasMore = false;
         autoLoadBlocked = false;
@@ -744,6 +1052,7 @@
         document.getElementById(id).addEventListener('click', closeHistory);
     });
     function filtersChanged() {
+        panel.scrollTop = 0;
         updateFilterIndicator();
         clearTimeout(searchTimer);
         searchTimer = null;

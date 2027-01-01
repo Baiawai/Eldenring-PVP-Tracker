@@ -15,6 +15,7 @@ from __main__ import app
 from application.init import database_capture, database_user
 from application.secur import encrypt_value, decrypt_value
 from application.geoip_country import country_code
+from application.history_summary import HistorySummary
 
 _PVP_TRANSACTION_FIELDS = ('pvp_events', '_pvp_events_scope', '_pvp_event_subject_refs',
                            'local_pvp_events', '_local_pvp_events_scope',
@@ -1260,6 +1261,9 @@ def detection_history():
     if len(query) > 100:
         return jsonify({'request': 'error'}), 400
     query = query.casefold()
+    if request.args.get('summary', '0') not in ('0', '1'):
+        return jsonify({'request':'error'}), 400
+    summary = HistorySummary() if request.args.get('summary') == '1' else None
     try:
         before = int(request.args.get('before', '0'))
     except ValueError:
@@ -1280,7 +1284,10 @@ def detection_history():
     if archive_id is not None:
         conditions.append('archive_id=?')
         params.append(archive_id)
-    if mode != 'all':
+    if mode == 'System' and archive_id is not None:
+        # Some old archives stored tracking starts as ordinary detections.
+        conditions.append("(mode='System' OR kind IN ('detection','monitor_start','monitor_stop','monitor_error'))")
+    elif mode != 'all':
         conditions.append('mode=?')
         params.append(mode)
     if dates[0]:
@@ -1294,36 +1301,49 @@ def detection_history():
     elif event_type in ('detection', 'monitor'):
         # Legacy archived starts can still be stored as detection messages.
         conditions.append("kind IN ('detection','monitor_start','monitor_stop','monitor_error')")
-    if before:
+    if before and summary is None:
         conditions.append(id_column + '<?')
         params.append(before)
     where = ' WHERE ' + ' AND '.join(conditions)
     events = []
+    has_more = False
     with closing(_connect()) as con:
         if archive_id is not None:
             from application import history_archive_schema
             history_archive_schema.ensure(con)
-        # Text and metadata are encrypted. Scan small batches without a plaintext
-        # index, continuing until the next matching page is known or exhausted.
+        # Feed rows and totals from the same descending scan. Release the
+        # SQLite read lock between batches while searching encrypted fields.
         cursor = None
-        while len(events) < 31:
+        while summary is not None or not has_more:
             page_where = where + (' AND ' + id_column + '<?' if cursor is not None else '')
             page_params = params + ([cursor] if cursor is not None else [])
-            rows = con.execute('SELECT ' + id_column + ',recorded_at,mode,message,kind,metadata FROM ' + table + page_where +
-                               ' ORDER BY ' + id_column + ' DESC LIMIT 128', page_params).fetchall()
+            # Current history already has normalized tracking kinds. Outside
+            # the visible page, ordinary totals require no encrypted payload.
+            details = bool(query) or len(events) < 30
+            message = 'message' if details or archive_id is not None else 'NULL'
+            metadata_column = 'metadata' if details else 'NULL'
+            rows = con.execute(f'SELECT {id_column},recorded_at,mode,{message},kind,{metadata_column} FROM {table}' +
+                               page_where + f' ORDER BY {id_column} DESC LIMIT 128', page_params).fetchall()
             if not rows:
                 break
             for row in rows:
-                text = decrypt_value(row[3]).decode('utf-8')
                 kind = row[4]
-                if text.startswith("Let's gooo !"):
-                    text, kind = 'Suivi démarré', 'monitor_start'
+                in_page = not before or row[0] < before
+                visible = in_page and len(events) < 30
+                text = None
+                if visible or query or (archive_id is not None and kind == 'detection'):
+                    text = decrypt_value(row[3]).decode('utf-8')
+                    if text.startswith("Let's gooo !"):
+                        text, kind = 'Suivi démarré', 'monitor_start'
                 category = ('steam' if kind.startswith('steam_') else
                             'monitor' if kind in ('monitor_start', 'monitor_stop', 'monitor_error') else
                             'detection' if kind == 'detection' else 'other')
                 if event_type != 'all' and event_type != category:
                     continue
-                metadata = json.loads(decrypt_value(row[5]).decode('utf-8')) if row[5] else None
+                event_mode = 'System' if category == 'monitor' else row[2]
+                if mode != 'all' and mode != event_mode:
+                    continue
+                metadata = json.loads(decrypt_value(row[5]).decode('utf-8')) if (visible or query) and row[5] else None
                 if query:
                     names = [text]
                     if isinstance(metadata, dict):
@@ -1331,7 +1351,15 @@ def detection_history():
                                      if isinstance((value := metadata.get(key)), str))
                     if not any(query in value.casefold() for value in names):
                         continue
-                event_mode = 'System' if category == 'monitor' else row[2]
+                if summary is not None:
+                    summary.add(row[0], row[1], event_mode, category)
+                if not in_page:
+                    continue
+                if not visible:
+                    has_more = True
+                    if summary is None:
+                        break
+                    continue
                 event = {'id':row[0], 'date':row[1], 'mode':event_mode, 'message':text,
                          'kind':kind, 'metadata':metadata}
                 if kind == 'detection' and event_mode == 'Invasion':
@@ -1342,12 +1370,13 @@ def detection_history():
                     if notice_key:
                         event['return_notice_key'] = notice_key
                 events.append(event)
-                if len(events) == 31:
-                    break
             cursor = rows[-1][0]
             if len(rows) < 128:
                 break
-    return jsonify({'request':'success', 'events':events[:30], 'has_more':len(events)>30})
+    result = dict(request='success', events=events, has_more=has_more)
+    if summary is not None:
+        result['summary'] = summary.result()
+    return jsonify(result)
 
 
 _ALL_CHARACTERS = object()

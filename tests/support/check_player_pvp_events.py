@@ -33,6 +33,8 @@ player = {'name': 'Synthetic player', 'total': 0, 'victories': 0, 'defeats': 0,
           'draws': 0, 'sightings': 0, 'roles': ['steam', 'ally'], 'relations': ['ally'],
           'last_seen': '2026-12-03 12:00:00', 'history': first_history,
           'history_has_more': True, 'history_total': 23, 'capture_refs': [],
+          'activity_modes': {'Ally': 17, 'Invasion': 1, 'Defense': 2, 'Hunter': 3},
+          'recent_results': [],
           'categories': [], 'favourite': False,
           'steam': {'id': steam_id, 'name': 'Synthetic player', 'mode': 'Defense',
                     'avatar_available': False, 'country_code': None,
@@ -102,6 +104,10 @@ with sync_playwright() as playwright:
     assert aliases.evaluate('(node) => node.scrollWidth <= node.clientWidth')
     page.set_viewport_size({'width': 1400, 'height': 1000})
     card.locator(':scope > summary').evaluate('(node) => node.click()')
+    assert not card.locator('.encounter-rate').count()
+    assert card.locator('.encounter-modes strong').all_text_contents() == ['17', '1', '2', '3']
+    assert not requests
+    assert card.locator('.encounter-modes [data-mode="Hunter"] i').evaluate('el => Math.abs(parseFloat(el.style.width) - 300/23) < 0.001')
     first = card.locator('.player-match').first
     assert 'Victoire' in first.inner_text()
     assert 'Envahisseur mort' in first.inner_text()
@@ -116,6 +122,7 @@ with sync_playwright() as playwright:
     card.locator('.player-history-more').click()
     page.wait_for_function("document.querySelectorAll('#players_list .player-match').length === 23")
     assert card.locator('.player-history-more').count() == 0
+    assert card.locator('.encounter-modes strong').all_text_contents() == ['17', '1', '2', '3']
     assert 'Chasseur' in card.locator('.player-match').last.inner_text()
     assert requests == [{'snapshot': ['synthetic'], 'offset': ['20'], 'scope': ['current']}]
     assert not errors, errors

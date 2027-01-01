@@ -213,6 +213,13 @@ def _leaderboard_previews(ranking, database_path, *, namespace=None):
         return None, set()
 
 
+def _has_consent_match(characters, ident):
+    """A grant requires exactly one slot with a single compatible candidate."""
+    return sum(1 for char in characters if len(char.get('candidates', [])) == 1 and
+               char['candidates'][0].get('id') == ident and
+               char['candidates'][0].get('match') == 'consistent_unverified') == 1
+
+
 class CharacterService:
     """Coordinate one tracker process; no work is started by construction."""
 
@@ -440,10 +447,7 @@ class CharacterService:
                     return True
                 character_profiles.verify_selected_legacy(self.database_path, ident, **self._scope)
                 observed = character_profiles.observe(self.database_path, summary)
-                matches = [char for char in observed['characters'] if len(char.get('candidates', [])) == 1 and
-                           char['candidates'][0].get('id') == ident and
-                           char['candidates'][0].get('match') == 'consistent_unverified']
-                if len(matches) != 1:
+                if not _has_consent_match(observed['characters'], ident):
                     return True
                 uri = self.database_path.resolve().as_uri() + '?mode=rw'
                 with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
@@ -526,18 +530,36 @@ class CharacterService:
         self._schedule_bundle_reconcile(result)
         return result
 
-    def diagnostic_status(self):
+    def diagnostic_status(self, *, participation=False):
         """Return fixed, non-identifying status codes from the latest refresh."""
         with self._operation:
-            state = self._status_locked().get('state', 'error')
+            # status() may start consent reconciliation. Keep diagnostics read-only.
+            status = self._status_locked(diagnostic=True)
+            state = status.get('state', 'error')
             stage, reason = self._refresh_diagnostic
             # Status itself can fail after a successful refresh. Do not attribute
             # that error to an earlier snapshot operation.
             if state != self._state:
                 stage, reason = 'status', 'unavailable'
-            return {'state': state, 'stage': stage, 'reason': reason}
+            result = {'state': state, 'stage': stage, 'reason': reason}
+            if participation:
+                selected = status.get('selected') or {}
+                matched = bool(selected and state == 'ready' and
+                               selected.get('account_id') == status.get('account_id') and
+                               _has_consent_match(status['characters'], selected['id']))
+                needs_selection = status.get('requires_selection') or (state == 'ready' and not matched)
+                result.update(
+                    selected=bool(selected) if state != 'error' else None,
+                    snapshot_ready=bool(matched and not needs_selection and status.get('snapshot_token')),
+                    requires_selection=needs_selection,
+                    character_consent=selected.get('ranking_consent'),
+                    bundle_pending=selected.get('ranking_bundle_pending'),
+                    reconnect_required=selected.get('ranking_bundle_reconnect_required'),
+                    tracking=status.get('tracking_active'), combat=status.get('active_combat'),
+                    blocked=status.get('change_blocked'))
+            return result
 
-    def _status_locked(self, *, summary_override=None):
+    def _status_locked(self, *, summary_override=None, diagnostic=False):
         try:
             selected = self._selected()
             legacy_error = None
@@ -569,6 +591,10 @@ class CharacterService:
                     with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
                         if self.namespace.network_allowed:
                             rank = character_consent.decision(db, selected['id'], **self._scope)
+                            if diagnostic:
+                                # The stored choice and current save readiness are
+                                # separate, including after a failed refresh.
+                                selected['ranking_consent'] = rank
                             bundle = character_bundle_consent.decision(db, selected['id'], **self._scope)
                             selected['ranking_consent_update_required'] = False
                             selected['rich_consent'] = character_rich_consent.decision(db, selected['id'], **self._scope)
@@ -616,8 +642,19 @@ class CharacterService:
             if state != 'ready' or summary is None:
                 return result
             observed = character_profiles.observe(self.database_path, summary)
-            known = {item['id']: item for item in observed['known_characters']}
             characters = observed['characters']
+            compatible = any(candidate['id'] == observed['selected_id'] and candidate['match'] == 'consistent_unverified'
+                             for char in characters for candidate in char['candidates'])
+            result.update(characters=characters, account_id=str(summary.steam_id),
+                          selected=selected, snapshot_token=self._token,
+                          requires_selection=not compatible or legacy_error is not None,
+                          # Existing remote scores may outlive empty local
+                          # counters. Ask explicitly even on a fresh profile.
+                          legacy_association_required=selected is None)
+            if diagnostic:
+                # No avatar, statistics or play-time previews for a support report.
+                return result
+            known = {item['id']: item for item in observed['known_characters']}
             try:
                 avatars = character_profiles.avatar_previews(self.database_path, summary, **self._scope)
             except (OSError, sqlite3.Error, ValueError, character_profiles.CharacterProfileError):
@@ -679,14 +716,6 @@ class CharacterService:
                 for candidate in char['candidates']:
                     candidate.update({key: known[candidate['id']][key]
                                       for key in ('name', 'level') if candidate['id'] in known})
-            compatible = any(candidate['id'] == observed['selected_id'] and candidate['match'] == 'consistent_unverified'
-                             for char in characters for candidate in char['candidates'])
-            result.update(characters=characters, account_id=str(summary.steam_id),
-                          selected=selected, snapshot_token=self._token,
-                          requires_selection=not compatible or legacy_error is not None,
-                          # Existing remote scores may outlive empty local
-                          # counters. Ask explicitly even on a fresh profile.
-                          legacy_association_required=selected is None)
             return result
         except (OSError, sqlite3.Error, ValueError, character_profiles.CharacterProfileError):
             return {'state': 'error', 'characters': [], 'selected': None,
@@ -1068,10 +1097,7 @@ class CharacterService:
                     raise CharacterServiceError('character_selection_changed')
                 character_profiles.verify_selected_legacy(self.database_path, ident, **self._scope)
                 observed = character_profiles.observe(self.database_path, self._summary)
-                matches = [char for char in observed['characters'] if len(char.get('candidates', [])) == 1 and
-                           char['candidates'][0].get('id') == ident and
-                           char['candidates'][0].get('match') == 'consistent_unverified']
-                if len(matches) != 1:
+                if not _has_consent_match(observed['characters'], ident):
                     raise CharacterServiceError('confirmation_required')
                 # Consent must refer to the same validated save that the user
                 # saw; never bind a decision to a slot changed meanwhile.

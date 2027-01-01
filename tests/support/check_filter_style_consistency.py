@@ -92,7 +92,7 @@ with sync_playwright() as p:
         page.wait_for_timeout(500)
         values = {name:style(selector) for name, selector in controls.items()}
         values['alignment'] = page.locator(trigger).evaluate('''node => {
-            const toolbar=node.closest('.players-directory-toolbar, .history-toolbar');
+            const toolbar=node.closest('.players-header');
             const b=node.getBoundingClientRect(), t=toolbar.getBoundingClientRect(), s=getComputedStyle(toolbar);
             return {height:b.height, right:t.right - parseFloat(s.paddingRight) - b.right, width:b.width, toolbar:t.width};
         }''')

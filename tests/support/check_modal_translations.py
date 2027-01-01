@@ -13,9 +13,27 @@ from playwright.sync_api import sync_playwright
 from check_online_profile_notice import CHROME, ROOT
 
 LANGUAGES = ['fra', *json.loads((ROOT / 'application/locales/ui_packs.json').read_text(encoding='utf-8'))]
-CONSENT_KEYS = ['online_consent_text', 'online_presence_notice', 'tracker_member_privacy', 'online_steam_login_required',
-                'online_steam_identity_consent', 'online_event_notice',
-                'online_event_new_only', 'online_player_content_risk']
+CONSENT_PARAGRAPHS = [
+    ['online_consent_summary'], ['online_steam_login_required', 'online_steam_identity_consent'],
+    ['online_conditions_label'], ['online_consent_text'], ['online_event_notice'],
+    ['online_event_new_only'], ['online_presence_notice'],
+    ['tracker_member_privacy'], ['online_sharing_details'], ['rich_data_details'],
+    ['observation_data_details', 'observation_data_future_only'], ['online_player_content_risk'],
+]
+
+
+def check_decision_layout(dialog, language):
+    assert dialog.evaluate('''dialog => {
+        const text = dialog.querySelector('#online_dialog_text');
+        const actions = dialog.querySelector('.online-dialog-actions');
+        const visible = el => {
+            const rect = el.getBoundingClientRect();
+            return rect.width && rect.height && rect.top >= 0 && rect.bottom <= innerHeight &&
+                rect.left >= 0 && rect.right <= innerWidth && el.scrollWidth <= el.clientWidth + 1;
+        };
+        return visible(text) && text.getBoundingClientRect().bottom <= actions.getBoundingClientRect().top &&
+            [...actions.querySelectorAll('button:not([hidden])')].every(visible);
+    }'''), language
 
 
 def mock_character(context):
@@ -23,7 +41,7 @@ def mock_character(context):
     context.route('**/characters/status', lambda route: route.fulfill(json={
         'state': 'ready', 'snapshot_token': 'fixture', 'requires_selection': False,
         'legacy_association_required': False,
-        'selected': {'id': character_id, 'name': 'Fixture', 'starting_class': 'samurai', 'ranking_consent': False},
+        'selected': {'id': character_id, 'name': 'Fixture', 'starting_class': 'samurai', 'ranking_consent': True},
         'characters': []}))
     context.route('**/character-data-scope-status', lambda route: route.fulfill(json={'supported': False}))
     context.route('**/local-migration-status', lambda route: route.fulfill(json={'state': None}))
@@ -45,9 +63,41 @@ def change_language(page, language):
     }''', language)
 
 
+def check_retention(page):
+    writes = []
+    def save(route):
+        writes.append(route.request.post_data)
+        route.fulfill(json={'settings': {'captures': 30, 'steam': 0}})
+
+    page.route('**/retention-settings', save)
+    dialog = page.locator('dialog.tracker-destructive[open]')
+    for kind in ('steam', 'captures'):
+        field = page.locator('#retention_' + kind)
+        assert field.input_value() == '0'
+        field.evaluate("e => { e.value = '30'; e.dispatchEvent(new Event('change')); }")
+        dialog.wait_for(state='visible')
+        assert dialog.locator('.tracker-cancel').evaluate('el => document.activeElement === el')
+        for language in LANGUAGES:
+            change_language(page, language)
+            words = page.evaluate('''kind => [uiT('retention_' + kind, document.querySelector('label[for="retention_' + kind + '"]').textContent),
+                uiT('retention_confirm', 'Les données plus anciennes seront supprimées au prochain démarrage. Continuer ?')]''', kind)
+            assert dialog.locator('h2').text_content() == words[0], language
+            assert words[1] in dialog.locator('p').text_content(), language
+            assert dialog.evaluate('d => d.scrollWidth <= d.clientWidth && d.scrollHeight <= d.clientHeight'), language
+        page.keyboard.press('Escape')
+        page.wait_for_function('kind => document.getElementById("retention_" + kind).value === "0"', arg=kind)
+        assert not writes
+    change_language(page, 'fra')
+    field.evaluate("e => { e.value = '30'; e.dispatchEvent(new Event('change')); }")
+    with page.expect_response('**/retention-settings'):
+        dialog.locator('.tracker-accept').click()
+    page.wait_for_function("() => !document.getElementById('retention_captures').disabled")
+    assert writes == ['kind=captures&days=30']
+    assert field.input_value() == '30'
+
+
 def check_consent(page):
-    # Participation now opens from the invitation, while the checkbox edits
-    # the selected character's separate consent.
+    # This character has already agreed. The invitation resumes at the terms.
     page.wait_for_function('''() => {
         const invitation = document.querySelector('.carde_info[info="online-leaderboard"]');
         return invitation && !invitation.hidden;
@@ -57,9 +107,13 @@ def check_consent(page):
     dialog = page.locator('.online-dialog')
     dialog.wait_for(state='visible')
     assert dialog.get_attribute('data-action') == 'participation'
+    terms = dialog.locator('[data-terms]:not([hidden])')
+    assert dialog.locator('details[open]').count() == 0
+    dialog.locator('[data-terms="sharing"]').click()
+    assert dialog.locator('[data-terms="encounters"]').is_visible()
     french = {
         'title': page.locator('#online_dialog_title').text_content(),
-        'body': page.locator('#online_dialog_text').text_content(),
+        'body': terms.all_text_contents(),
         'cancel': page.locator('#online_cancel').text_content(),
         'accept': page.locator('#online_accept').text_content(),
     }
@@ -73,18 +127,21 @@ def check_consent(page):
     for language in LANGUAGES:
         change_language(page, language)
         actual = [page.locator('#online_dialog_title').text_content(),
-                  page.locator('#online_dialog_text').text_content(),
+                  terms.all_text_contents(),
                   page.locator('#online_cancel').text_content(),
                   page.locator('#online_accept').text_content()]
         if language == 'fra':
             expected = [french['title'], french['body'], french['cancel'], french['accept']]
         else:
-            expected = page.evaluate('''([language, keys]) => {
+            expected = page.evaluate(r'''([language, paragraphs]) => {
                 const words = ELDEN_UI_PACKS[language].modern;
-                return [words.online_consent_title, keys.map(key => words[key]).join(' '),
+                const text = paragraphs.map(keys => keys.map(key => words[key]).join(' '));
+                return [words.online_consent_title, text,
                         words.online_cancel, words.online_accept];
-            }''', [language, CONSENT_KEYS])
+            }''', [language, CONSENT_PARAGRAPHS])
         assert actual == expected, (language, actual, expected)
+        assert dialog.locator('[data-terms="encounters"]').is_visible()
+        check_decision_layout(dialog, language)
         assert dialog.is_visible() and dialog.get_attribute('data-action') == 'participation'
         assert dialog.get_attribute('data-transition-nonce') == 'fixture'
         assert page.locator('#online_accept').is_disabled()
@@ -151,6 +208,7 @@ def check_disabling(page):
         }''', language)
         assert actual == expected, (language, actual, expected)
         assert dialog.is_visible() and dialog.get_attribute('data-disabling') == '1'
+        check_decision_layout(dialog, language)
         assert page.locator('#online_accept').is_disabled()
         assert not page.locator('#online_keep').is_hidden()
     page.evaluate("() => document.querySelector('.online-dialog').close()")
@@ -224,6 +282,7 @@ def main():
                         context = browser.new_context(viewport={'width': width, 'height': height})
                         context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url + '/') else route.abort())
                         context.route('**/onboarding-status', lambda route: route.fulfill(json={'first_capture': False, 'first_event': False}))
+                        context.route('**/retention-settings', lambda route: route.fulfill(json={'settings': {'captures': 0, 'steam': 0}}))
                         context.route('**/online-leaderboard/settings', lambda route: route.fulfill(json={'enabled': False, 'configured': True, 'state': 'idle', 'steam_status_observe': False}))
                         mock_character(context)
                         page = context.new_page()
@@ -233,6 +292,7 @@ def main():
                         page.wait_for_selector('.onboarding-card:not([hidden])', state='attached', timeout=10000)
                         page.wait_for_selector('.sprit', state='detached', timeout=30000)
                         change_language(page, 'fra')
+                        check_retention(page)
                         check_consent(page)
                         check_guide(page)
                         assert not errors, errors

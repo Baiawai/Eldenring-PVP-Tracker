@@ -27,7 +27,16 @@ for index in range(70):
               'capture_refs': [{'id': 1}], 'categories': ['duels'] if index % 3 == 0 else [], 'favourite': index % 4 == 0}
     if index % 2 == 0:
         player['steam'] = {'id': str(76561198000000000 + index), 'avatar_available': False, 'mode': 'Arena', 'country_code': 'FR' if index == 0 else 'DE' if index == 68 else None}
+    player['activity_modes'] = {'Invasion': 4, 'Defense': 2} if observed else {'Arena': 8}
     players.append(player)
+players[0]['activity_modes']['Invasion'] = 1
+players[0]['history'].extend([
+    {'kind': 'steam', 'mode': 'Invasion', 'outcome': 'defeat', 'outcome_perspective': 'tracker', 'date': '2026-11-29'},
+    {'kind': 'steam', 'mode': 'Arena', 'outcome': 'draw', 'date': '2026-11-28'},
+    {'kind': 'steam', 'mode': 'Arena', 'outcome': 'defeat', 'date': '2026-11-27'},
+])
+players[0]['recent_results'] = [players[0]['history'][i] for i in [0, 2, 3]] + [
+    {'mode': 'Arena', 'outcome': 'victory', 'date': '2026-10-10'}]
 categories = [{'id': 'duels', 'name': 'Duellistes', 'color': '#c6a05b', 'builtin': False}]
 state = {'fail': False, 'hold': False, 'legacy': False}
 held = []
@@ -89,6 +98,12 @@ with sync_playwright() as playwright:
                        'defeats': 94, 'unnamed_captures': 0, 'has_steam': True, 'has_summoning': False, 'exact_match': False}
             if not state['legacy']:
                 payload['countries'] = ['FR', 'DE']
+                modes = {}
+                for player in selected:
+                    for mode, count in player['activity_modes'].items():
+                        modes[mode] = modes.get(mode, 0) + count
+                payload['summary'] = dict(count=len(selected), activity_modes=modes,
+                    **{key:sum(p[key] for p in selected) for key in ('victories', 'defeats', 'draws')})
             if state['hold']:
                 state['hold'] = False
                 held.append((route, payload))
@@ -119,6 +134,11 @@ with sync_playwright() as playwright:
     page.evaluate('document.fonts.ready')
     page.wait_for_timeout(750)
     page.screenshot(path=str(OUT / 'players-desktop.png'))
+    assert page.locator('#players_list .player-card').count() == 30
+    assert page.locator('#players_panel .players-metric strong').all_text_contents() == ['70', '235', '94', '47']
+    assert page.locator('.players-rate').inner_text() == '62,5 %'
+    assert page.locator('.players-mode-bars strong').all_text_contents() == ['376', '93', '46']
+    page.evaluate("window.originalPlayersChart = document.querySelector('.players-rate')")
     assert page.locator('.players-column-heading > span').all_text_contents() == ['Pseudo', 'Pays', 'Victoires', 'Défaites', 'Égalités', 'Dernière rencontre']
     first = page.locator('#players_list .player-card').first
     assert first.locator('.player-country').inner_text() == 'France'
@@ -147,13 +167,19 @@ with sync_playwright() as playwright:
     first.locator('summary').first.focus()
     page.keyboard.press('Enter')
     assert first.evaluate('(node) => node.open')
+    # The rate uses the whole record, including the draw, not the visible history.
+    assert first.locator('.encounter-rate strong').inner_text() == '62,5 %'
+    assert first.locator('.encounter-figures strong').all_text_contents() == ['8', '5', '2', '1']
+    assert first.locator('.encounter-trend li').evaluate_all(
+        'items => items.map(item => item.className)') == ['victory', 'defeat', 'draw', 'victory']
+    assert first.evaluate("el => el.style.getPropertyValue('--won') === '62.5%' && el.style.getPropertyValue('--decided') === '87.5%'")
     # Opening another row closes the previous details, with mouse or keyboard.
     second = page.locator('#players_list .player-card').nth(1)
     second.locator(':scope > summary .player-record').click()
     assert second.evaluate('(node) => node.open')
     assert not first.evaluate('(node) => node.open')
     assert page.locator('#players_list .player-card[open]').count() == 1
-    second.locator(':scope > summary .player-record').click()
+    second.locator(':scope > summary .player-expand').click()
     assert page.locator('#players_list .player-card[open]').count() == 0
     second.locator(':scope > summary').focus()
     page.keyboard.press('Enter')
@@ -214,9 +240,8 @@ with sync_playwright() as playwright:
         return row.top >= header.bottom - 2 && row.top >= 0 &&
             card.bottom <= Math.min(window.innerHeight, area.getBoundingClientRect().bottom) + 2;
     }""")
-    assert page.locator('#players_panel').evaluate('(node) => node.scrollTop > 0')
     first_summary.click()
-    # A narrow screen clips the same list vertically and horizontally. Use a
+    # A narrow screen stacks the columns and clips the list vertically. Use a
     # real mouse click in its visible part without automatic browser scrolling.
     page.set_viewport_size({'width': 390, 'height': 900})
     page.locator('#players_panel').evaluate('(node) => node.scrollTop = 0')
@@ -268,7 +293,7 @@ with sync_playwright() as playwright:
     # Opening a row reveals its details below the sticky header, without
     # moving horizontal position or moving the list when a child is activated.
     scroller = page.locator('.players-list-scroll')
-    scroller.evaluate("(node) => { node.style.maxHeight = '550px'; node.style.width = '1000px'; node.style.maxWidth = '100%'; }")
+    scroller.evaluate("(node) => { node.style.maxHeight = '650px'; node.style.width = '1000px'; node.style.maxWidth = '100%'; }")
     scroller.scroll_into_view_if_needed()
     row = page.locator('#players_list .player-card').nth(8)
     summary = row.locator(':scope > summary')
@@ -325,27 +350,36 @@ with sync_playwright() as playwright:
     page.evaluate("window.originalPlayerRow = document.querySelector('.player-card'); window.originalPlayerFocus = document.activeElement")
     page.locator('.players-list-scroll').evaluate('(node) => node.scrollTop = node.scrollHeight')
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length >= 60")
+    assert page.evaluate("window.originalPlayersChart === document.querySelector('.players-rate')")
+    assert page.locator('.players-mode-bars strong').all_text_contents() == ['376', '93', '46']
     assert page.evaluate("window.originalPlayerRow === document.querySelector('.player-card') && window.originalPlayerFocus === document.activeElement")
     assert page.locator('.players-column-heading').evaluate('(node) => Math.abs(node.getBoundingClientRect().top - node.parentElement.getBoundingClientRect().top) < 3')
     page.locator('.players-filter-toggle').click()
     page.locator('#players_search').fill('no-match')
     page.wait_for_function("document.querySelector('#players_list .players-empty')?.textContent.includes('Aucun joueur')")
     assert page.locator('.players-column-heading').is_visible()
+    assert page.locator('.players-charts').is_hidden()
+    assert page.locator('#players_count').inner_text() == '0'
     page.locator('.players-filter-dialog-close').click()
     page.screenshot(path=str(OUT / 'players-empty.png'))
     page.locator('.players-filter-toggle').click()
     state['fail'] = True
     page.locator('#players_search').fill('unavailable')
     page.wait_for_function("document.querySelector('#players_list .players-empty')?.textContent.includes('Impossible')")
+    # Rendering the loading message can precede Playwright intercepting the request.
+    page.expose_function('playersRequestHeld', lambda: bool(held))
     state['hold'] = True
     page.locator('#players_search').fill('')
     page.wait_for_function("document.querySelector('#players_list .players-empty')?.textContent.includes('Chargement')")
-    assert held and page.locator('.players-list-scroll').get_attribute('aria-busy') == 'true'
+    page.wait_for_function("window.playersRequestHeld()", timeout=5000)
+    assert page.locator('.players-list-scroll').get_attribute('aria-busy') == 'true'
+    assert page.locator('.players-charts').is_hidden()
     route, payload = held.pop()
     route.fulfill(json=payload)
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length === 30")
     page.locator('.players-filter-dialog-close').click()
     page.evaluate("window.language = 'eng'; document.dispatchEvent(new Event('ui-language-change'))")
+    assert page.locator('.players-activity > span').inner_text() == 'Activity by mode · 515'
     assert page.locator('.players-column-heading > span').all_text_contents() == ['Player name', 'Country', 'Victories', 'Defeats', 'Draw', 'Last seen']
     page.evaluate("window.language = 'fra'; document.dispatchEvent(new Event('ui-language-change'))")
     for width in (1024, 390):
@@ -362,7 +396,7 @@ with sync_playwright() as playwright:
         page.locator('.players-list-scroll').scroll_into_view_if_needed()
         page.screenshot(path=str(OUT / f'players-rows-{width}.png'))
     page.locator('.players-list-scroll').evaluate('(node) => node.scrollLeft = node.scrollWidth')
-    assert page.locator('.players-list-scroll').evaluate('(node) => node.scrollLeft > 0')
+    assert page.locator('.players-list-scroll').evaluate('(node) => node.scrollLeft === 0 && node.scrollWidth <= node.clientWidth + 1')
     # Country choices cover the entire snapshot, including the last unloaded page.
     page.locator('.players-filter-toggle').click()
     picker = page.locator('.players-country-filter')
@@ -372,6 +406,8 @@ with sync_playwright() as playwright:
     picker.locator('[data-country="DE"]').click()
     page.wait_for_function("document.querySelectorAll('#players_list .player-card').length === 1")
     assert page.locator('#players_list .player-country').inner_text() == 'Allemagne'
+    assert page.locator('#players_panel .players-metric strong').all_text_contents() == ['1', '5', '2', '1']
+    assert page.locator('.players-mode-bars strong').all_text_contents() == ['8']
     picker.locator('summary').focus()
     page.keyboard.press('ArrowDown')
     assert picker.locator('details').evaluate('(node) => node.open')

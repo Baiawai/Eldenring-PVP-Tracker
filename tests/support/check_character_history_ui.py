@@ -23,12 +23,12 @@ with sync_playwright() as playwright:
             <p id="history_storage_note"></p><p id="history_monitor_note"></p><p id="history_action_status"></p>
             <section class="history-archives"><div id="history_archives_list"></div></section>
           </div></div>''')
+        page.add_script_tag(path=str(root / 'static/ui-i18n.js'))
         page.evaluate('''() => {
           window.scope = 'current'; window.requests = [];
           window.trackerDataScope = {get:() => window.scope};
           window.uiT = (key, fallback) => fallback;
           window.uiSetStatus = (node, key, fallback) => { node.textContent = fallback || ''; node.dataset.status = key || ''; };
-          window.confirm = () => true;
           window.fetch = async (path, options={}) => {
             const url = new URL(path, 'http://tracker.test'); window.requests.push(url.pathname + url.search);
             if (url.pathname.endsWith('/restore')) return {ok:false, json:async()=>({reason:'archive_id_conflict'})};
@@ -60,7 +60,12 @@ with sync_playwright() as playwright:
         page.evaluate("window.scope='current'; window.dispatchEvent(new Event('tracker-data-scope-change'))")
         page.wait_for_function("document.querySelector('#history_list').textContent.includes('Combat du personnage')")
         assert page.locator('#history_archives_list button').count() == 2
+        page.locator('#history_archives_list button').last.click()
+        assert page.locator('.tracker-destructive .tracker-cancel').evaluate('el => document.activeElement === el')
+        page.keyboard.press('Escape')
+        assert not page.evaluate("window.requests.some(url => url.includes('/delete'))")
         page.locator('#history_archives_list button').first.click()
+        page.locator('.tracker-dialog[data-section="history"] .tracker-accept').click()
         page.wait_for_function("document.querySelector('#history_action_status').dataset.status === 'history_archive_id_conflict'")
         assert 'archive et l’historique sont conservés' in page.locator('#history_action_status').inner_text()
         print('Scoped history: selection, browsing, return and archive collision verified.')

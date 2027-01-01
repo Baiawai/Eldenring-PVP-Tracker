@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 
 from flask import Response
 
@@ -16,6 +17,16 @@ _NUMBER = re.compile(r'^[0-9]{1,10}$')
 _FIELDS = frozenset(('source', 'line', 'exception', 'winerror', 'fallback', 'remote_reason', 'helper_phase'))
 _STATES = frozenset(('loading', 'ready', 'account_selection_required', 'no_save',
                      'copy_error', 'unsupported_save', 'error', 'stale_snapshot'))
+_SYNC_STATES = frozenset((
+    'idle', 'syncing', 'success', 'offline', 'disabled', 'not_configured', 'deleted',
+    'delete_pending', 'steam_cancel_pending', 'steam_remove_pending', 'language_remove_pending',
+    'enriched_withdrawal_pending', 'steam_login_required', 'event_consent_required',
+    'profile_required', 'invalid_statistics', 'server_changed', 'fresh_consent_required',
+    'pending_events', 'active_match', 'invalid_data', 'event_conflict', 'server_update_required',
+    'baseline_conflict', 'baseline_wait', 'character_sync_conflict', 'character_account_mismatch',
+    'character_selection_required', 'character_consent_required', 'character_recovery_error',
+    'legacy_character_consent_required', 'legacy_remote_name_missing', 'legacy_remote_name_mismatch',
+))
 _CHARACTER_STAGES = frozenset(('accounts', 'snapshot', 'read_save', 'parse_save', 'profile', 'status'))
 _CHARACTER_REASONS = frozenset(('source_unavailable', 'invalid_destination', 'unsupported_entry',
                                 'invalid_account', 'copy_unavailable', 'no_save',
@@ -123,23 +134,55 @@ def _response(body):
     return response
 
 
-def register_routes(app, service):
+def _label(value, allowed, default='unavailable'):
+    return value if isinstance(value, str) and value in allowed else default
+
+
+def _flags(status, *keys):
+    def flag(value):
+        return 'yes' if value is True else 'no' if value is False else 'unknown'
+    return ''.join(f'{key}={flag(status.get(key))}\n' for key in keys)
+
+
+def _read_status(read):
+    try:
+        status = read()
+        return status if isinstance(status, dict) else {}
+    except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError, KeyError):
+        return {}
+
+
+def _character_report(status):
+    state = _label(status.get('state'), _STATES)
+    reason = _label(status.get('reason'), _CHARACTER_REASONS, 'none')
+    stage = _label(status.get('stage'), _CHARACTER_STAGES, 'none')
+    build = 'store' if runtime_paths.STORE_BUILD else 'development' if not runtime_paths.FROZEN else 'packaged'
+    return (f'Elden Ring PvP Tracker\nversion={APP_VERSION}\nbuild={build}\n'
+            f'character_state={state}\ncharacter_stage={stage}\ncharacter_reason={reason}\n')
+
+
+def register_routes(app, service, *, migration_state=None):
     """Register reports behind the application's existing local session guard."""
     @app.get('/diagnostics/characters')
     def support_characters():
-        try:
-            status = service.diagnostic_status()
-            state = status.get('state')
-            state = state if state in _STATES else 'unavailable'
-            def label(key, allowed):
-                value = status.get(key)
-                return value if isinstance(value, str) and value in allowed else 'none'
-            reason, stage = label('reason', _CHARACTER_REASONS), label('stage', _CHARACTER_STAGES)
-        except (OSError, ValueError, TypeError, AttributeError, KeyError):
-            state, reason, stage = 'unavailable', 'none', 'none'
-        build = 'store' if runtime_paths.STORE_BUILD else 'development' if not runtime_paths.FROZEN else 'packaged'
-        return _response(f'Elden Ring PvP Tracker\nversion={APP_VERSION}\nbuild={build}\n'
-                         f'character_state={state}\ncharacter_stage={stage}\ncharacter_reason={reason}\n')
+        return _response(_character_report(_read_status(service.diagnostic_status)))
+
+    @app.get('/diagnostics/participation')
+    def support_participation():
+        # Keep each half useful if the other database is missing or locked.
+        character = _read_status(lambda: service.diagnostic_status(participation=True))
+        online = _read_status(lambda: service.ranking.participation_diagnostic())
+        sync = _label(online.get('sync'), _SYNC_STATES)
+        identity = _label(online.get('identity'), ('none', 'partial', 'bound', 'server_changed'))
+        migration = _label(migration_state, ('legacy_local_migration_pending', 'legacy_local_migration_unverifiable'), '')
+        return _response(
+            _character_report(character) +
+            _flags(character, 'selected', 'snapshot_ready', 'requires_selection', 'tracking', 'combat',
+                   'blocked', 'character_consent', 'bundle_pending', 'reconnect_required') +
+            _flags(online, 'configured', 'enabled', 'event_consent_pending',
+                   'server_consent_required', 'transition_blocked') +
+            f'identity={identity}\nsync={sync}\n' +
+            (f'migration={migration}\n' if migration else ''))
 
     @app.get('/diagnostics/log')
     def support_log():

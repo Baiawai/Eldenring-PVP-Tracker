@@ -18,53 +18,133 @@
   const section = document.createElement('section');
   section.className = 'contente_settings hide online-settings'; section.setAttribute('setting', '7');
   section.innerHTML = '<div class="form_single"><label class="form_single_left" for="online_enabled" data-online="online_participate">Participer au classement</label><div class="form_single_right"><input id="online_enabled" type="checkbox"></div></div><div class="form_single online-steam-state-row"><span class="form_single_left" data-online="online_steam_status_label">Compte Steam</span><div class="form_single_right"><span id="online_steam_state" class="online-steam-state" role="status" aria-live="polite"></span><button type="button" id="online_steam_login_button" data-online="online_steam_login" hidden>Connecter mon compte Steam</button></div></div><div class="form_single"><label class="form_single_left" for="online_steam" data-online="online_steam_share">Partager mon profil Steam</label><div class="form_single_right"><input id="online_steam" type="checkbox"></div></div><div class="form_single"><span class="form_single_left" data-online="online_recovery_label">Récupérer une installation</span><div class="form_single_right"><button type="button" id="online_recover" data-online="online_recovery_start">Récupérer</button></div></div>';
-  const characterRow = document.createElement('div'); characterRow.className = 'form_single online-character-row';
-  characterRow.innerHTML = '<span class="form_single_left" data-online="character_select_ranking_question"></span><div class="form_single_right"><span class="online-character-state" role="status" aria-live="polite"></span><button type="button" class="online-character-change" data-online="online_character_configure"></button></div>';
-  const characterState = characterRow.querySelector('.online-character-state');
-  const characterChange = characterRow.querySelector('.online-character-change');
-  const characterDialog = document.createElement('dialog'); characterDialog.className = 'online-character-dialog';
+  const nextStep = document.createElement('div');
+  nextStep.className = 'online-participation-step'; nextStep.hidden = true;
+  nextStep.innerHTML = '<span id="online_step_hint" role="status" aria-live="polite"></span><button type="button" aria-describedby="online_step_hint"></button>';
+  const stepHint = nextStep.querySelector('span'), stepAction = nextStep.querySelector('button');
+  section.firstElementChild.after(nextStep);
+  const disableAll = document.createElement('div');
+  disableAll.className = 'form_single online-disable-all'; disableAll.hidden = true;
+  disableAll.innerHTML = '<span class="form_single_left" id="online_all_label"></span><div class="form_single_right"><button type="button" aria-describedby="online_all_label"></button></div>';
+  section.appendChild(disableAll);
+  const copyControls = `
+    <button type="button" class="online-copy-diagnostic" data-online="online_diagnostic_copy"></button>
+    <p class="online-copy-status" role="status" aria-live="polite"></p>
+    <textarea class="online-copy-manual" readonly hidden dir="ltr" rows="4" spellcheck="false"></textarea>`;
+  const characterDialog = document.createElement('dialog'); characterDialog.className = 'tracker-dialog online-character-dialog';
   characterDialog.setAttribute('aria-labelledby', 'online_character_dialog_title');
-  characterDialog.innerHTML = '<h2 id="online_character_dialog_title"></h2><p class="online-character-name"></p><p data-character-help></p><p data-character-rich></p><p data-character-observations></p><p data-character-scope></p><p data-character-stop></p><p class="online-character-error" role="status" aria-live="polite"></p><div class="online-dialog-actions"><button type="button" data-character-close></button><button type="button" data-character-no></button><button type="button" data-character-yes></button></div>';
+  characterDialog.setAttribute('aria-describedby', 'online_character_name');
+  characterDialog.innerHTML = `
+    <div class="online-character-details" tabindex="0">
+      <header class="tracker-dialog-header"><p class="online-character-name" id="online_character_name"></p></header>
+      <div class="tracker-dialog-body">
+        <h2 id="online_character_dialog_title"></h2>
+        <p data-character-help></p><p data-character-sharing></p><p data-character-stop></p>
+        <details><summary data-sharing-title></summary><p data-character-rich></p>
+          <p data-character-observations></p><p data-character-scope></p></details>
+        <details><summary data-withdraw-title></summary><p data-character-withdraw></p></details>
+        <details class="online-character-diagnostic"><summary></summary><pre></pre>${copyControls}</details>
+      </div>
+    </div>
+    <div class="online-character-feedback">
+      <p id="online_character_message" class="online-character-error" role="status" aria-live="polite"></p>
+      <button type="button" data-character-retry hidden></button>
+    </div>
+    <div class="tracker-dialog-actions online-dialog-actions">
+      <button class="tracker-cancel" type="button" data-character-close autofocus></button>
+      <button type="button" data-character-no></button>
+      <button class="tracker-accept" type="button" data-character-yes aria-describedby="online_character_message"></button>
+    </div>`;
   document.body.appendChild(characterDialog);
   const characterName = characterDialog.querySelector('.online-character-name');
   const characterError = characterDialog.querySelector('.online-character-error');
   const characterClose = characterDialog.querySelector('[data-character-close]');
   const characterNo = characterDialog.querySelector('[data-character-no]');
   const characterYes = characterDialog.querySelector('[data-character-yes]');
+  const characterRetry = characterDialog.querySelector('[data-character-retry]');
+  const characterDiagnostic = characterDialog.querySelector('.online-character-diagnostic');
   const sharingNotice = document.createElement('p');
   sharingNotice.className = 'online-sharing-notice'; sharingNotice.setAttribute('role', 'status');
   sharingNotice.setAttribute('aria-live', 'polite'); sharingNotice.hidden = true; section.appendChild(sharingNotice);
   let migrationPending = false;
   let characterSnapshot = null, characterBusy = false, characterPreparing = false, characterOpening = false, characterRequest = 0, lastParticipationSettings = null;
-  let dialogCharacterId = null, dialogSelectionInvalid = false;
+  let dialogCharacterId = null, dialogSelectionInvalid = false, characterFailure = '';
   const characterBlocked = () => !!characterSnapshot && (characterSnapshot.tracking_active === true || characterSnapshot.active_combat === true || characterSnapshot.change_blocked === true);
+  const canRequestStop = () => characterSnapshot?.tracking_active === true && !characterSnapshot.active_combat;
+  function needsSelection() {
+    const s = characterSnapshot;
+    if (!s || s.state !== 'ready') return false;
+    if (s.requires_selection === true || s.preview_requires_selection !== undefined) return true;
+    // Mirror the service's single unambiguous match requirement. The service
+    // still independently verifies the save and selection before any grant.
+    if (!s.selected || !Array.isArray(s.characters) || !s.characters.length) return false;
+    return s.characters.filter(c => Array.isArray(c.candidates) && c.candidates.length === 1 &&
+      c.candidates[0].id === s.selected.id && c.candidates[0].match === 'consistent_unverified').length !== 1;
+  }
+  const validSnapshot = () => !!characterSnapshot && characterSnapshot.state === 'ready' &&
+    !!characterSnapshot.snapshot_token && !needsSelection();
+  function consentDialogFlags() {
+    // These three flags describe the current dialog and are unknown to the server.
+    return ['selection_changed=' + (dialogSelectionInvalid ? 'yes' : 'no'),
+      'can_allow=' + (characterYes.disabled ? 'no' : 'yes'),
+      'consent_error=' + (characterFailure || 'none')].join('\n');
+  }
+  function renderConsentDiagnostic() {
+    // Only fixed codes and flags. No name, account, profile ID, token or server response.
+    const s = characterSnapshot || {}, online = lastParticipationSettings || {};
+    const states = ['ready', 'loading', 'no_save', 'copy_error', 'unsupported_save', 'account_selection_required', 'stale_snapshot', 'error'];
+    const flag = value => value === true ? 'yes' : value === false ? 'no' : 'unknown';
+    characterDiagnostic.querySelector('summary').textContent = t('diagnostics_title', 'Diagnostic');
+    characterDiagnostic.querySelector('pre').textContent = [
+      'character_state=' + (states.includes(s.state) ? s.state : 'unavailable'),
+      'selected=' + flag(!!s.selected), 'snapshot_ready=' + flag(validSnapshot()),
+      'requires_selection=' + flag(s.requires_selection),
+      'tracking=' + flag(s.tracking_active), 'combat=' + flag(s.active_combat), 'blocked=' + flag(s.change_blocked),
+      'character_consent=' + flag(s.selected && s.selected.ranking_consent),
+      'configured=' + flag(online.configured), 'enabled=' + flag(online.enabled),
+      consentDialogFlags()
+    ].join('\n');
+  }
   function renderCharacterControls() {
     const selected = characterSnapshot && characterSnapshot.selected;
     const decision = selected && selected.ranking_consent;
-    const decisionText = decision === true ? t('character_tracker_yes', 'Oui') : decision === false ? t('character_tracker_no', 'Non') : t('character_select_ranking_required', 'Choisissez Oui ou Non pour ce personnage.');
-    characterState.textContent = selected ? ((selected.name || '') + ' : ' + decisionText) : t('character_selection_required', 'Choisissez un personnage avant de continuer.');
+    characterBanner.hidden = !selected?.name;
+    characterBanner.querySelector('span').textContent = t('character_data_scope_current', 'Personnage sélectionné');
+    characterBanner.querySelector('strong').textContent = selected?.name || '';
+    characterBanner.querySelector('small').textContent = selected?.level ? t('leaderboard_level', 'Niveau') + ' ' + selected.level : '';
+    renderParticipationStep(selected);
     // Withdrawal remains available while tracking or without a fresh save;
     // granting consent still requires an idle tracker and a valid snapshot.
-    characterChange.disabled = characterBusy || characterPreparing || !selected;
-    characterChange.title = '';
-    check.disabled = characterChange.disabled;
+    check.disabled = characterBusy || characterPreparing || !selected;
     check.checked = decision === true;
-    check.title = characterChange.title;
+    check.title = selected ? '' : stepHint.textContent;
     check.dispatchEvent(new Event('tracker-setting-render'));
     characterDialog.querySelector('h2').textContent = t('character_select_ranking_question', 'Autorisez-vous ce personnage à participer au classement ?');
     if (!dialogSelectionInvalid) characterName.textContent = selected && selected.name || '';
     characterDialog.querySelector('[data-character-help]').textContent = t('character_select_ranking_help', 'Si vous acceptez, son nom, son niveau, son avatar, ses statistiques existantes et ses futurs combats pourront être publiés après activation générale et connexion Steam.');
+    characterDialog.querySelector('[data-character-sharing]').textContent = t('online_encounters_summary', 'Le site pourra aussi publier les SteamID et les pseudos des joueurs rencontrés après votre accord.');
+    characterDialog.querySelector('[data-sharing-title]').textContent = t('online_sharing_details', 'Données du personnage et des rencontres');
+    characterDialog.querySelector('[data-withdraw-title]').textContent = t('online_withdraw_details', 'Retrait de l’accord');
     characterDialog.querySelector('[data-character-rich]').textContent = t('rich_data_details', 'Avec votre accord, le serveur reçoit pour ce personnage sa classe de départ, son niveau, l’identifiant de son arme et son temps de jeu, ainsi que la version et le type de compilation du tracker. Ces informations pourront servir aux futures fonctionnalités du site.');
     characterDialog.querySelector('[data-character-observations]').textContent = t('observation_data_details', 'Avec votre accord pour ce personnage, le site pourra publier les SteamID et pseudos des joueurs rencontrés, leurs rôles, événements et résultats, l’hôte, la date, la durée et le ping moyen disponibles. Leurs noms en jeu et pays estimés disponibles peuvent aussi être publiés.');
     characterDialog.querySelector('[data-character-scope]').textContent = t('observation_data_future_only', 'Seules les nouvelles rencontres observées après votre accord pourront être envoyées. Les rencontres antérieures ne seront pas envoyées rétroactivement.');
-    characterDialog.querySelector('[data-character-stop]').textContent = t('character_select_ranking_stop', 'Refuser arrête les futurs envois ; une fiche déjà publiée peut rester en ligne.') + ' ' + t('rich_data_withdraw', 'Vous pouvez retirer votre accord ; une demande de suppression sera réessayée si le serveur est indisponible.') + ' ' + t('observation_data_withdraw', 'Vous pouvez retirer votre accord à tout moment. Les nouveaux envois cessent ; le retrait reste en attente jusqu’à confirmation. Les observations liées à cet accord, à ce personnage et à cette installation sont supprimées après confirmation. Les signalements indépendants et les anciennes données non attribuables peuvent rester.');
+    characterDialog.querySelector('[data-character-stop]').textContent = t('character_select_ranking_stop', 'Refuser arrête les futurs envois ; une fiche déjà publiée peut rester en ligne.');
+    characterDialog.querySelector('[data-character-withdraw]').textContent = t('rich_data_withdraw', 'Vous pouvez retirer votre accord ; une demande de suppression sera réessayée si le serveur est indisponible.') + ' ' + t('observation_data_withdraw', 'Vous pouvez retirer votre accord à tout moment. Les nouveaux envois cessent ; le retrait reste en attente jusqu’à confirmation. Les observations liées à cet accord, à ce personnage et à cette installation sont supprimées après confirmation. Les signalements indépendants et les anciennes données non attribuables peuvent rester.');
     characterClose.textContent = t('character_select_close', 'Fermer');
     characterNo.textContent = t('character_select_ranking_no', 'Non, garder local');
     characterYes.textContent = t('character_select_ranking_yes', 'Oui, autoriser');
     characterClose.disabled = characterBusy;
     characterNo.disabled = characterBusy || characterPreparing || dialogSelectionInvalid || !selected;
-    characterYes.disabled = characterBusy || characterPreparing || dialogSelectionInvalid || !selected || !characterSnapshot.snapshot_token || characterSnapshot.state !== 'ready' || characterBlocked();
-    characterYes.title = characterBlocked() ? t('online_character_busy', 'Arrêtez le suivi et attendez la fin des opérations avant de modifier ce choix.') : '';
+    characterYes.disabled = characterNo.disabled || !validSnapshot() || characterBlocked();
+    characterYes.title = characterBlocked() ? consentMessage() : '';
+    characterRetry.hidden = characterBusy || characterPreparing || dialogSelectionInvalid || !characterYes.disabled;
+    characterRetry.textContent = canRequestStop() ? t('tray_stop_tracking', 'Arrêter le suivi') :
+      characterBlocked() ? t('online_steam_retry', 'Réessayer') :
+      needsSelection() ? t('character_select_change', 'Changer de personnage') : t('character_select_refresh', 'Actualiser les personnages');
+    if (characterDialog.open && !characterBusy && !characterPreparing && characterYes.disabled && characterFailure !== 'stop_failed') {
+      characterError.textContent = consentMessage();
+    }
+    renderConsentDiagnostic();
     characterNo.setAttribute('aria-pressed', String(decision === false));
     characterYes.setAttribute('aria-pressed', String(decision === true));
     const rich = selected && selected.rich_consent || {};
@@ -77,15 +157,27 @@
     else if (selected && selected.ranking_bundle_pending === true) notice = t('rich_data_queued', 'En attente de synchronisation');
     sharingNotice.textContent = notice; sharingNotice.hidden = !notice;
   }
-  async function refreshCharacterControls() {
+  async function refreshCharacterControls(readSave = false) {
     const request = ++characterRequest;
     try {
-      const response = await fetch('/characters/status', {cache:'no-store'});
+      const selected = characterSnapshot && characterSnapshot.selected;
+      const response = readSave ? await fetch('/characters/refresh', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify(selected && selected.account_id ? {account_id:selected.account_id} : {})
+      }) : await fetch('/characters/status', {cache:'no-store'});
       const value = await response.json();
       if (!response.ok) throw new Error('request');
       if (request !== characterRequest) return;
       characterSnapshot = value;
-    } catch (_) { if (request === characterRequest) characterSnapshot = null; }
+    } catch (_) {
+      if (request === characterRequest) {
+        // A failed copy must never allow a grant using the previous token.
+        // Withdrawal still uses the selected ID, verified again by the service.
+        characterSnapshot = readSave && characterSnapshot && characterSnapshot.selected ?
+          {state:'copy_error', selected:characterSnapshot.selected} : null;
+        if (characterDialog.open) characterFailure = 'status_unavailable';
+      }
+    }
     if (request === characterRequest) {
       if (characterDialog.open && dialogCharacterId && characterSnapshot &&
           (!characterSnapshot.selected || characterSnapshot.selected.id !== dialogCharacterId)) {
@@ -97,65 +189,104 @@
     }
     return characterSnapshot;
   }
+  function consentMessage() {
+    if (dialogSelectionInvalid) return t('online_character_selection_changed', 'Le personnage sélectionné a changé. Fermez cette fenêtre et recommencez.');
+    if (characterSnapshot?.active_combat) return t('online_character_combat', 'Le suivi reste actif. Attendez la fin du combat, puis réessayez.');
+    if (characterBlocked()) return t('online_character_busy', 'Arrêtez le suivi et attendez la fin des opérations avant de modifier ce choix.');
+    if (needsSelection()) return t('character_selection_required', 'Choisissez un personnage avant de continuer.');
+    if (validSnapshot()) return '';
+    if (characterSnapshot && characterSnapshot.state === 'no_save') return t('character_select_no_save', 'Aucune sauvegarde disponible. Lancez le jeu ou vérifiez son emplacement, puis réessayez.');
+    if (characterSnapshot && characterSnapshot.state === 'unsupported_save') return t('character_select_unsupported', 'Cette sauvegarde est illisible. Aucun personnage n’a été sélectionné.');
+    return t('online_character_snapshot_unavailable', 'La sauvegarde du personnage n’est pas prête. Actualisez les personnages, puis réessayez.');
+  }
+
+  async function prepareConsent({retry = false, stale = false, stopRequested = false} = {}) {
+    if (!characterDialog.open || characterPreparing || dialogSelectionInvalid) return;
+    characterPreparing = true;
+    let stopped = false;
+    try {
+      characterError.textContent = t('character_select_loading', 'Lecture des personnages…');
+      renderCharacterControls();
+      if (retry || stale) await refreshCharacterControls();
+      if (!characterDialog.open || dialogSelectionInvalid) return;
+      if (characterBlocked()) {
+        // Only the visible Stop action can stop tracking. Opening, refreshing,
+        // withdrawing and retrying an expired snapshot are read-only here.
+        if (stopRequested && canRequestStop()) {
+          characterError.textContent = t('online_character_stopping', 'Arrêt du suivi en cours…');
+          if (typeof window.trackerStopForConsent !== 'function') throw new Error('stop_unavailable');
+          await window.trackerStopForConsent();
+          stopped = true;
+        } else {
+          characterError.textContent = consentMessage();
+          return;
+        }
+        const deadline = Date.now() + 10000;
+        while (characterDialog.open && !dialogSelectionInvalid && characterBlocked() && Date.now() < deadline) {
+          await refreshCharacterControls();
+          if (!characterDialog.open || dialogSelectionInvalid || !characterBlocked()) break;
+          await new Promise(resolve => setTimeout(resolve, 250));
+        }
+      }
+      if (!characterDialog.open || dialogSelectionInvalid) return;
+      // GET status only describes the cached copy. Re-read the selected
+      // account's save once without changing selection or granting consent.
+      if (characterSnapshot && !characterBlocked() && (stale || !validSnapshot())) {
+        characterError.textContent = t('character_select_loading', 'Lecture des personnages…');
+        await refreshCharacterControls(true);
+      }
+      if (!characterDialog.open) return;
+      characterError.textContent = consentMessage() ||
+        (stale ? t('character_select_ranking_required', 'Choisissez Oui ou Non pour ce personnage.') :
+         stopped ? t('online_character_stopped', 'Le suivi a été arrêté.') : '');
+    } catch (error) {
+      if (error.message === 'active_combat' && characterSnapshot) {
+        characterSnapshot.active_combat = true;
+        characterError.textContent = consentMessage();
+      } else {
+        characterFailure = 'stop_failed';
+        characterError.textContent = t('tray_stop_error', 'Impossible d’arrêter le suivi.');
+      }
+    } finally {
+      characterPreparing = false;
+      renderCharacterControls();
+    }
+  }
+
   async function openCharacterConsent(selectedId) {
     if (characterOpening || characterDialog.open || dialog.open) return;
     characterOpening = true;
     try {
       await refreshCharacterControls();
       const selected = characterSnapshot && characterSnapshot.selected;
-      if (!selected || (selectedId && selected.id !== selectedId) || characterChange.disabled || characterDialog.open || dialog.open) return;
-      characterError.textContent = '';
+      if (!selected || (selectedId && selected.id !== selectedId) || check.disabled || characterDialog.open || dialog.open) return;
+      characterFailure = characterError.textContent = '';
       dialogCharacterId = selected.id;
       dialogSelectionInvalid = false;
+      characterDialog.querySelectorAll('details').forEach(section => { section.open = false; });
       renderCharacterControls();
       characterDialog.showModal();
-      if (characterSnapshot.tracking_active === true || characterBlocked()) {
-        characterPreparing = true;
-        characterError.textContent = characterSnapshot.tracking_active === true ?
-          t('online_character_stopping', 'Arrêt du suivi en cours…') :
-          t('online_character_busy', 'Arrêtez le suivi et attendez la fin des opérations avant de modifier ce choix.');
-        renderCharacterControls();
-        try {
-          let stopped = false;
-          const deadline = Date.now() + 10000;
-          do {
-            // Closing the dialog cancels the wait; it must not stop a later
-            // session started from another tab after the user's action ended.
-            if (!characterDialog.open) break;
-            if (characterSnapshot.tracking_active === true && !stopped) {
-              characterError.textContent = t('online_character_stopping', 'Arrêt du suivi en cours…');
-              if (typeof window.trackerStopForConsent !== 'function') throw new Error('stop_unavailable');
-              await window.trackerStopForConsent();
-              stopped = true;
-            }
-            if (!characterDialog.open) break;
-            await refreshCharacterControls();
-            if (!characterDialog.open || !characterSnapshot || dialogSelectionInvalid || !characterBlocked()) break;
-            await new Promise(resolve => setTimeout(resolve, 250));
-          } while (Date.now() < deadline);
-          if (dialogSelectionInvalid) characterError.textContent = t('online_character_selection_changed', 'Le personnage sélectionné a changé. Fermez cette fenêtre et recommencez.');
-          else if (!characterSnapshot) characterError.textContent = t('online_character_snapshot_unavailable', 'La sauvegarde du personnage n’est pas prête. Actualisez les personnages, puis réessayez.');
-          else if (characterBlocked()) characterError.textContent = t('online_character_busy', 'Arrêtez le suivi et attendez la fin des opérations avant de modifier ce choix.');
-          else if (characterSnapshot.state !== 'ready' || !characterSnapshot.snapshot_token) characterError.textContent = t('online_character_snapshot_unavailable', 'La sauvegarde du personnage n’est pas prête. Actualisez les personnages, puis réessayez.');
-          else characterError.textContent = stopped ? t('online_character_stopped', 'Le suivi a été arrêté.') : '';
-        } catch (_) {
-          characterError.textContent = t('tray_stop_error', 'Impossible d’arrêter le suivi.');
-        } finally {
-          characterPreparing = false;
-          renderCharacterControls();
-        }
-      } else if (characterSnapshot.state !== 'ready' || !characterSnapshot.snapshot_token) {
-        characterError.textContent = t('online_character_snapshot_unavailable', 'La sauvegarde du personnage n’est pas prête. Actualisez les personnages, puis réessayez.');
-      }
+      characterDialog.querySelector('.online-character-details').scrollTop = 0;
+      if (characterBlocked() || !validSnapshot()) await prepareConsent();
     } finally { characterOpening = false; }
   }
-  characterChange.addEventListener('click', () => openCharacterConsent());
+  characterRetry.addEventListener('click', () => {
+    if (!characterDialog.open || characterPreparing || characterBusy || dialogSelectionInvalid) return;
+    if (!characterBlocked() && needsSelection() && window.trackerCharacterPicker) {
+      characterDialog.close();
+      window.trackerCharacterPicker.open();
+      return;
+    }
+    characterFailure = '';
+    prepareConsent({retry:true, stopRequested:canRequestStop()});
+  });
   characterClose.addEventListener('click', () => { if (!characterBusy) characterDialog.close(); });
   characterDialog.addEventListener('cancel', event => { if (characterBusy) event.preventDefault(); });
   async function saveCharacterConsent(consent) {
     const snapshot = characterSnapshot, selected = snapshot && snapshot.selected;
-    if (characterBusy || characterPreparing || dialogSelectionInvalid || !selected || selected.id !== dialogCharacterId || (consent && (characterBlocked() || !snapshot.snapshot_token || snapshot.state !== 'ready'))) return;
-    characterBusy = true; characterError.textContent = ''; renderCharacterControls();
+    if (!characterDialog.open || characterBusy || characterPreparing || dialogSelectionInvalid || !selected ||
+        selected.id !== dialogCharacterId || (consent && (characterBlocked() || !validSnapshot()))) return;
+    characterBusy = true; characterFailure = characterError.textContent = ''; renderCharacterControls();
     try {
       const payload = {character_id:selected.id, consent:consent, snapshot_token:snapshot.snapshot_token || ''};
       const response = await fetch('/characters/consent', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
@@ -165,13 +296,26 @@
       window.trackerSelectedCharacter = value.status && value.status.selected || null;
       window.dispatchEvent(new CustomEvent('tracker-character-selection', {detail:window.trackerSelectedCharacter}));
       characterDialog.close();
-      if (consent && !enabled) showDialog(false);
+      if (consent && !enabled && !participationBlocked(lastParticipationSettings)) showDialog(false);
       else if (consent && enabled) sync();
     } catch (error) {
+      characterFailure = ['busy', 'stale_snapshot', 'confirmation_required', 'character_selection_changed',
+        'not_configured', 'observation_deletion_pending', 'observation_withdrawal_pending', 'rich_deletion_pending']
+        .includes(error.code) ? error.code : 'request_failed';
+      if (error.code === 'character_selection_changed') {
+        dialogSelectionInvalid = true;
+        characterError.textContent = consentMessage();
+        return;
+      }
+      if (consent && ['stale_snapshot', 'confirmation_required'].includes(error.code)) {
+        // Never replay the original grant against a new snapshot.
+        await prepareConsent({stale:true});
+        return;
+      }
       const message = error.code === 'busy' ? ['online_character_busy', 'Arrêtez le suivi et attendez la fin des opérations avant de modifier ce choix.'] :
         ['observation_deletion_pending', 'observation_withdrawal_pending'].includes(error.code) ? ['observation_data_pending', 'Retrait en attente de confirmation par le serveur.'] :
         error.code === 'rich_deletion_pending' ? ['rich_data_pending', 'Suppression en attente de confirmation par le serveur.'] :
-        ['stale_snapshot', 'character_selection_changed', 'confirmation_required'].includes(error.code) ? ['character_select_stale', 'La sauvegarde a changé. Actualisez les personnages avant de sélectionner.'] :
+        error.code === 'not_configured' ? ['online_not_configured', 'Serveur du classement non configuré.'] :
         ['character_select_select_error', 'Impossible d’enregistrer ce choix. Réessayez.'];
       characterError.textContent = t(message[0], message[1]);
     } finally { characterBusy = false; renderCharacterControls(); }
@@ -180,7 +324,7 @@
   characterYes.addEventListener('click', () => saveCharacterConsent(true));
   const eventReview = document.createElement('div'); eventReview.className = 'form_single online-event-review'; eventReview.hidden = true;
   eventReview.innerHTML = '<span class="form_single_left" data-online="online_conditions_label">Conditions du classement</span><div class="form_single_right"><button type="button" data-online="online_conditions_review">Consulter</button></div>';
-  section.appendChild(eventReview);
+  nextStep.after(eventReview);
   const serverConsentReview = document.createElement('div'); serverConsentReview.className = 'form_single online-server-consent-review'; serverConsentReview.hidden = true;
   serverConsentReview.innerHTML = '<span class="form_single_left" data-online="online_conditions_label">Conditions du classement</span><div class="form_single_right"><button type="button" data-online="online_conditions_review">Consulter</button></div>';
   section.appendChild(serverConsentReview);
@@ -195,6 +339,75 @@
   observationConflictNotice.dataset.online = 'steam_observation_conflicts_notice';
   observationConflictNotice.hidden = true;
   section.appendChild(observationConflictNotice);
+  const participationReport = document.createElement('div');
+  participationReport.className = 'form_single online-participation-report';
+  participationReport.innerHTML = `
+    <span class="form_single_left" id="participation_report_label" data-online="diagnostics_title"></span>
+    <div class="form_single_right">
+      ${copyControls}
+      <a href="/diagnostics/participation" target="_blank" rel="noopener" id="participation_report_link"
+         aria-labelledby="participation_report_link participation_report_label" data-online="online_conditions_review"></a>
+    </div>`;
+  section.appendChild(participationReport);
+  function enableDiagnosticCopy(container, dialogFlags) {
+    const button = container.querySelector('.online-copy-diagnostic');
+    const status = container.querySelector('.online-copy-status');
+    const manual = container.querySelector('.online-copy-manual');
+    let clearTimer;
+    function feedback(key) {
+      if (key) status.dataset.online = key;
+      else delete status.dataset.online;
+      status.textContent = key ? t(key, fallbacks[key]) : '';
+      if (key) (manual.hidden ? status : manual).scrollIntoView({block:'nearest'});
+    }
+    function reset() {
+      clearTimeout(clearTimer);
+      manual.hidden = true;
+      manual.value = '';
+      feedback('');
+    }
+    if (dialogFlags) characterDialog.addEventListener('close', reset);
+    button.addEventListener('click', async () => {
+      if (button.disabled) return;
+      reset();
+      button.disabled = true;
+      const extra = dialogFlags ? dialogFlags() : '';
+      try {
+        // Only the shareable plain-text report may reach the clipboard.
+        const response = await fetch('/diagnostics/participation', {
+          cache:'no-store', mode:'same-origin', redirect:'error'
+        });
+        if (!response.ok || response.headers.get('Content-Type')?.split(';')[0] !== 'text/plain') {
+          throw new Error('report_unavailable');
+        }
+        const report = (await response.text()).trim();
+        if (!report.startsWith('Elden Ring PvP Tracker\nversion=') || !report.includes('\nsync=')) {
+          throw new Error('report_unavailable');
+        }
+        if (dialogFlags && !characterDialog.open) return;
+        const text = extra ? report + '\n' + extra : report;
+        try {
+          await navigator.clipboard.writeText(text);
+          feedback('online_diagnostic_copied');
+          clearTimer = setTimeout(reset, 6000);
+        } catch (_) {
+          // A denied or unavailable Clipboard API still allows a manual copy.
+          manual.value = text;
+          manual.setAttribute('aria-label', t('diagnostics_title', 'Diagnostic'));
+          manual.hidden = false;
+          manual.focus();
+          manual.select();
+          feedback('online_diagnostic_manual');
+        }
+      } catch (_) {
+        feedback('online_diagnostic_unavailable');
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
+  enableDiagnosticCopy(participationReport);
+  enableDiagnosticCopy(characterDiagnostic, consentDialogFlags);
   const localMigrationNotice = document.createElement('p');
   localMigrationNotice.className = 'online-local-migration-notice';
   localMigrationNotice.dataset.online = 'legacy_local_migration_pending';
@@ -203,23 +416,52 @@
   localMigrationNotice.hidden = true;
   section.prepend(localMigrationNotice);
   parent.appendChild(section);
+  const narrowSettings = window.matchMedia('(max-width: 760px)');
+  function uncoverParticipation() {
+    if (!section.getClientRects().length) return;
+    if (typeof window.uncoverActivePage === 'function') return window.uncoverActivePage();
+    if (narrowSettings.matches && document.body.classList.contains('profile-sidebar-open') &&
+        typeof window.setSidebarOpen === 'function') window.setSidebarOpen(false, false);
+  }
+  narrowSettings.addEventListener('change', uncoverParticipation);
   tab.addEventListener('click', () => {
     nav.querySelectorAll('.btn_menu_settings').forEach(n => n.classList.remove('active_setting'));
     tab.classList.add('active_setting'); parent.querySelectorAll('.contente_settings').forEach(n => n.classList.add('hide'));
     section.classList.remove('hide');
+    uncoverParticipation();
     refreshCharacterControls();
-    const heading = nav.querySelector('.settings-section-title'); if (heading) heading.textContent = t('online_title', 'Classement en ligne');
+    const heading = document.querySelector('.settings-panel .settings-section-title'); if (heading) heading.textContent = t('online_title', 'Classement en ligne');
     if (['not_configured', 'offline', 'restart_required', 'profile_required', 'server_changed', 'server_move_required', 'partial_identity', 'server_transition_blocked', 'fresh_consent_required', 'invalid_statistics', 'event_consent_required', 'event_conflict', 'server_update_required', 'baseline_wait', 'baseline_conflict', 'character_sync_conflict', 'character_account_mismatch', 'character_selection_required', 'character_recovery_error', 'character_consent_required', 'legacy_character_consent_required', 'character_consent_initialization_required', 'legacy_remote_name_mismatch', 'legacy_remote_name_missing', 'delete_pending', 'language_remove_pending', 'steam_cancel_pending', 'steam_remove_pending', 'observation_withdrawal_pending', 'observation_identity_in_use'].includes(activeState)) { noticeAllowed = true; show(activeState); }
     if (enabled) refreshSteamConnection();
   });
-  const dialog = document.createElement('dialog'); dialog.className = 'online-dialog';
-  dialog.innerHTML = '<h2 id="online_dialog_title"></h2><p id="online_dialog_text" role="status" aria-live="polite"></p><pre class="online-diagnostic" id="online_diagnostic" hidden><code></code></pre><input id="online_steam_code" type="text" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code" hidden><select id="online_recovery_select" hidden></select><div class="online-dialog-actions"><button type="button" id="online_cancel"></button><button type="button" id="online_keep"></button><button type="button" id="online_accept"></button></div>';
+  const dialog = document.createElement('dialog'); dialog.className = 'tracker-dialog online-dialog';
+  dialog.innerHTML = `
+    <header class="tracker-dialog-header"><h2 id="online_dialog_title"></h2></header>
+    <p class="online-recovery-status" hidden></p>
+    <div id="online_dialog_text" class="tracker-dialog-body" role="status" aria-live="polite"></div>
+    <pre class="online-diagnostic" id="online_diagnostic" hidden><code></code></pre>
+    <input id="online_steam_code" type="text" inputmode="numeric" dir="ltr" pattern="[0-9]{8}" maxlength="8" placeholder="––––––––" autocomplete="one-time-code" hidden>
+    <select id="online_recovery_select" hidden></select>
+    <div class="tracker-dialog-actions online-dialog-actions">
+      <button class="tracker-cancel" type="button" id="online_cancel"></button>
+      <button type="button" id="online_keep"></button>
+      <button class="tracker-accept" type="button" id="online_accept"></button>
+    </div>`;
   dialog.setAttribute('aria-labelledby', 'online_dialog_title'); document.body.appendChild(dialog);
   const check = document.getElementById('online_enabled');
   const steamCheck = document.getElementById('online_steam');
   const steamState = document.getElementById('online_steam_state');
   const steamLoginButton = document.getElementById('online_steam_login_button');
   const recoveryButton = document.getElementById('online_recover');
+  const characterBanner = document.createElement('header');
+  characterBanner.className = 'online-character-banner';
+  characterBanner.hidden = true;
+  characterBanner.innerHTML = '<span></span><strong></strong><small></small>';
+  check.closest('.form_single').before(characterBanner);
+  check.closest('.form_single').classList.add('online-character-choice');
+  recoveryButton.closest('.form_single').classList.add('online-recovery-row');
+  // Keep the all-character action separate from the current character's choice.
+  section.append(disableAll);
   function addHelp(input, key, fallback) {
     if (!window.attachSettingsInfo) return;
     const description = document.createElement('p');
@@ -257,9 +499,40 @@
   participationNotice.setAttribute('role', 'button'); participationNotice.tabIndex = 0; participationNotice.hidden = true;
   participationNotice.innerHTML = '<div class="header_carde_info"><h5 data-online="online_title"></h5><div class="carde_banner_info"><img src="/static/page-icon-ranking.png" alt=""></div></div><p data-online="online_invitation_action"></p><p class="sidebar-guidance-action" data-online="sidebar_guidance_hint"></p>';
   if (guidanceContainer) guidanceContainer.appendChild(participationNotice);
+  function participationBlocked(s) {
+    return migrationPending || !s || s.configured === false || s.migration_available === true || s.partial_identity === true || s.transition_blocked === true || s.server_consent_required === true || ['syncing', 'delete_pending', 'language_remove_pending', 'steam_cancel_pending', 'steam_remove_pending', 'server_changed', 'server_move_required', 'partial_identity', 'server_transition_blocked', 'fresh_consent_required'].includes(s.state);
+  }
+  function renderParticipationStep(selected) {
+    const s = lastParticipationSettings;
+    let hint = '', action = '', label = '';
+    if (!selected && characterSnapshot) {
+      hint = t('character_selection_required', 'Choisissez un personnage avant de continuer.');
+      action = 'pick';
+      label = t('character_select_title', 'Choisir un personnage');
+    } else if (!characterSnapshot || !s) {
+      hint = t('online_offline', 'Synchronisation indisponible. Vos statistiques restent enregistrées localement.');
+      action = 'retry';
+      label = t('online_steam_retry', 'Réessayer');
+    } else if (s.configured === false) {
+      hint = t('online_not_configured', 'Serveur du classement non configuré.');
+    } else if (s.enabled === false && selected.ranking_consent === true && !participationBlocked(s)) {
+      hint = t('online_activation_pending', 'Pour terminer l’activation, acceptez les conditions et connectez Steam.');
+      action = 'terms';
+      label = t('online_conditions_label', 'Conditions du classement');
+    }
+    nextStep.hidden = !hint || migrationPending;
+    if (stepHint.textContent !== hint) stepHint.textContent = hint;
+    stepAction.hidden = !action;
+    stepAction.dataset.action = action;
+    stepAction.textContent = label;
+    disableAll.hidden = !s || !s.enabled || participationBlocked(s);
+    disableAll.querySelector('span').textContent = t('online_all_characters', 'Tous les personnages');
+    disableAll.querySelector('button').textContent = t('online_disable_title', 'Désactiver la participation');
+  }
   function updateParticipationNotice(s) {
     lastParticipationSettings = s;
-    const blocked = migrationPending || !s || s.configured === false || s.migration_available === true || s.partial_identity === true || s.transition_blocked === true || s.server_consent_required === true || ['syncing', 'delete_pending', 'language_remove_pending', 'steam_cancel_pending', 'steam_remove_pending', 'server_changed', 'server_move_required', 'partial_identity', 'server_transition_blocked', 'fresh_consent_required'].includes(s.state);
+    eventReview.hidden = !needsTermsReview(s);
+    const blocked = participationBlocked(s);
     const selected = window.trackerSelectedCharacter;
     const individual = !!(s && s.enabled === true && selected && Object.prototype.hasOwnProperty.call(selected, 'ranking_consent') && selected.ranking_consent !== true);
     const message = participationNotice.querySelector('p[data-online]');
@@ -267,14 +540,36 @@
     message.textContent = individual ? t('character_select_ranking_question', 'Autorisez-vous ce personnage à participer au classement ?') : t('online_invitation_action', 'Rejoignez le classement en ligne et comparez vos résultats avec les autres joueurs.');
     participationNotice.hidden = !s || blocked || (s.enabled !== false && !individual);
   }
+  function openPicker() {
+    if (window.trackerCharacterPicker) window.trackerCharacterPicker.open();
+    else document.querySelector('.character-menu-trigger')?.click();
+  }
+  async function continueParticipation() {
+    const [current, snapshot] = await Promise.all([settings(), refreshCharacterControls()]);
+    if (!snapshot || participationBlocked(current) || document.querySelector('dialog[open]') ||
+        !section.getClientRects().length) return;
+    const selected = snapshot.selected;
+    if (!selected) return openPicker();
+    // Older local servers did not have a separate decision for each character.
+    if (Object.hasOwn(selected, 'ranking_consent') && selected.ranking_consent !== true) {
+      return openCharacterConsent(selected.id);
+    }
+    if (current.enabled === false) showDialog(false);
+  }
+  stepAction.addEventListener('click', () => {
+    if (stepAction.dataset.action === 'pick') openPicker();
+    else if (stepAction.dataset.action === 'terms') continueParticipation();
+    else { settings(); refreshCharacterControls(); }
+  });
+  disableAll.querySelector('button').addEventListener('click', () => {
+    if (enabled && !disableAll.hidden && !dialog.open) showDialog(true);
+  });
   async function openParticipationNotice() {
     const menu = document.getElementById('menu_button_settings');
     if (!menu || document.querySelector('dialog[open]')) return;
     if (window.jQuery && window.jQuery('.settings-panel').is(':hidden')) menu.click();
     tab.click();
-    const current = await settings();
-    if (current && current.enabled === false && !participationNotice.hidden && !document.querySelector('dialog[open]')) showDialog(false);
-    else if (current && current.enabled === true && !participationNotice.hidden && !document.querySelector('dialog[open]')) characterChange.click();
+    await continueParticipation();
   }
   participationNotice.addEventListener('click', openParticipationNotice);
   participationNotice.addEventListener('keydown', event => {
@@ -285,6 +580,7 @@
     const entry = words[steamConnection] || words.disconnected;
     steamState.textContent = enabled ? t(entry[0], entry[1]) : '—';
     steamState.dataset.state = enabled ? steamConnection : 'inactive';
+    renderRecoveryStatus();
     steamLoginButton.hidden = !enabled || steamConnection === 'connected';
     steamLoginButton.disabled = steamConnection === 'checking';
     steamCheck.disabled = !steamCheck.checked && (!enabled || steamConnection !== 'connected');
@@ -292,6 +588,11 @@
     steamCheck.dispatchEvent(new Event('tracker-setting-render'));
   }
   Object.assign(fallbacks, {online_recovery_label:'Récupérer une installation', online_recovery_start:'Récupérer', online_conditions_label:'Conditions du classement', online_conditions_review:'Consulter', online_server_move_button:'Utiliser le serveur public', online_character_configure:'Choisir / modifier', character_select_ranking_question:'Autorisez-vous ce personnage à participer au classement ?', rich_data_label:'Partager les détails du personnage', observation_data_label:'Partager les rencontres Steam'});
+  fallbacks.diagnostics_title = 'Diagnostic';
+  fallbacks.online_diagnostic_copy = 'Copier le diagnostic';
+  fallbacks.online_diagnostic_copied = 'Diagnostic copié. Faites Ctrl+V dans Steam.';
+  fallbacks.online_diagnostic_manual = 'Copie automatique impossible. Faites Ctrl+C, puis Ctrl+V dans Steam.';
+  fallbacks.online_diagnostic_unavailable = 'Diagnostic indisponible. Réessayez.';
   fallbacks.steam_observation_conflicts_notice = 'Certaines rencontres n’ont pas pu être synchronisées à cause d’identifiants en conflit. Elles restent conservées localement ; contactez l’assistance.';
   function translate() { document.querySelectorAll('[data-online]').forEach(n => n.textContent = t(n.dataset.online, fallbacks[n.dataset.online])); tab.title = t('online_title', fallbacks.online_title); tab.setAttribute('aria-label', tab.title); renderSteamConnection(); renderCharacterControls(); }
   document.addEventListener('ui-language-change', translate); translate();
@@ -312,7 +613,7 @@
     fresh_consent_required:['online_server_consent_required','Acceptez de nouveau les conditions pour utiliser le classement public.'],
     invalid_statistics:['online_invalid_stats','Les statistiques ne peuvent pas être synchronisées.'],
     event_conflict:['online_event_conflict','Des événements ne peuvent pas être synchronisés. Les données restent locales ; contactez le support.'],
-    event_consent_required:['rich_data_queued','En attente de synchronisation'],
+    event_consent_required:['leaderboard_participation_required','Pour voir les joueurs, activez la participation dans Configuration → Classement en ligne et acceptez les conditions.'],
     server_update_required:['online_server_update_required','Le serveur du classement doit être mis à jour pour recevoir les combats.'],
     baseline_wait:['online_baseline_wait','Les statistiques seront reprises à la fin du combat en cours.'],
     baseline_conflict:['online_baseline_conflict','Les statistiques du serveur sont plus élevées que les statistiques locales. Les données sont conservées ; contactez le support.'],
@@ -445,8 +746,24 @@
     return r.json();
   }
   let steamDiagnostic = null;
+  let loginRequested = false, recoveryInProgress = false;
+  let loginCleanup = Promise.resolve();
+  function recordSteamStatus(connected) {
+    ++steamCheckGeneration;
+    lastSteamCheckAt = Date.now();
+    steamConnection = connected ? 'connected' : 'disconnected';
+    renderSteamConnection();
+  }
+  function renderRecoveryStatus() {
+    const status = dialog.querySelector('.online-recovery-status');
+    status.hidden = !recoveryMode || !enabled || steamConnection !== 'connected';
+    if (!status.hidden) status.textContent = t('online_steam_status_label', 'Compte Steam') + ' · ' + t('online_steam_connected', 'Connecté');
+  }
   function renderSteamStepText(step) {
-    document.getElementById('online_dialog_title').textContent = step === 'success' ? t('online_steam_connected', 'Connecté') : t('online_steam_waiting', 'Connexion à Steam');
+    renderRecoveryStatus();
+    document.getElementById('online_dialog_title').textContent = recoveryMode || step.startsWith('recovery_')
+      ? t('online_recovery_label', 'Récupérer une installation')
+      : step === 'success' ? t('online_steam_connected', 'Connecté') : t('online_steam_waiting', 'Connexion à Steam');
     const messages = {
       ready: ['online_steam_login_required', 'Connectez votre compte Steam pour participer au classement.'],
       preparing: ['online_steam_preparing', 'Préparation de la connexion à Steam…'],
@@ -467,6 +784,11 @@
       recovery_empty: ['online_recovery_empty', 'Aucune autre installation publiée n’a été trouvée pour ce compte Steam.'],
       recovery_done: ['online_recovery_done', 'Installation récupérée. Les événements en attente seront envoyés à la prochaine synchronisation.']
     };
+    if (recoveryMode) {
+      messages.waiting = messages.code = ['online_recovery_code', 'Pour confirmer la récupération, saisissez le code à 8 chiffres affiché dans la fenêtre Steam.'];
+      messages.waiting_auto = messages.closed = ['online_recovery_verify', 'La récupération nécessite une nouvelle confirmation dans la fenêtre Steam.'];
+      messages.preparing = ['online_steam_checking', 'Vérification…'];
+    }
     const diagnosticBlock = document.getElementById('online_diagnostic');
     diagnosticBlock.hidden = true;
     diagnosticBlock.firstElementChild.textContent = '';
@@ -499,22 +821,33 @@
     if (step === 'waiting_auto' || step === 'preparing') accept.textContent = t('online_steam_checking', 'Vérification…');
   }
   function steamStep(step) {
+    if (step === 'success' || step === 'recovery_done') loginRequested = false;
+    document.getElementById('online_dialog_text').removeAttribute('tabindex');
     dialog.dataset.action = 'steam'; dialog.dataset.step = step;
+    delete dialog.dataset.disabling;
     const keep = document.getElementById('online_keep');
     keep.hidden = step !== 'ready' || startedParticipation;
-    const cancel = document.getElementById('online_cancel'); cancel.hidden = step === 'success';
+    const cancel = document.getElementById('online_cancel'); cancel.hidden = ['success','recovery_empty','recovery_done'].includes(step);
     const input = document.getElementById('online_steam_code'); input.hidden = !['waiting', 'code', 'invalid_code'].includes(step);
     const recoverySelect = document.getElementById('online_recovery_select'); recoverySelect.hidden = step !== 'recovery_choose';
     const accept = document.getElementById('online_accept'); accept.hidden = false;
-    accept.disabled = ['preparing', 'waiting_auto'].includes(step) || (step === 'waiting' && !/^[0-9]{8}$/.test(input.value.trim()));
+    updateSteamAction();
     renderSteamStepText(step);
+    if (!recoverySelect.hidden && dialog.open) recoverySelect.focus();
+    if (cancel.hidden && dialog.open) accept.focus();
   }
-  document.getElementById('online_steam_code').addEventListener('input', () => {
-    if (dialog.dataset.step === 'waiting') document.getElementById('online_accept').disabled = !/^[0-9]{8}$/.test(document.getElementById('online_steam_code').value.trim());
-  });
-  async function refreshSteamConnection() {
+  function updateSteamAction() {
+    if (dialog.dataset.action !== 'steam') return;
+    const input = document.getElementById('online_steam_code');
+    const select = document.getElementById('online_recovery_select');
+    document.getElementById('online_accept').disabled = ['preparing', 'waiting_auto'].includes(dialog.dataset.step)
+      || (!input.hidden && !/^[0-9]{8}$/.test(input.value.trim())) || (!select.hidden && !select.value);
+  }
+  document.getElementById('online_steam_code').addEventListener('input', updateSteamAction);
+  document.getElementById('online_recovery_select').addEventListener('change', updateSteamAction);
+  async function refreshSteamConnection(force = false) {
     if (!enabled) { steamConnection = 'disconnected'; renderSteamConnection(); return; }
-    if (steamConnection === 'checking' || (steamConnection !== 'unavailable' && Date.now() - lastSteamCheckAt < 10000)) return;
+    if (!force && (steamConnection === 'checking' || (steamConnection !== 'unavailable' && Date.now() - lastSteamCheckAt < 10000))) return;
     const generation = ++steamCheckGeneration;
     lastSteamCheckAt = Date.now();
     if (steamConnection !== 'connected') { steamConnection = 'checking'; renderSteamConnection(); }
@@ -536,12 +869,17 @@
   async function connectSteam(popup) {
     const generation = ++loginGeneration; loginPopup = popup;
     steamDiagnostic = null;
+    document.getElementById('online_steam_code').value = '';
+    document.getElementById('online_recovery_select').replaceChildren();
     if (!popup) {
       fetch('/online-leaderboard/steam-browser-diagnostic', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({event:'popup_blocked'})}).catch(() => {});
       steamStep('blocked'); return;
     }
     steamStep('preparing');
     try {
+      // A late cancellation must not clear the next Steam challenge.
+      await loginCleanup;
+      if (generation !== loginGeneration) return;
       let existing = null;
       try {
         existing = await call('steam-status?observe=1');
@@ -552,13 +890,15 @@
       }
       if (existing && typeof existing.confirmation_pending !== 'boolean') throw Error('restart_required');
       if (generation !== loginGeneration) return;
+      if (typeof existing?.connected === 'boolean') recordSteamStatus(existing.connected);
       if (existing && existing.connected && !recoveryMode) {
         try { popup.close(); } catch (_) {}
-        ++steamCheckGeneration; lastSteamCheckAt = Date.now(); steamConnection = 'connected'; startedParticipation = false; renderSteamConnection(); steamStep('success');
+        startedParticipation = false; steamStep('success');
         if (existing.observation_only === true) await call('steam-status').catch(() => {});
         await sync();
         return;
       }
+      loginRequested = true;
       const result = await call('steam-login', {method:'POST'});
       if (generation !== loginGeneration) return;
       steamStep(result.automatic === true ? 'waiting_auto' : 'waiting');
@@ -592,15 +932,20 @@
           return;
         }
         if (state.connected && !recoveryMode) {
-          ++steamCheckGeneration; lastSteamCheckAt = Date.now(); steamConnection = 'connected'; startedParticipation = false; renderSteamConnection();
+          recordSteamStatus(true); startedParticipation = false;
           steamStep('success');
           if (state.observation_only === true) await call('steam-status').catch(() => {});
           await sync();
           return;
         }
-        if (popup.closed) break;
+        if (popup.closed) {
+          // Recovery requires a fresh confirmation even for a linked account.
+          // Closing that window says nothing about the existing Steam link.
+          if (typeof state.connected === 'boolean') recordSteamStatus(state.connected);
+          break;
+        }
       }
-      if (generation === loginGeneration) { steamConnection = 'disconnected'; renderSteamConnection(); steamStep('closed'); }
+      if (generation === loginGeneration) steamStep('closed');
     } catch (error) {
       if (generation !== loginGeneration) return;
       try { popup.close(); } catch (_) {}
@@ -608,7 +953,7 @@
         await handleParticipationDisabled();
         return;
       }
-      steamConnection = 'unavailable'; renderSteamConnection();
+      if (!recoveryMode) { steamConnection = 'unavailable'; renderSteamConnection(); }
       if (['steam_account_history_conflict', 'observation_withdrawal_pending', 'observation_identity_in_use'].includes(error.message)) { steamStep(error.message); return; }
       steamDiagnostic = error.diagnostic || null;
       if (!steamDiagnostic && !['restart_required', 'not_configured'].includes(error.message)) {
@@ -621,13 +966,61 @@
       steamStep(error.message === 'restart_required' || error.message === 'not_configured' ? error.message : 'offline');
     }
   }
+  function needsTermsReview(s) {
+    return !!s && s.enabled === true && !participationBlocked(s) &&
+      (s.event_consent_pending === true || s.language_consent_pending === true);
+  }
+  function settingsNotice(s, showCompleted) {
+    if (s.partial_identity) return 'partial_identity';
+    if (s.transition_blocked) return 'server_transition_blocked';
+    if (s.migration_available) return 'server_move_required';
+    if (s.server_consent_required) return 'fresh_consent_required';
+    if (enabled && s.configured === false) return 'not_configured';
+    if (s.steam_remove_pending && s.state !== 'syncing') return 'steam_remove_pending';
+    return !showCompleted && s.state === 'success' ? '' : s.state;
+  }
   async function settings(showCompleted = true) {
     const generation = ++settingsGeneration;
-    try { const s = await call('settings'); if (generation !== settingsGeneration) return null; if (Number.isInteger(s.steam_observation_conflicts) && s.steam_observation_conflicts >= 0) observationConflictNotice.hidden = s.steam_observation_conflicts === 0; updateParticipationNotice(s); updateServerCooldown(s); transitionNonce = typeof s.transition_nonce === 'string' ? s.transition_nonce : ''; serverMove.hidden = s.migration_available !== true; serverConsentReview.hidden = s.server_consent_required !== true || s.transition_blocked === true; enabled = s.enabled; setRankingParticipation(enabled === true && s.server_consent_required !== true); eventReview.hidden = true; supportsObservation = s.steam_status_observe === true; if (typeof s.language_shared === 'boolean') languageAllowed = s.language_shared; pending = s.state === 'delete_pending'; if (pending) { enabled = false; setRankingParticipation(false); } steamCheck.checked = s.steam_consent === true; renderCharacterControls(); if (enabled && s.configured !== false && supportsObservation && s.server_consent_required !== true) refreshSteamConnection(); else { ++steamCheckGeneration; if (!enabled) steamConnection = 'disconnected'; else if (s.configured === false || s.server_consent_required === true) steamConnection = 'unavailable'; else if (s.state === 'success') steamConnection = 'connected'; else if (steamConnection === 'checking') steamConnection = 'unavailable'; renderSteamConnection(); } show(s.partial_identity === true ? 'partial_identity' : (s.transition_blocked === true ? 'server_transition_blocked' : (s.migration_available === true ? 'server_move_required' : (s.server_consent_required === true ? 'fresh_consent_required' : (enabled && s.configured === false ? 'not_configured' : (s.steam_remove_pending && s.state !== 'syncing' ? 'steam_remove_pending' : (!showCompleted && s.state === 'success' ? '' : s.state))))))); return s; } catch (_) { return null; }
+    try {
+      const s = await call('settings');
+      if (generation !== settingsGeneration) return null;
+      if (Number.isInteger(s.steam_observation_conflicts) && s.steam_observation_conflicts >= 0) {
+        observationConflictNotice.hidden = s.steam_observation_conflicts === 0;
+      }
+      updateParticipationNotice(s);
+      updateServerCooldown(s);
+      transitionNonce = typeof s.transition_nonce === 'string' ? s.transition_nonce : '';
+      serverMove.hidden = s.migration_available !== true;
+      serverConsentReview.hidden = s.server_consent_required !== true || s.transition_blocked === true;
+      pending = s.state === 'delete_pending';
+      enabled = s.enabled === true && !pending;
+      setRankingParticipation(enabled && s.server_consent_required !== true);
+      supportsObservation = s.steam_status_observe === true;
+      if (typeof s.language_shared === 'boolean') languageAllowed = s.language_shared;
+      steamCheck.checked = s.steam_consent === true;
+      renderCharacterControls();
+      if (enabled && s.configured !== false && supportsObservation && s.server_consent_required !== true) refreshSteamConnection();
+      else {
+        ++steamCheckGeneration;
+        if (!enabled) steamConnection = 'disconnected';
+        else if (s.configured === false || s.server_consent_required === true) steamConnection = 'unavailable';
+        else if (s.state === 'success') steamConnection = 'connected';
+        else if (steamConnection === 'checking') steamConnection = 'unavailable';
+        renderSteamConnection();
+      }
+      show(settingsNotice(s, showCompleted));
+      return s;
+    } catch (_) {
+      if (generation === settingsGeneration) {
+        updateParticipationNotice(null);
+        renderCharacterControls();
+      }
+      return null;
+    }
   }
   async function handleParticipationDisabled() {
     ++loginGeneration; ++steamCheckGeneration;
-    startedParticipation = false; recoveryMode = false; loginPopup = null;
+    startedParticipation = false; recoveryMode = false; loginRequested = false; loginPopup = null;
     enabled = false; setRankingParticipation(false);
     steamConnection = 'disconnected'; renderSteamConnection();
     if (dialog.open) dialog.close();
@@ -690,38 +1083,84 @@
     } finally { busy = false; }
   }
   function renderConsentText(disabling) {
-    document.getElementById('online_diagnostic').hidden = true;
-    document.querySelector('#online_diagnostic code').textContent = '';
     document.getElementById('online_dialog_title').textContent = disabling ? t('online_disable_title','Désactiver la participation') : t('online_consent_title','Participer au classement');
-    document.getElementById('online_dialog_text').textContent = disabling ? t('online_disable_text','Souhaitez-vous conserver vos données déjà publiées dans le classement ou demander leur suppression ? La suppression sera réessayée si le serveur est indisponible.') : t('online_consent_text','La participation au classement PvP est facultative. Si vous acceptez, votre pseudo, votre niveau, votre avatar et la langue de jeu sélectionnée sont envoyés au serveur et peuvent être publiés. Un drapeau représente la langue, pas la nationalité. Vous pouvez arrêter de participer à tout moment.');
-    if (!disabling) document.getElementById('online_dialog_text').textContent += ' ' + t('online_presence_notice', 'Pour les participants, le classement peut afficher publiquement que leur tracker a été actif récemment.');
-    if (!disabling) document.getElementById('online_dialog_text').textContent += ' ' + t('tracker_member_privacy', 'Si vous participez au classement et activez cette option, les SteamID des joueurs connectés sont envoyés au serveur pour être comparés aux comptes Steam vérifiés des participants, même si leur profil n’est pas partagé. Désactiver le partage de profil continue de masquer votre lien Steam public.');
-    if (!disabling && document.body.dataset.storeBuild === 'true') document.getElementById('online_dialog_text').textContent += ' ' + t('online_server_consent_domain', 'Le classement public est hébergé sur https://eldenringpvp.com.');
-    if (!disabling) document.getElementById('online_dialog_text').textContent += ' ' + t('online_steam_login_required', 'Connectez votre compte Steam pour participer au classement.') + ' ' + t('online_steam_identity_consent', 'Le serveur conserve votre identifiant Steam vérifié. La publication du lien vers votre profil Steam est facultative.');
-    if (!disabling) document.getElementById('online_dialog_text').textContent += ' ' + t('online_event_notice', 'Les débuts et résultats des combats, leur mode et leur date sont envoyés au serveur pour calculer le classement. Les anciens scores déjà publiés ne sont pas vérifiés. Les événements sont conservés jusqu’au retrait du profil.');
-    if (!disabling) document.getElementById('online_dialog_text').textContent += ' ' + t('online_event_new_only', 'Les statistiques locales existantes seront aussi envoyées au classement. Les nouveaux combats seront ensuite synchronisés.');
-    if (!disabling) document.getElementById('online_dialog_text').textContent += ' ' + t('rich_data_details', 'Avec votre accord, le serveur reçoit pour ce personnage sa classe de départ, son niveau, l’identifiant de son arme et son temps de jeu, ainsi que la version et le type de compilation du tracker. Ces informations pourront servir aux futures fonctionnalités du site.') + ' ' + t('observation_data_details', 'Avec votre accord pour ce personnage, le site pourra publier les SteamID et pseudos des joueurs rencontrés, leurs rôles, événements et résultats, l’hôte, la date, la durée et le ping moyen disponibles. Leurs noms en jeu et pays estimés disponibles peuvent aussi être publiés.') + ' ' + t('observation_data_future_only', 'Seules les nouvelles rencontres observées après votre accord pourront être envoyées. Les rencontres antérieures ne seront pas envoyées rétroactivement.');
-    if (!disabling) document.getElementById('online_dialog_text').textContent += ' ' + t('online_player_content_risk', 'Les pseudonymes et avatars sont fournis par les joueurs. Malgré une modération manuelle, des contenus choquants ou inappropriés peuvent apparaître. La nudité et la violence explicite sont interdites ; signale tout contenu sur Discord.');
     document.getElementById('online_cancel').textContent = t('online_cancel','Annuler');
     document.getElementById('online_keep').textContent = t('online_keep','Conserver les données');
     document.getElementById('online_accept').textContent = disabling ? t('online_remove','Retirer les données') : t('online_accept','J’accepte');
+    const text = document.getElementById('online_dialog_text');
+    if (disabling) {
+      text.textContent = t('online_disable_text','Souhaitez-vous conserver vos données déjà publiées dans le classement ou demander leur suppression ? La suppression sera réessayée si le serveur est indisponible.');
+      return;
+    }
+    // Keep the user's place and expanded sections when switching language.
+    if (!text.querySelector('[data-terms]')) {
+      text.innerHTML = `
+        <p data-terms="summary"></p>
+        <p data-terms="steam"></p>
+        <p data-terms="domain" hidden></p>
+        <details><summary data-terms="conditions"></summary>
+          <p data-terms="profile"></p><p data-terms="events"></p><p data-terms="history"></p>
+          <p data-terms="presence"></p><p data-terms="privacy"></p>
+        </details>
+        <details><summary data-terms="sharing"></summary>
+          <p data-terms="character"></p><p data-terms="encounters"></p>
+        </details>
+        <p data-terms="moderation"></p>`;
+    }
+    const field = name => text.querySelector('[data-terms="' + name + '"]');
+    field('summary').textContent = t('online_consent_summary', 'Votre pseudo, votre niveau, votre avatar et la langue du jeu pourront être publics. Le classement utilise vos statistiques actuelles et les résultats des combats à venir.');
+    field('profile').textContent = t('online_consent_text','La participation au classement PvP est facultative. Si vous acceptez, votre pseudo, votre niveau, votre avatar et la langue de jeu sélectionnée sont envoyés au serveur et peuvent être publiés. Un drapeau représente la langue, pas la nationalité. Vous pouvez arrêter de participer à tout moment.');
+    field('steam').textContent = t('online_steam_login_required', 'Connectez votre compte Steam pour participer au classement.') + ' ' + t('online_steam_identity_consent', 'Le serveur conserve votre identifiant Steam vérifié. La publication du lien vers votre profil Steam est facultative.');
+    field('events').textContent = t('online_event_notice', 'Les débuts et résultats des combats, leur mode et leur date sont envoyés au serveur pour calculer le classement. Les anciens scores déjà publiés ne sont pas vérifiés. Les événements sont conservés jusqu’au retrait du profil.');
+    field('history').textContent = t('online_event_new_only', 'Les statistiques locales existantes seront aussi envoyées au classement. Les nouveaux combats seront ensuite synchronisés.');
+    if (document.body.dataset.storeBuild === 'true') {
+      field('domain').hidden = false;
+      field('domain').textContent = t('online_server_consent_domain', 'Le classement public est hébergé sur https://eldenringpvp.com.');
+    }
+    field('conditions').textContent = t('online_conditions_label', 'Conditions du classement');
+    field('presence').textContent = t('online_presence_notice', 'Pour les participants, le classement peut afficher publiquement que leur tracker a été actif récemment.');
+    field('privacy').textContent = t('tracker_member_privacy', 'Si vous participez au classement et activez cette option, les SteamID des joueurs connectés sont envoyés au serveur pour être comparés aux comptes Steam vérifiés des participants, même si leur profil n’est pas partagé. Désactiver le partage de profil continue de masquer votre lien Steam public.');
+    field('sharing').textContent = t('online_sharing_details', 'Données du personnage et des rencontres');
+    field('character').textContent = t('rich_data_details', 'Avec votre accord, le serveur reçoit pour ce personnage sa classe de départ, son niveau, l’identifiant de son arme et son temps de jeu, ainsi que la version et le type de compilation du tracker. Ces informations pourront servir aux futures fonctionnalités du site.');
+    field('encounters').textContent = t('observation_data_details', 'Avec votre accord pour ce personnage, le site pourra publier les SteamID et pseudos des joueurs rencontrés, leurs rôles, événements et résultats, l’hôte, la date, la durée et le ping moyen disponibles. Leurs noms en jeu et pays estimés disponibles peuvent aussi être publiés.') + ' ' + t('observation_data_future_only', 'Seules les nouvelles rencontres observées après votre accord pourront être envoyées. Les rencontres antérieures ne seront pas envoyées rétroactivement.');
+    field('moderation').textContent = t('online_player_content_risk', 'Les pseudonymes et avatars sont fournis par les joueurs. Malgré une modération manuelle, des contenus choquants ou inappropriés peuvent apparaître. La nudité et la violence explicite sont interdites ; signale tout contenu sur Discord.');
   }
   function showDialog(disabling, revalidate = false) {
-    if (migrationPending) return;
+    if (migrationPending || dialog.open || characterDialog.open) return;
     startedParticipation = false;
     recoveryMode = false;
+    renderRecoveryStatus();
+    delete dialog.dataset.step;
+    dialog.dataset.action = revalidate ? 'revalidate' : 'participation';
+    dialog.dataset.disabling = disabling ? '1' : '0';
+    document.getElementById('online_diagnostic').hidden = true;
+    document.querySelector('#online_diagnostic code').textContent = '';
     document.getElementById('online_steam_code').hidden = true;
     document.getElementById('online_steam_code').value = '';
     document.getElementById('online_recovery_select').hidden = true;
     const cancel = document.getElementById('online_cancel'); cancel.hidden = false;
     const keep = document.getElementById('online_keep'); keep.hidden = !disabling;
     const accept = document.getElementById('online_accept'); accept.hidden = false; accept.disabled = false;
+    const text = document.getElementById('online_dialog_text');
+    text.replaceChildren();
+    text.tabIndex = 0;
     renderConsentText(disabling);
-    dialog.dataset.action = revalidate ? 'revalidate' : 'participation'; dialog.dataset.disabling = disabling ? '1' : '0'; dialog.dataset.transitionNonce = transitionNonce; dialog.showModal();
+    dialog.dataset.transitionNonce = transitionNonce;
+    dialog.dataset.reviewEvents = String(revalidate && lastParticipationSettings?.event_consent_pending === true);
+    dialog.dataset.reviewLanguage = String(revalidate && lastParticipationSettings?.language_consent_pending === true);
+    dialog.showModal();
+    text.scrollTop = 0;
+    dialog.scrollTop = 0;
   }
   serverMove.querySelector('button').addEventListener('click', async event => {
-    if (!window.confirm('https://eldenringpvp.com\n\n' + t('online_server_move_confirm', 'L’ancienne connexion restera sur ce PC. Les statistiques locales restent intactes ; les anciens combats ne seront pas transférés. Vous devrez accepter les conditions et reconnecter Steam. Continuer ?'))) return;
-    const button = event.currentTarget; button.disabled = true; serverMoveNotice.hidden = true;
+    const button = event.currentTarget;
+    const confirmed = await window.uiConfirm({
+      section:'ranking',
+      title:() => t('online_server_move_button', 'Utiliser le serveur public'),
+      message:() => 'https://eldenringpvp.com\n\n' + t('online_server_move_confirm', 'L’ancienne connexion restera sur ce PC. Les statistiques locales restent intactes ; les anciens combats ne seront pas transférés. Vous devrez accepter les conditions et reconnecter Steam. Continuer ?')
+    });
+    if (!confirmed || serverMove.hidden || button.disabled || migrationPending) return;
+    button.disabled = true; serverMoveNotice.hidden = true;
     try {
       const result = await call('migrate-server', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({confirm:true})});
       if (!result || result.ok !== true) throw Error('request');
@@ -742,9 +1181,10 @@
     if (selectedId) await openCharacterConsent(selectedId);
   });
   recoveryButton.addEventListener('click', () => {
-    if (!enabled) return;
+    if (!enabled || dialog.open || characterDialog.open) return;
     startedParticipation = false; recoveryMode = true;
-    connectSteam(window.open('', '_blank')); dialog.showModal();
+    connectSteam(window.open('', '_blank'));
+    dialog.showModal();
   });
   steamLoginButton.addEventListener('click', () => {
     if (!enabled || steamConnection === 'connected' || dialog.open) return;
@@ -771,12 +1211,27 @@
     } finally { renderSteamConnection(); }
   });
   async function cancelDialog() {
-    const shouldDisable = dialog.dataset.action === 'steam' && startedParticipation;
-    ++loginGeneration;
-    if (loginPopup) { try { loginPopup.close(); } catch (_) {} loginPopup = null; }
-    dialog.close();
-    if (!shouldDisable) { if (dialog.dataset.action === 'steam') await call('steam-cancel', {method:'POST'}).catch(() => {}); return; }
+    if (!dialog.open || recoveryInProgress) return;
+    if (dialog.dataset.action !== 'steam') { dialog.close(); return; }
+    const recovering = recoveryMode;
+    const shouldDisable = !recovering && startedParticipation;
+    const generation = ++loginGeneration;
+    recoveryMode = false;
     startedParticipation = false;
+    if (loginPopup) { try { loginPopup.close(); } catch (_) {} loginPopup = null; }
+    document.getElementById('online_steam_code').value = '';
+    document.getElementById('online_recovery_select').replaceChildren();
+    dialog.close();
+    if (!shouldDisable) {
+      if (loginRequested) {
+        loginRequested = false;
+        loginCleanup = call('steam-cancel', {method:'POST'}).catch(() => {});
+        await loginCleanup;
+      }
+      if (recovering && generation === loginGeneration && enabled) await refreshSteamConnection(true);
+      return;
+    }
+    loginRequested = false;
     ++settingsGeneration;
     try {
       const s = await call('settings', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({enabled:false, remove:false})});
@@ -789,7 +1244,7 @@
   dialog.addEventListener('cancel', event => { event.preventDefault(); cancelDialog(); });
   async function choose(remove, popup) {
     const turnOn = dialog.dataset.disabling !== '1';
-    if (turnOn) { startedParticipation = true; loginPopup = popup; steamStep('waiting'); } else dialog.close();
+    if (turnOn) { startedParticipation = true; loginPopup = popup; steamStep('preparing'); } else dialog.close();
     noticeAllowed = true;
     const generation = ++loginGeneration;
     ++settingsGeneration;
@@ -801,20 +1256,48 @@
         await settings();
         return;
       }
-      updateParticipationNotice(s); transitionNonce = typeof s.transition_nonce === 'string' ? s.transition_nonce : ''; serverConsentReview.hidden = s.server_consent_required !== true; enabled = s.enabled; setRankingParticipation(enabled === true && s.server_consent_required !== true); eventReview.hidden = true; if (turnOn) languageAllowed = true; else if (typeof s.language_shared === 'boolean') languageAllowed = s.language_shared; pending = s.state === 'delete_pending'; steamCheck.checked = s.steam_consent === true; renderSteamConnection(); renderCharacterControls(); show(s.state);
+      updateParticipationNotice(s);
+      transitionNonce = typeof s.transition_nonce === 'string' ? s.transition_nonce : '';
+      serverConsentReview.hidden = s.server_consent_required !== true;
+      enabled = s.enabled;
+      setRankingParticipation(enabled === true && s.server_consent_required !== true);
+      if (turnOn) languageAllowed = true;
+      else if (typeof s.language_shared === 'boolean') languageAllowed = s.language_shared;
+      pending = s.state === 'delete_pending';
+      steamCheck.checked = s.steam_consent === true;
+      renderSteamConnection();
+      renderCharacterControls();
+      show(s.state);
       if (turnOn) connectSteam(popup); else if (remove) sync();
     } catch (error) { if (popup) popup.close(); if (['pending_events', 'active_match', 'pending_operations', 'invalid_data', 'tracking_running'].includes(error.message)) { dialog.close(); noticeAllowed = true; show('server_transition_blocked'); } else if (['character_consent_initialization_required', 'observation_withdrawal_pending', 'observation_identity_in_use'].includes(error.message)) { dialog.close(); noticeAllowed = true; show(error.message); } else if (error.message === 'fresh_consent_required') { dialog.close(); await settings(); } else if (turnOn && generation === loginGeneration) steamStep(error.message === 'not_configured' ? 'not_configured' : 'offline'); else show(pending ? 'delete_pending' : 'offline'); }
   }
   async function confirmExistingConsent() {
+    const reviewEvents = dialog.dataset.reviewEvents === 'true';
+    const reviewLanguage = dialog.dataset.reviewLanguage === 'true';
     dialog.close();
-    try { await call('event-consent', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({consent:true})}); eventReview.hidden = true; await call('language-consent', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({consent:true})}); languageAllowed = true; await settings(); sync(); }
-    catch (_) { eventReview.hidden = false; show('offline'); }
+    const reviewButton = eventReview.querySelector('button');
+    reviewButton.disabled = true;
+    try {
+      // Another tab may already have answered one of the questions. Never
+      // turn language sharing back on when only event consent was pending.
+      const current = await settings(false);
+      if (!needsTermsReview(current)) return;
+      const agree = key => call(key, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({consent:true})});
+      if (reviewEvents && current.event_consent_pending === true) await agree('event-consent');
+      if (reviewLanguage && current.language_consent_pending === true) await agree('language-consent');
+      const updated = await settings();
+      if (updated?.enabled && !needsTermsReview(updated)) sync();
+    } catch (_) {
+      await settings(false);
+      noticeAllowed = true;
+      show('offline');
+    } finally { reviewButton.disabled = false; }
   }
   document.getElementById('online_keep').onclick = () => { if (dialog.dataset.action === 'steam') { dialog.close(); showDialog(true); } else choose(false); };
   document.getElementById('online_accept').onclick = () => {
     if (dialog.dataset.action === 'revalidate') return confirmExistingConsent();
     if (dialog.dataset.action === 'steam') {
-      if (['success','recovery_empty','recovery_done'].includes(dialog.dataset.step)) { startedParticipation = false; recoveryMode = false; dialog.close(); return; }
+      if (['success','recovery_empty','recovery_done'].includes(dialog.dataset.step)) return cancelDialog();
       if (dialog.dataset.step === 'recovery_choose') return recoverInstallation();
       if (['waiting','code','invalid_code'].includes(dialog.dataset.step)) return confirmSteamCode();
       return connectSteam(window.open('', '_blank'));
@@ -825,11 +1308,19 @@
   };
 
   async function finishSteamLogin() {
-    ++loginGeneration; ++steamCheckGeneration; steamConnection = 'connected'; startedParticipation = false; renderSteamConnection();
+    const generation = ++loginGeneration;
+    recordSteamStatus(true); startedParticipation = false;
     if (loginPopup) { try { loginPopup.close(); } catch (_) {} loginPopup = null; }
     document.getElementById('online_steam_code').value = '';
     if (recoveryMode) {
-      const result = await call('steam-recovery');
+      steamStep('preparing');
+      let result;
+      try { result = await call('steam-recovery'); }
+      catch (error) {
+        if (generation === loginGeneration) steamStep(['observation_withdrawal_pending', 'observation_identity_in_use'].includes(error.message) ? error.message : 'offline');
+        return;
+      }
+      if (generation !== loginGeneration) return;
       const select = document.getElementById('online_recovery_select'); select.replaceChildren();
       const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = t('online_recovery_placeholder', 'Choisir une installation'); select.appendChild(placeholder);
       (result.installations || []).forEach(item => { const option = document.createElement('option'); option.value = item.uuid; option.textContent = item.name + ' · ' + (item.updated_at || ''); select.appendChild(option); });
@@ -838,34 +1329,46 @@
   }
 
   async function confirmSteamCode() {
+    const generation = loginGeneration;
     const input = document.getElementById('online_steam_code');
     const accept = document.getElementById('online_accept');
     accept.disabled = true;
     try {
       const response = await fetch('/online-leaderboard/steam-confirm', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({code:input.value.trim()})});
+      if (generation !== loginGeneration) return;
       if (!response.ok) {
         const details = await response.json().catch(() => ({}));
+        if (generation !== loginGeneration) return;
         if (details.error === 'participation_disabled') { await handleParticipationDisabled(); return; }
         steamStep(['steam_account_history_conflict', 'observation_withdrawal_pending', 'observation_identity_in_use'].includes(details.error) ? details.error : response.status === 400 ? 'invalid_code' : 'offline');
         return;
       }
       await finishSteamLogin();
-    } catch (error) { steamStep(['observation_withdrawal_pending', 'observation_identity_in_use'].includes(error.message) ? error.message : 'offline'); }
-    finally { accept.disabled = false; }
+    } catch (error) {
+      if (generation === loginGeneration) steamStep(['observation_withdrawal_pending', 'observation_identity_in_use'].includes(error.message) ? error.message : 'offline');
+    }
   }
 
   async function recoverInstallation() {
     const select = document.getElementById('online_recovery_select');
-    if (!select.value) { select.focus(); return; }
+    if (recoveryInProgress || !select.value) { select.focus(); return; }
+    recoveryInProgress = true;
+    select.disabled = document.getElementById('online_cancel').disabled = true;
     const accept = document.getElementById('online_accept'); accept.disabled = true;
     try {
       await call('steam-recovery', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({uuid:select.value})});
       steamStep('recovery_done');
     } catch (error) { steamStep(['observation_withdrawal_pending', 'observation_identity_in_use'].includes(error.message) ? error.message : 'offline'); }
-    finally { accept.disabled = false; }
+    finally {
+      recoveryInProgress = false;
+      select.disabled = document.getElementById('online_cancel').disabled = false;
+    }
   }
 
-  // Search, ordering and pagination run on the server, with five avatars per request.
+  // Search, ordering and pagination run on the server.
+  const rankingTab = document.getElementById('menu_button_multi');
+  const rankingActive = () => rankingTab.classList.contains('active');
+  const rankingFreshness = 5 * 60 * 1000;
   const rankingStatus = document.getElementById('leaderboard_status');
   const rankingRefresh = document.getElementById('leaderboard_refresh');
   const rankingTable = document.getElementById('table_multi');
@@ -885,6 +1388,58 @@
   const playerDialog = document.getElementById('leaderboard_player_dialog');
   const scoreCell = playerDialog?.querySelector('[data-player-stat="score"]')?.parentElement;
   if (scoreCell) playerDialog.querySelector('.leaderboard-player-meta')?.append(scoreCell);
+  const playerGrid = playerDialog?.querySelector('.leaderboard-player-grid');
+  if (playerGrid) {
+    // Keep the original labelled values and help controls in cached templates.
+    const results = document.createElement('section');
+    results.className = 'player-results';
+    const streaks = document.createElement('section');
+    streaks.className = 'player-streaks';
+    const details = document.createElement('details');
+    details.className = 'player-incidents';
+    details.innerHTML = '<summary data-i18n="stats_details" data-i18n-fr="Détails des combats"></summary><div></div>';
+    for (const stat of ['rate','fights','victories','defeats','draws','win-streak','loss-streak']) {
+      const cell = playerGrid.querySelector('[data-player-stat="' + stat + '"]')?.parentElement;
+      if (cell) (stat.endsWith('-streak') ? streaks : results).append(cell);
+    }
+    results.insertAdjacentHTML('beforeend', '<div class="player-distribution" aria-hidden="true"><i></i><i></i><i></i></div>');
+    details.lastElementChild.append(...playerGrid.children);
+    playerGrid.append(results, streaks, details);
+  }
+  function outcomeCounts(stats, mode) {
+    return [stats.victory, stats.defeat, mode === 'Arena' ? stats.egality : 0].map(value =>
+      typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value);
+  }
+  function outcomeTotal(counts) {
+    if (!counts.every(n => Number.isSafeInteger(n) && n >= 0)) return null;
+    const total = counts[0] + counts[1] + counts[2];
+    return Number.isSafeInteger(total) ? total : null;
+  }
+  function playerWinRate(stats, counts) {
+    const raw = stats.ratio;
+    const rate = typeof raw === 'string' && raw.trim() ? Number(raw.replace(',', '.')) : raw;
+    if (Number.isFinite(rate) && rate >= 0 && rate <= 100) return rate;
+    const total = outcomeTotal(counts);
+    return total ? 100 * counts[0] / total : null;
+  }
+  function formatWinRate(rate) {
+    return rate == null ? '—' : rate.toLocaleString(document.documentElement.lang || 'fr', {maximumFractionDigits:2}) + ' %';
+  }
+  function paintDistribution(stripe, counts) {
+    stripe.hidden = !outcomeTotal(counts);
+    counts.forEach((value,i) => { stripe.children[i].style.flexGrow = String(stripe.hidden ? 0 : value); });
+  }
+  function renderPlayerResults(counts, rate) {
+    if (!playerGrid) return;
+    playerDialog.dataset.mode = rankingMode;
+    playerGrid.style.setProperty('--player-rate', (rate ?? 0) + '%');
+    const draw = playerGrid.querySelector('[data-player-stat="draws"]');
+    if (draw) draw.parentElement.hidden = rankingMode !== 'Arena';
+    paintDistribution(playerGrid.querySelector('.player-distribution'), counts);
+    const details = playerGrid.querySelector('.player-incidents');
+    details.querySelector('summary').textContent = t('stats_details', 'Détails des combats');
+    if (!playerDialog.open) details.open = true;
+  }
   const profileLinks = document.createElement('div');
   profileLinks.className = 'leaderboard-profile-links';
   const steamLink = document.createElement('a');
@@ -932,18 +1487,35 @@
   const rankingIntro = rankingHeader && rankingHeader.querySelector('.leaderboard-intro');
   const rankingContent = document.getElementById('leaderboard_content');
   let rankingRequest = 0, rankingPlayers = new Map(), selectedRank = null, rankingStatusKey = '', rankingMode = 'Arena', rankingLastResponseAt = 0, rankingPresenceTimer;
+  const rankingSummary = document.createElement('section');
+  rankingSummary.className = 'leaderboard-summary';
+  rankingSummary.hidden = true;
+  rankingSummary.setAttribute('aria-live', 'polite');
+  rankingContent?.before(rankingSummary);
+  let summaryRequest = null;
+  // Keep the full default order per mode. A search or a different sort lives
+  // only as long as that view, and only the visible page is rendered.
+  const preparedRankings = new Map();
+  let startupRanking = null, rankingVisited = false, nextRankingDraw = '';
+  let preloadQueue = null;
   // Player-provided content is available only while participation is accepted.
   let rankingContentVisible = false;
   if (rankingContent) rankingContent.hidden = false;
-  let refreshPending = false, rankingFetchPending = false, rankingSyncOperations = 0, openingRetryTimer;
+  let refreshPending = false, rankingFetchPending = false, openingSync, openingRetryTimer;
   function updateRefreshButton() {
-    if (rankingRefresh) rankingRefresh.disabled = !rankingContentVisible || refreshPending || rankingFetchPending || rankingSyncOperations > 0;
+    if (rankingRefresh) rankingRefresh.disabled = !rankingContentVisible || refreshPending || rankingFetchPending || !!openingSync;
   }
   function setRankingParticipation(allowed) {
+    allowed = allowed && !migrationPending;
     const changed = rankingContentVisible !== allowed;
     rankingContentVisible = allowed;
     updateRefreshButton();
     if (!allowed) {
+      preloadQueue = null;
+      for (const entry of preparedRankings.values()) entry.controller.abort();
+      preparedRankings.clear();
+      startupRanking = null;
+      clearRankingSummary();
       ++rankingRequest; rankingFetchPending = false; rankingPlayers.clear(); selectedRank = null;
       if (playerDialog) {
         if (playerDialog.open) playerDialog.close();
@@ -956,7 +1528,7 @@
       rankingMessage('leaderboard_participation_required', 'Pour voir les joueurs, activez la participation dans Configuration → Classement en ligne et acceptez les conditions.');
     } else {
       rankingMessage('', '');
-      if (changed && document.getElementById('menu_button_multi').classList.contains('active')) loadRanking();
+      if (changed && rankingActive()) loadRanking();
     }
   }
   updateRefreshButton();
@@ -964,8 +1536,9 @@
   rankingModes.className = 'ranking-mode-tabs';
   rankingModes.setAttribute('role', 'group');
   rankingModes.innerHTML = '<button type="button" data-ranking-mode="Arena" data-online="arena" aria-pressed="true">Arène 1v1</button><button type="button" data-ranking-mode="Invasion" data-online="invasion" aria-pressed="false">Invasion</button><button type="button" data-ranking-mode="Defense" data-online="defense" aria-pressed="false">Monde envahi</button>';
-  if (rankingHeader && rankingTable) rankingHeader.after(rankingModes);
+  if (rankingHeader && rankingTable) rankingHeader.append(rankingModes);
   function updateRankingModeLabels() {
+    if (rankingHeader) rankingHeader.dataset.mode = rankingMode;
     rankingModes.setAttribute('aria-label', t('online_mode', 'Mode'));
     const active = rankingModes.querySelector('[data-ranking-mode="' + rankingMode + '"]');
     if (rankingHeading && active) rankingHeading.textContent = active.textContent;
@@ -993,6 +1566,201 @@
   function currentTable() {
     return window.jQuery && $.fn.DataTable && rankingTable ? $(rankingTable).DataTable() : null;
   }
+  function clearRankingSummary() {
+    summaryRequest?.controller.abort();
+    summaryRequest = null;
+    rankingSummary.hidden = true;
+    rankingSummary.replaceChildren();
+  }
+  function renderRankingSummary() {
+    if (!summaryRequest) return;
+    const {counts, total, filtered, failed} = summaryRequest;
+    const format = new Intl.NumberFormat(document.documentElement.lang || 'fr', {maximumFractionDigits:2});
+    rankingSummary.setAttribute('aria-label', t('stats_title', 'Statistiques'));
+    rankingSummary.setAttribute('aria-busy', String(!counts && !failed));
+    rankingSummary.hidden = false;
+    if (!counts) {
+      rankingSummary.textContent = failed ? t('stats_unavailable', 'Statistiques indisponibles.') : t('leaderboard_loading', 'Chargement du classement…');
+      return;
+    }
+    const results = outcomeTotal(counts);
+    rankingSummary.innerHTML = `
+      <div class="players-balance"><strong class="players-rate"></strong><div><span></span><span></span></div></div>
+      <div class="ranking-figures"><div class="player-distribution" aria-hidden="true"><i></i><i></i><i></i></div></div>`;
+    const ring = rankingSummary.querySelector('.players-rate');
+    ring.textContent = formatWinRate(results ? 100 * counts[0] / results : null);
+    ring.style.setProperty('--won', results ? 100 * counts[0] / results + '%' : '0%');
+    ring.style.setProperty('--decided', results ? 100 * (counts[0] + counts[1]) / results + '%' : '0%');
+    const labels = rankingSummary.querySelectorAll('.players-balance span');
+    labels[0].textContent = t('stats_win_rate', 'Taux de victoire');
+    labels[1].textContent = t('player_result_total', 'Résultats cumulés') + ' · ' + format.format(results);
+    const stripe = rankingSummary.querySelector('.player-distribution');
+    const figures = [
+      ['players', t('menu_players', 'Joueurs'), filtered],
+      ['victories', t('victories', 'Victoires'), counts[0]],
+      ['defeats', t('defeats', 'Défaites'), counts[1]]
+    ];
+    if (rankingMode === 'Arena') figures.push(['draws', t('draw', 'Égalité'), counts[2]]);
+    for (const [key, label, value] of figures) {
+      const metric = document.createElement('div'), number = document.createElement('strong');
+      number.dataset.rankingStat = key;
+      number.textContent = format.format(value);
+      if (key === 'players' && filtered !== total) number.dataset.of = ' / ' + format.format(total);
+      metric.append(number, label);
+      stripe.before(metric);
+    }
+    paintDistribution(stripe, counts);
+  }
+  async function fetchRankingPage(params, signal) {
+    const foreground = rankingActive() && rankingMode === params.get('mode');
+    const result = await call('entries?' + params.toString(), {signal, priority:foreground ? 'auto' : 'low'});
+    const page = Number(params.get('page')), size = Number(params.get('per_page'));
+    if (!result || result.mode !== params.get('mode') || result.page !== page || result.per_page !== size ||
+        !Array.isArray(result.entries) || result.entries.length > size || !Number.isSafeInteger(result.total) ||
+        !Number.isSafeInteger(result.filtered_total) || result.filtered_total < result.entries.length || result.filtered_total > result.total) {
+      throw Error('invalid response');
+    }
+    return result;
+  }
+  // The totals and the paginated rows come from the same pass over the API.
+  async function collectRankingCounts(first, params, ranking) {
+    const counts = [0, 0, 0], ranks = new Set();
+    const start = (first.page - 1) * first.per_page;
+    const query = new URLSearchParams(params);
+    for (let offset = 0; offset < first.filtered_total;) {
+      let page = first;
+      if (offset !== start) {
+        // Use the largest aligned range that does not overlap the visible page.
+        const size = [20, 10, 5].find(n => offset % n === 0 && (offset > start || offset + n <= start));
+        query.set('per_page', size);
+        query.set('page', offset / size + 1);
+        ranking.pending = fetchRankingPage(query, ranking.controller.signal);
+        page = await ranking.pending;
+        ranking.pending = null;
+      }
+      if (page.total !== first.total || page.filtered_total !== first.filtered_total ||
+          page.entries.length !== Math.min(page.per_page, first.filtered_total - offset)) throw Error('incomplete ranking');
+      for (const entry of page.entries) {
+        if (!Number.isSafeInteger(entry.rank) || entry.rank < 1 || ranks.has(entry.rank) || typeof entry.name !== 'string') throw Error('invalid player');
+        ranks.add(entry.rank);
+        const values = outcomeCounts(entry.stats || {}, first.mode);
+        if (outcomeTotal(values) == null) throw Error('missing outcomes');
+        values.forEach((value,i) => { counts[i] += value; });
+      }
+      ranking.rows.push(...page.entries);
+      offset += page.per_page;
+    }
+    if (outcomeTotal(counts) == null) throw Error('invalid totals');
+    return counts;
+  }
+  function defaultRanking(params) {
+    return !params.get('search') &&
+      params.get('sort') === 'rank' && params.get('direction') === 'asc';
+  }
+  function rankingKey(params) {
+    return JSON.stringify(['mode','search','sort','direction'].map(key => params.get(key)));
+  }
+  function readRanking(params, freshPage, controller = new AbortController()) {
+    const entry = {controller, rows:[], key:rankingKey(params)};
+    const firstPage = freshPage ? Promise.resolve(freshPage) : fetchRankingPage(params, controller.signal);
+    entry.page = firstPage.then(result => {
+      entry.loadedAt = Date.now();
+      entry.total = result.total;
+      entry.filtered = result.filtered_total;
+      return result;
+    });
+    entry.counts = entry.page.then(first => collectRankingCounts(first, params, entry))
+      .then(counts => { entry.results = counts; return counts; })
+      .catch(() => { entry.failed = true; entry.rows = []; return null; });
+    return entry;
+  }
+  function prepareRanking(mode, freshPage = null) {
+    const existing = preparedRankings.get(mode);
+    if (!freshPage && existing && !existing.failed) return existing;
+    existing?.controller.abort();
+    const params = new URLSearchParams({mode, per_page:String(freshPage?.per_page ?? 10), page:String(freshPage?.page ?? 1), search:'', sort:'rank', direction:'asc'});
+    const entry = readRanking(params, freshPage);
+    preparedRankings.set(mode, entry);
+    return entry;
+  }
+  async function preparedPage(entry, start, size) {
+    const first = await entry.page;
+    const end = Math.min(start + size, first.filtered_total);
+    // A click during the scan can use each range as soon as it arrives.
+    // Never start a second request or wait for pages beyond the requested one.
+    if (entry.rows.length < end && size === first.per_page && start === (first.page - 1) * size) return first;
+    while (entry.rows.length < end && entry.pending) await entry.pending;
+    if (entry.failed || entry.rows.length < end) throw Error('incomplete page');
+    return {...first, page:start / size + 1, per_page:size, entries:entry.rows.slice(start, end)};
+  }
+  function canPreloadRankings() {
+    return rankingContentVisible && !participationBlocked(lastParticipationSettings) && !needsTermsReview(lastParticipationSettings);
+  }
+  function isRankingFresh(loadedAt) {
+    const age = Date.now() - loadedAt;
+    return age >= 0 && age < rankingFreshness;
+  }
+  async function prepareOtherRankings() {
+    if (!(await migrationCheck) || preloadQueue || !canPreloadRankings()) return;
+    const queue = ['Invasion', 'Defense'];
+    preloadQueue = queue;
+    for (const mode of queue) {
+      if (preloadQueue !== queue || !canPreloadRankings()) return;
+      const entry = preparedRankings.get(mode) || prepareRanking(mode);
+      await entry.counts;
+    }
+  }
+  function updateCachedPage(ranking, page) {
+    // A presence refresh may change names, avatars or activity. If ranks or
+    // results have changed, rebuild the list and totals together instead.
+    const start = (page.page - 1) * page.per_page;
+    if (page.entries.length !== Math.min(page.per_page, page.filtered_total - start)) return false;
+    const unchanged = page.entries.every((player, index) => {
+      const old = ranking.rows[start + index];
+      if (old?.rank !== player.rank) return false;
+      const counts = outcomeCounts(old.stats, page.mode);
+      return outcomeCounts(player.stats || {}, page.mode).every((n, i) => n === counts[i]);
+    });
+    if (unchanged) ranking.rows.splice(start, page.entries.length, ...page.entries);
+    return unchanged;
+  }
+  async function updateRankingSummary(result, params, preload) {
+    if (!rankingActive() && !startupRanking) return;
+    const search = params.get('search'), {total, filtered_total:filtered} = result;
+    const previous = summaryRequest;
+    if (preload && previous?.ranking === preload) return;
+    if (!preload && previous?.ranking?.results && !previous.stale && previous.ranking.key === rankingKey(params) &&
+        previous.total === total && previous.filtered === filtered && updateCachedPage(previous.ranking, result)) return;
+    const keepVisible = previous?.stale && previous.counts && previous.search === search;
+    if (keepVisible) previous.controller.abort();
+    else clearRankingSummary();
+    const controller = new AbortController();
+    const snapshot = {controller, search, total, filtered, ranking:preload, counts:preload?.results};
+    summaryRequest = snapshot;
+    if (snapshot.counts) { renderRankingSummary(); return; }
+    // Keep the figures visible while fetching the server's new sort order.
+    const cached = !search && !defaultRanking(params) && preparedRankings.get(result.mode);
+    if (cached?.results && cached.total === total && cached.filtered === filtered && isRankingFresh(cached.loadedAt)) {
+      snapshot.counts = cached.results;
+      renderRankingSummary();
+    } else if (keepVisible) rankingSummary.setAttribute('aria-busy', 'true');
+    else renderRankingSummary();
+    try {
+      // The opening sync can replace the initial page. Avoid fetching the rest twice.
+      if (!preload && openingSync && filtered > result.entries.length) await openingSync;
+      if (controller.signal.aborted) return;
+      snapshot.ranking = preload || (defaultRanking(params) ? prepareRanking(result.mode, result) : readRanking(params, result, controller));
+      snapshot.counts = await snapshot.ranking.counts;
+      snapshot.failed = !snapshot.counts;
+    } catch (_) {
+      snapshot.failed = true;
+    }
+    if (summaryRequest === snapshot) {
+      renderRankingSummary();
+      // The user may have visited the page before the startup checks completed.
+      if (!preload && result.mode === 'Arena' && snapshot.counts) prepareOtherRankings();
+    }
+  }
   window.createLeaderboardTableOptions = function (language) {
     const searchLabel = $('<span>').html(language?.search || 'Search').text().replace(/\s*[:：]\s*$/, '').trim();
     return {language: {...language, search:'', searchPlaceholder:searchLabel + '…'}, serverSide:true, processing:true, pageLength:10, lengthChange:true, lengthMenu:[5,10,20],
@@ -1001,17 +1769,32 @@
       },
       columnDefs:[{targets:3, orderable:false, searchable:false}], order:[[0,'asc']],
       ajax:async function (query, done) {
-        if (!rankingContentVisible) { done({draw:query.draw, recordsTotal:0, recordsFiltered:0, data:[]}); return; }
+        const draw = nextRankingDraw;
+        nextRankingDraw = '';
+        if (!rankingContentVisible || (!rankingActive() && !startupRanking)) {
+          done({draw:query.draw, recordsTotal:0, recordsFiltered:0, data:[]});
+          return;
+        }
         const request = ++rankingRequest, mode = rankingMode;
         const fields = ['rank','language','name',null,'level','score','victory','defeat','egality','ratio','combats'];
         const order = query.order && query.order[0] || {column:0, dir:'asc'};
         const pageSize = [5, 10, 20].includes(query.length) ? query.length : 10;
         const params = new URLSearchParams({mode, per_page:String(pageSize), page:String(Math.floor(query.start / pageSize) + 1), search:String(query.search.value || '').slice(0,80), sort:fields[order.column] || 'rank', direction:order.dir === 'desc' ? 'desc' : 'asc'});
-        rankingFetchPending = true; updateRefreshButton(); rankingMessage('leaderboard_loading', 'Chargement du classement…');
+        const current = summaryRequest?.ranking;
+        const sameOrder = current?.key === rankingKey(params);
+        if (summaryRequest && summaryRequest.search !== params.get('search')) clearRankingSummary();
+        rankingFetchPending = true; updateRefreshButton();
         try {
-          const result = await call('entries?' + params.toString());
+          // Only navigation reuses a list. A reload (including the presence
+          // timer or the refresh button) must still reach the service.
+          let preload = null;
+          if (draw === 'page' && sameOrder && !current.failed) preload = current;
+          else if (defaultRanking(params) && (startupRanking || draw === 'switch' || (current && !sameOrder))) {
+            preload = startupRanking || prepareRanking(mode);
+          }
+          rankingMessage('leaderboard_loading', 'Chargement du classement…', rankingActive() && !preload?.loadedAt);
+          const result = await (preload ? preparedPage(preload, query.start, pageSize) : fetchRankingPage(params));
           if (!rankingContentVisible || request !== rankingRequest) { done({draw:query.draw, recordsTotal:0, recordsFiltered:0, data:[]}); return; }
-          if (!result || result.mode !== mode || !Array.isArray(result.entries) || result.entries.length > pageSize || !Number.isSafeInteger(result.total) || !Number.isSafeInteger(result.filtered_total) || result.total < 0 || result.filtered_total < 0 || result.filtered_total > result.total || result.page !== Number(params.get('page')) || result.per_page !== pageSize) throw Error('invalid response');
           const players = new Map();
           const rows = result.entries.map(entry => {
             if (!Number.isSafeInteger(entry.rank) || entry.rank < 1 || players.has(entry.rank) || typeof entry.name !== 'string') throw Error('invalid player');
@@ -1023,21 +1806,45 @@
             const active = entry.tracker_active === true
               ? $('<span class="leaderboard-active-indicator" role="img">').attr({title:t('leaderboard_tracker_active', 'Tracker actif récemment'), 'aria-label':t('leaderboard_tracker_active', 'Tracker actif récemment')}).prop('outerHTML')
               : '';
-            return [entry.rank, languageFlag(entry.language), name, '<span class="leaderboard-avatar-frame">' + avatar + active + '</span>', escapeCell(entry.level), escapeCell(entry.score), escapeCell(stats.victory), escapeCell(stats.defeat), escapeCell(mode === 'Arena' ? stats.egality : null), escapeCell(stats.ratio == null ? null : stats.ratio + ' %'), escapeCell(stats.combats)];
+            const rate = playerWinRate(stats, outcomeCounts(stats, mode));
+            return [entry.rank, languageFlag(entry.language), name, '<span class="leaderboard-avatar-frame">' + avatar + active + '</span>', escapeCell(entry.level), escapeCell(entry.score), escapeCell(stats.victory), escapeCell(stats.defeat), escapeCell(mode === 'Arena' ? stats.egality : null), formatWinRate(rate), escapeCell(stats.combats)];
           });
-          if (request === rankingRequest) { rankingPlayers = players; rankingLastResponseAt = Date.now(); schedulePresenceRefresh(5 * 60 * 1000); rankingMessage('', ''); }
+          rankingPlayers = players;
+          if (!preload || draw !== 'page') {
+            rankingLastResponseAt = preload ? preload.loadedAt : Date.now();
+            schedulePresenceRefresh(rankingFreshness);
+          }
+          rankingMessage('', '');
+          updateRankingSummary(result, params, preload);
           done({draw:query.draw, recordsTotal:result.total, recordsFiltered:result.filtered_total, data:rows});
+          if (preload && draw !== 'page' && !startupRanking) refreshPreparedRankingIfStale(request);
         } catch (_) {
-          if (request === rankingRequest) { rankingPlayers.clear(); schedulePresenceRefresh(60000); rankingMessage('leaderboard_error', 'Impossible de charger le classement.'); }
+          if (request === rankingRequest) {
+            startupRanking = null;
+            clearRankingSummary();
+            rankingPlayers.clear();
+            if (rankingActive()) {
+              schedulePresenceRefresh(60000);
+              rankingMessage('leaderboard_error', 'Impossible de charger le classement.');
+            } else rankingMessage('', '');
+          }
           done({draw:query.draw, recordsTotal:0, recordsFiltered:0, data:[]});
         } finally { if (request === rankingRequest) { rankingFetchPending = false; updateRefreshButton(); } }
       }};
   };
   if (rankingTable) { const table = currentTable(); if (table) table.destroy(); $(rankingTable).DataTable(window.createLeaderboardTableOptions(window.currentLeaderboardLanguage)); }
   setRankingParticipation(false);
-  async function loadRanking() {
+  async function loadRanking(usePreparedMode = false) {
+    clearRankingSummary();
+    nextRankingDraw = usePreparedMode ? 'switch' : '';
     const table = currentTable();
     if (table && table.ajax) table.ajax.reload(null, true);
+  }
+  function refreshPreparedRankingIfStale(request) {
+    if (request !== rankingRequest || !rankingActive() || !summaryRequest || isRankingFresh(rankingLastResponseAt)) return;
+    // Leave the previous complete figures visible while revalidating this mode.
+    summaryRequest.stale = true;
+    currentTable()?.ajax.reload(null, false);
   }
   // Refresh presence with the existing paginated request, without starting a
   // synchronization or disturbing the manual refresh cooldown.
@@ -1046,11 +1853,10 @@
     rankingPresenceTimer = setTimeout(refreshPresenceIfStale, delay);
   }
   function refreshPresenceIfStale() {
-    const tab = document.getElementById('menu_button_multi');
-    if (!rankingContentVisible || document.hidden || !tab || !tab.classList.contains('active')) return;
-    if (rankingFetchPending || rankingSyncOperations || refreshPending) { schedulePresenceRefresh(10000); return; }
+    if (!rankingContentVisible || document.hidden || !rankingActive()) return;
+    if (rankingFetchPending || openingSync || refreshPending) { schedulePresenceRefresh(10000); return; }
     const age = Date.now() - rankingLastResponseAt;
-    if (rankingLastResponseAt && age >= 0 && age < 5 * 60 * 1000) { schedulePresenceRefresh(5 * 60 * 1000 - age); return; }
+    if (rankingLastResponseAt && age >= 0 && age < rankingFreshness) { schedulePresenceRefresh(rankingFreshness - age); return; }
     const table = currentTable();
     if (table && table.ajax) table.ajax.reload(null, false);
   }
@@ -1107,8 +1913,12 @@
     const validAvatar = typeof entry.avatar === 'string' && entry.avatar.length <= 280000 && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(entry.avatar);
     avatar.hidden = !validAvatar; document.getElementById('leaderboard_player_no_avatar').hidden = validAvatar;
     if (validAvatar) avatar.src = entry.avatar; else avatar.removeAttribute('src');
-    const values = {victories:stats.victory, defeats:stats.defeat, draws:rankingMode === 'Arena' ? stats.egality : null, fights:stats.combats, rate:stats.ratio == null ? '—' : stats.ratio + ' %', score:entry.score, 'win-streak':stats.maxVictory, 'loss-streak':stats.maxDefeat, 'no-result':stats.noResult, 'opponent-left':stats.fight_exit, abandons:stats.abandon, 'connection-errors':stats.connexionError, 'game-closed':stats.gameExit};
+    const counts = outcomeCounts(stats, rankingMode);
+    const rate = playerWinRate(stats, counts);
+    const values = {victories:stats.victory, defeats:stats.defeat, draws:rankingMode === 'Arena' ? stats.egality : null, fights:stats.combats, rate:formatWinRate(rate), score:entry.score, 'win-streak':stats.maxVictory, 'loss-streak':stats.maxDefeat, 'no-result':stats.noResult, 'opponent-left':stats.fight_exit, abandons:stats.abandon, 'connection-errors':stats.connexionError, 'game-closed':stats.gameExit};
     playerDialog.querySelectorAll('[data-player-stat]').forEach(node => { node.textContent = values[node.dataset.playerStat] ?? '—'; });
+    renderPlayerResults(counts, rate);
+    playerDialog.querySelector('.leaderboard-player-card').scrollTop = 0;
     const ranks = visibleRanks(), index = ranks.indexOf(rank);
     playerDialog.querySelector('.leaderboard-player-prev').disabled = index <= 0;
     playerDialog.querySelector('.leaderboard-player-next').disabled = index < 0 || index >= ranks.length - 1;
@@ -1124,7 +1934,7 @@
     if (index >= 0 && ranks[index + offset] != null) showPlayer(ranks[index + offset]);
   }
   if (rankingTable) {
-    $(rankingTable).on('draw.dt', function () {
+    $(rankingTable).on('page.dt length.dt', () => { nextRankingDraw = 'page'; }).on('draw.dt', function () {
       const table = currentTable();
       $(rankingTable).find('tbody tr').each(function () { const row = table.row(this).data(); if (row && rankingPlayers.has(Number(row[0]))) $(this).attr('tabindex', '0'); });
     }).on('click keydown', 'tbody tr', function (event) {
@@ -1185,7 +1995,9 @@
         return;
       }
     }
-    await loadRanking(!enabled);
+    preparedRankings.get(rankingMode)?.controller.abort();
+    preparedRankings.delete(rankingMode);
+    await loadRanking();
     } finally {
       if (!waiting) { refreshPending = false; updateRefreshButton(); }
     }
@@ -1204,12 +2016,13 @@
     rankingModes.querySelectorAll('[data-ranking-mode]').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
     if (playerDialog && playerDialog.open) playerDialog.close();
     rankingPlayers.clear();
-    noticeAllowed = true; updateRankingModeLabels(); loadRanking();
+    noticeAllowed = true; updateRankingModeLabels(); loadRanking(true);
   });
   const mainMenu = document.querySelector('.main-menu');
   if (mainMenu) mainMenu.addEventListener('click', event => {
     const item = event.target.closest('li');
     if (!item || item.classList.contains('character-menu')) return;
+    if (!startupRanking) clearRankingSummary();
     noticeEpoch++;
     clearTimeout(openingRetryTimer);
     noticeAllowed = false;
@@ -1220,49 +2033,82 @@
     refreshNoticeUntil = 0;
     renderNotice();
   }, true);
-  document.getElementById('menu_button_multi').addEventListener('click', () => {
-    if (document.getElementById('menu_button_multi').classList.contains('active')) {
+  rankingTab.addEventListener('click', () => {
+    if (rankingActive()) {
+      rankingVisited = true;
       const openingEpoch = noticeEpoch;
-      rankingSyncOperations++;
-      updateRefreshButton();
-      loadRanking(false);
+      const reuse = !!startupRanking && !summaryRequest?.failed;
+      const openingRequest = rankingRequest;
+      startupRanking = null;
       const synchronizeOpening = async () => {
-        if (enabled && openingEpoch === noticeEpoch && document.getElementById('menu_button_multi').classList.contains('active')) {
+        if (enabled && openingEpoch === noticeEpoch && rankingActive()) {
           const result = await sync(true, true);
-          if (result && result.state === 'success' && openingEpoch === noticeEpoch && document.getElementById('menu_button_multi').classList.contains('active')) await loadRanking(false);
+          if (!reuse && result && result.state === 'success' && openingEpoch === noticeEpoch && rankingActive()) await loadRanking();
           else if (result && result.state === 'rate_limited' && openingEpoch === noticeEpoch) {
             openingRetryTimer = setTimeout(synchronizeOpening, Math.max(250, Number(result.retry_after_ms) || 10000));
           }
         }
       };
-      initialSettings.then(synchronizeOpening).finally(() => { rankingSyncOperations--; updateRefreshButton(); });
+      const task = initialSettings.then(synchronizeOpening);
+      openingSync = task;
+      updateRefreshButton();
+      if (reuse) currentTable()?.columns.adjust();
+      else loadRanking();
+      task.finally(() => {
+        if (openingSync === task) openingSync = null;
+        updateRefreshButton();
+        if (reuse && openingEpoch === noticeEpoch) refreshPreparedRankingIfStale(openingRequest);
+      });
     }
   });
-  document.addEventListener('ui-language-change', () => { if (activeState) show(activeState); if (dialog.open && dialog.dataset.action === 'steam') renderSteamStepText(dialog.dataset.step); else if (dialog.open && ['participation', 'revalidate'].includes(dialog.dataset.action)) renderConsentText(dialog.dataset.disabling === '1'); updateRankingModeLabels(); if (rankingStatusKey) rankingMessage(rankingStatusKey, rankingStatusKey === 'leaderboard_loading' ? 'Chargement du classement…' : rankingStatusKey === 'leaderboard_participation_required' ? 'Pour voir les joueurs, activez la participation dans Configuration → Classement en ligne et acceptez les conditions.' : 'Impossible de charger le classement.', rankingLoading); else renderNotice(); });
+  document.addEventListener('ui-language-change', () => {
+    if (activeState) show(activeState);
+    if (dialog.open) {
+      if (dialog.dataset.action === 'steam') renderSteamStepText(dialog.dataset.step);
+      else renderConsentText(dialog.dataset.disabling === '1');
+    }
+    updateRankingModeLabels();
+    renderRankingSummary();
+    if (rankingStatusKey) rankingMessage(rankingStatusKey, rankingStatusKey === 'leaderboard_loading' ? 'Chargement du classement…' : rankingStatusKey === 'leaderboard_participation_required' ? 'Pour voir les joueurs, activez la participation dans Configuration → Classement en ligne et acceptez les conditions.' : 'Impossible de charger le classement.', rankingLoading);
+    else renderNotice();
+  });
   window.addEventListener('focus', () => { if (supportsObservation && enabled && !(dialog.open && dialog.dataset.action === 'steam')) refreshSteamConnection(); });
   // This separate, read-only endpoint remains available when ranking routes
   // are suspended. It never changes local scores or the saved identities.
-  fetch('/local-migration-status', {cache:'no-store'}).then(response => response.ok ? response.json() : null).then(result => {
-    if (!result || !['legacy_local_migration_pending', 'legacy_local_migration_unverifiable'].includes(result.state)) return;
+  const migrationCheck = fetch('/local-migration-status', {cache:'no-store'}).then(response => response.ok ? response.json() : null).then(result => {
+    if (!result) return false;
+    if (!['legacy_local_migration_pending', 'legacy_local_migration_unverifiable'].includes(result.state)) return true;
     migrationPending = true;
     localMigrationNotice.dataset.online = result.state;
     rankingMigrationNotice.dataset.online = result.state;
     localMigrationNotice.hidden = false;
     rankingMigrationNotice.hidden = false;
-    section.querySelectorAll(':scope > *').forEach(node => { if (node !== localMigrationNotice) node.inert = true; });
-    [dialog, characterDialog, richDialog].forEach(node => { if (node.open) node.close(); });
+    section.querySelectorAll(':scope > *').forEach(node => {
+      if (node !== localMigrationNotice && node !== participationReport) node.inert = true;
+    });
+    [dialog, characterDialog].forEach(node => { if (node.open) node.close(); });
     participationNotice.hidden = true;
     rankingModes.inert = true;
     setRankingParticipation(false);
     rankingMessage('', '');
     translate();
-  }).catch(() => {});
+    return false;
+  }).catch(() => false);
   const initialSettings = settings(false);
-  initialSettings.then(s => {
-    if (s && s.language_consent_pending) setTimeout(() => { if (enabled && !document.querySelector('dialog[open]')) showDialog(false, true); }, 1000);
+  initialSettings.then(async s => {
+    if (needsTermsReview(s)) setTimeout(() => {
+      if (enabled && needsTermsReview(lastParticipationSettings) && !document.querySelector('dialog[open]')) showDialog(false, true);
+    }, 1000);
     if (s && s.state === 'syncing' && !busy) {
       busy = true;
-      watchSync(s).catch(() => show('offline')).finally(() => { busy = false; });
+      await watchSync(s).catch(() => show('offline')).finally(() => { busy = false; });
     }
+    // Read only after startup checks. Opening the tab still owns the usual sync.
+    if (!s || !(await migrationCheck) || rankingVisited || !rankingTable || !canPreloadRankings()) return;
+    const arena = prepareRanking('Arena');
+    startupRanking = arena;
+    loadRanking();
+    await arena.counts;
+    if (arena.loadedAt && !arena.controller.signal.aborted) prepareOtherRankings();
   });
 })();

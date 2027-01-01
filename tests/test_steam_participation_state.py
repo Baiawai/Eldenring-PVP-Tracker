@@ -1,13 +1,16 @@
 """Steam actions must distinguish disabled participation from actual failures."""
 import importlib.util
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import __main__
 from flask import Flask
+from application.leaderboard_namespaces import LeaderboardNamespace
 
 
 class SteamParticipationStateTests(unittest.TestCase):
@@ -23,6 +26,53 @@ class SteamParticipationStateTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.app_patch.stop()
+
+    def test_participation_diagnostic_is_local_read_only_and_scoped(self):
+        online = self.online
+        origin = 'http://127.0.0.1:8000'
+        local = LeaderboardNamespace.development(origin)
+        store = LeaderboardNamespace.production()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'fixture.db'
+            with closing(sqlite3.connect(path)) as db, db:
+                for namespace, enabled, server in ((local, 1, origin), (store, 0, 'https://fixture.invalid')):
+                    table = namespace.quoted('online_leaderboard')
+                    db.execute('CREATE TABLE ' + table + ' (id,enabled,uuid,token,delete_pending,server_url,'
+                               'event_permission,server_consent_url,server_transition_nonce)')
+                    db.execute('INSERT INTO ' + table + ' VALUES (1,?,?,?,?,?,0,?,?)',
+                               (enabled, 'private-uuid', b'private-token', 0, server, server, 'private-nonce'))
+            before = path.read_bytes()
+            with patch.object(online, '_database', return_value=path), \
+                 patch.object(online, '_STATUS', {'state': 'steam_login_required'}), \
+                 patch.object(online, '_db', side_effect=AssertionError('write connection')), \
+                 patch.object(online, '_call', side_effect=AssertionError('network')), \
+                 patch.object(online, 'start_sync', side_effect=AssertionError('sync')):
+                for namespace, enabled, server in ((local, True, origin), (store, False, 'https://fixture.invalid')):
+                    with patch.object(online, 'active_namespace', return_value=namespace), \
+                         patch.object(online, '_base_url', return_value=server):
+                        status = online.participation_diagnostic()
+                        self.assertIs(status['enabled'], enabled)
+                        self.assertIs(status['event_consent_pending'], enabled)
+                        self.assertEqual(status['identity'], 'bound')
+                        self.assertEqual(status['sync'], 'steam_login_required')
+                        self.assertNotIn('private-', repr(status))
+                        self.assertNotIn(server, repr(status))
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_participation_diagnostic_does_not_create_settings_or_read_other_origins(self):
+        online = self.online
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'missing.db'
+            with patch.object(online, '_database', return_value=path) as database, \
+                 patch.object(online, '_base_url', return_value='http://127.0.0.1:8000'):
+                with patch.object(online, 'active_namespace', return_value=LeaderboardNamespace.offline()):
+                    self.assertFalse(online.participation_diagnostic()['configured'])
+                    database.assert_not_called()
+                local = LeaderboardNamespace.development('http://127.0.0.1:8000')
+                with patch.object(online, 'active_namespace', return_value=local):
+                    self.assertNotIn('enabled', online.participation_diagnostic())
+                    database.assert_called_once_with(namespace=local)
+                    self.assertFalse(path.exists())
 
     def test_disabled_or_pending_participation_is_not_reported_as_steam_failure(self):
         online = self.online

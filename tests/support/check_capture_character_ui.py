@@ -78,8 +78,21 @@ with closing(sqlite3.connect(init.database_user)) as db, db: db.execute('UPDATE 
             page.evaluate("document.getElementById('menu_button_captures').click()")
             page.wait_for_function("getComputedStyle(document.querySelector('.capture-toolbar')).display !== 'none'")
             assert all('Alpha' in text for text in page.locator('.capture-scroll .para_capture b').all_inner_texts())
+            def unavailable(route):
+                if 'before=' in route.request.url:
+                    route.fulfill(status=503, json={'request':'error'})
+                else:
+                    route.continue_()
+            page.route('**/nextCaptures?**', unavailable)
             page.locator('.capture-scroll').evaluate('(el) => { el.scrollTop=el.scrollHeight; el.dispatchEvent(new Event("scroll")); }')
+            retry = page.locator('.capture-load-error button')
+            retry.wait_for(state='visible')
+            assert page.locator('.capture-scroll .para_capture').count() == 50
+            assert not page.locator('.next_captures_loader').count()
+            page.unroute('**/nextCaptures?**', unavailable)
+            retry.click()
             page.wait_for_function("document.querySelectorAll('.capture-scroll .para_capture').length === 72", timeout=10000)
+            assert not page.locator('.capture-load-error').count()
             ids = page.locator('.capture-scroll .para_capture .posted').all_inner_texts()
             assert len(ids) == len(set(ids)) == 72 and any('before=' in value for value in next_urls)
             assert page.locator('.capture-toolbar .character-data-scope select, #players_panel .character-data-scope select, #history_panel .character-data-scope select, .history-archives .character-data-scope select').count() == 0

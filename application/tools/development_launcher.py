@@ -54,11 +54,23 @@ def configured_local_site():
         return False
 
 
-def listeners(port):
-    """Read listener identities without touching their processes or application data."""
+def _powershell_list(script):
     script = r'''
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
+''' + script
+    result = subprocess.run(['powershell.exe', '-NoProfile', '-Command', script],
+                            capture_output=True, text=True, encoding='utf-8',
+                            errors='replace', timeout=20, creationflags=NO_WINDOW, check=True)
+    values = json.loads(result.stdout.lstrip('\ufeff'))
+    if not isinstance(values, list):
+        raise ValueError('Invalid PowerShell response')
+    return values
+
+
+def listeners(port):
+    """Read listener identities without touching their processes or application data."""
+    return _powershell_list(r'''
 $null = Get-Command Get-NetTCPConnection -ErrorAction Stop
 $items = @(Get-NetTCPConnection -LocalPort %d -State Listen -ErrorAction SilentlyContinue)
 $rows = @($items | ForEach-Object {
@@ -66,14 +78,7 @@ $rows = @($items | ForEach-Object {
     [PSCustomObject]@{ address = $_.LocalAddress; executable = $p.ExecutablePath; command = $p.CommandLine }
 })
 ConvertTo-Json -InputObject $rows -Compress
-''' % port
-    result = subprocess.run(['powershell.exe', '-NoProfile', '-Command', script],
-                            capture_output=True, text=True, encoding='utf-8',
-                            errors='replace', timeout=20, creationflags=NO_WINDOW, check=True)
-    values = json.loads(result.stdout.lstrip('\ufeff'))
-    if not isinstance(values, list):
-        raise ValueError('Invalid listener response')
-    return values
+''' % port)
 
 
 def expected_site(rows, site=SITE):
@@ -131,20 +136,40 @@ def site_start_error(error):
     return "Windows n'a pas permis de démarrer ou de vérifier le site local."
 
 
+def _runs_tracker(command):
+    """Only Python's entry point counts, never inline code or a script's arguments."""
+    from win32api import CommandLineToArgv
+
+    args = iter(CommandLineToArgv(command)[1:])
+    for arg in args:
+        if arg in ('-W', '-X', '--check-hash-based-pycs'):
+            next(args, None)
+            continue
+        if arg.startswith(('-W', '-X')) or re.fullmatch(r'-[bBdEiIOPqsSuvx]+', arg):
+            continue
+        if arg == '-m':
+            tracker = next(args, '').casefold() == 'eldenring_tracker'
+        else:
+            if arg == '--':
+                arg = next(args, '')
+            elif arg.startswith('-'):
+                return False
+            tracker = Path(arg).name.casefold() == 'eldenring_tracker.py'
+        # These entry points exit before the tracker starts its server.
+        return tracker and next(args, None) not in ('--ocr-worker', '--wgc-worker', '--steam-wrapper')
+    return False
+
+
 def tracker_process_running():
-    script = r'''
-$ErrorActionPreference = 'Stop'
-$items = @(Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'")
-$found = @($items | Where-Object { $_.CommandLine -match '(?i)(^|[\\/\s"''])ELDENRING_Tracker\.py([\s"'']|$)' })
-if ($found.Count -gt 0) { 'true' } else { 'false' }
-'''
-    result = subprocess.run(['powershell.exe', '-NoProfile', '-Command', script],
-                            capture_output=True, text=True, encoding='utf-8',
-                            errors='replace', timeout=20, creationflags=NO_WINDOW, check=True)
-    value = result.stdout.strip().lower()
-    if value not in ('true', 'false'):
+    commands = _powershell_list(r'''
+$commands = @(Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" |
+    Where-Object { $_.CommandLine -like '*ELDENRING_Tracker*' } |
+    Select-Object -ExpandProperty CommandLine)
+ConvertTo-Json -InputObject $commands -Compress
+''')
+    if not all(isinstance(command, str) and command for command in commands):
         raise ValueError('Invalid process response')
-    return value == 'true'
+    return any(_runs_tracker(command) for command in commands)
 
 
 def launch_tracker(*, offline=False):
@@ -195,9 +220,13 @@ def _start():
             except (OSError, webbrowser.Error):
                 print("Le site local est démarré, mais le navigateur n'a pas pu être ouvert.")
                 failed = True
-        if listeners(5000) or tracker_process_running():
-            print("Le port 5000 est déjà occupé : aucun second tracker n'a été lancé.")
-            print("L'instance existante peut utiliser une copie de test. Après tout combat, fermez-la puis relancez ce fichier pour retrouver la session habituelle.")
+        if listeners(5000):
+            print("Le port 5000 est déjà occupé. Aucun second tracker n'a été lancé.")
+            print("Si le tracker est ouvert, utilisez son icône de notification. "
+                  "Pour changer de session, quittez-le après le combat puis relancez ce fichier.")
+            return 2
+        if tracker_process_running():
+            print("Le tracker est déjà en cours de démarrage. Aucun second tracker n'a été lancé.")
             return 2
         if offline:
             print("Le tracker démarre hors ligne pour cette session ; corrigez le problème puis relancez-le.")

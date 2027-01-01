@@ -37,7 +37,7 @@ def check(browser, url, viewport, development_build, store_build, expect_badge):
             payload['development_build'] = development_build
         route.fulfill(response=response, json=payload)
 
-    context.route('**/init', init)
+    context.route('**/init?**', init)
     page = context.new_page()
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))

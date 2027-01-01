@@ -90,10 +90,14 @@
             const area = section.getBoundingClientRect();
             const box = tooltip.getBoundingClientRect();
             const margin = 8;
-            const leftBound = Math.max(margin, area.left + margin);
-            const rightBound = Math.min(window.innerWidth - margin, area.right - margin);
-            const topBound = Math.max(margin, area.top + margin);
-            const bottomBound = Math.min(window.innerHeight - margin, area.bottom - margin);
+            // In a short window the settings pane may be smaller than the help.
+            // Let the tooltip extend over the heading while keeping it on screen.
+            const fitWidth = box.width + 2 * margin <= area.width;
+            const fitHeight = box.height + 2 * margin <= area.height;
+            const leftBound = fitWidth ? Math.max(margin, area.left + margin) : margin;
+            const rightBound = fitWidth ? Math.min(window.innerWidth, area.right) - margin : window.innerWidth - margin;
+            const topBound = fitHeight ? Math.max(margin, area.top + margin) : margin;
+            const bottomBound = fitHeight ? Math.min(window.innerHeight, area.bottom) - margin : window.innerHeight - margin;
             const left = Math.max(leftBound, Math.min(icon.right - box.width, rightBound - box.width));
             const above = icon.top - box.height - margin;
             const below = icon.bottom + margin;

@@ -1,8 +1,10 @@
+import io
+import json
 import os
 from pathlib import Path
 import subprocess
 import unittest
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
 from unittest.mock import patch
 
 from application.tools import development_launcher as launcher
@@ -22,10 +24,11 @@ class DevelopmentLauncherTests(unittest.TestCase):
                 self.assertFalse(launcher.expected_site([{**row, key: value}]))
         self.assertFalse(launcher.expected_site([row, row]))
 
-    def run_launcher(self, *, configured=True, responses=None, browser=True, site_error=None):
+    def run_launcher(self, *, configured=True, responses=None, browser=True, site_error=None, commands=()):
         responses = responses if responses is not None else [[self.site_row()], []]
+        reply = json.dumps([subprocess.list2cmdline(args) for args in commands])
         with patch.object(launcher, 'launcher_lock', return_value=nullcontext(True)), \
-             patch.object(launcher, 'tracker_process_running', return_value=False), \
+             patch.object(launcher.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, stdout=reply)), \
              patch.object(launcher, 'configured_local_site', return_value=configured), \
              patch.object(launcher, 'listeners', side_effect=responses) as listeners, \
              patch.object(launcher, 'start_site', side_effect=site_error) as start, \
@@ -49,8 +52,10 @@ class DevelopmentLauncherTests(unittest.TestCase):
         tracker.assert_called_once_with(offline=False)
 
     def test_tracker_already_running_is_never_started_again(self):
-        result, _, _, browser, tracker = self.run_launcher(responses=[[self.site_row()], [{'address': '127.0.0.1'}]])
+        with redirect_stdout(io.StringIO()) as output:
+            result, _, _, browser, tracker = self.run_launcher(responses=[[self.site_row()], [{'address': '127.0.0.1'}]])
         self.assertEqual(result, 2)
+        self.assertIn('port 5000 est déjà occupé', output.getvalue())
         browser.assert_called_once()
         tracker.assert_not_called()
 
@@ -122,13 +127,55 @@ class DevelopmentLauncherTests(unittest.TestCase):
                 self.assertFalse(second)
 
     def test_process_initializing_without_listening_is_not_duplicated(self):
-        with patch.object(launcher, 'launcher_lock', return_value=nullcontext(True)), \
+        with redirect_stdout(io.StringIO()) as output, \
+             patch.object(launcher, 'launcher_lock', return_value=nullcontext(True)), \
              patch.object(launcher, 'tracker_process_running', return_value=True), \
              patch.object(launcher, 'configured_local_site', return_value=False), \
              patch.object(launcher, 'listeners', return_value=[]), \
              patch.object(launcher, 'launch_tracker') as tracker:
             self.assertEqual(launcher.main(), 2)
             tracker.assert_not_called()
+        self.assertIn('en cours de démarrage', output.getvalue())
+        self.assertNotIn('port 5000 est déjà occupé', output.getvalue())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows command line parsing')
+    def test_inline_code_script_arguments_and_helpers_do_not_prevent_launch(self):
+        commands = [
+            ['python.exe', '-c', "files = ('ELDENRING_Tracker.py', 'application', 'tests')"],
+            ['python.exe', '-u', '-c', 'print("ok")', 'ELDENRING_Tracker.py'],
+            ['python.exe', '-m', 'unittest', 'ELDENRING_Tracker.py'],
+            ['python.exe', 'check.py', r'C:\Projet local\ELDENRING_Tracker.py'],
+            ['python.exe', 'other_ELDENRING_Tracker.py'],
+            ['python.exe', 'ELDENRING_Tracker.py.bak'],
+            ['python.exe', '-', 'ELDENRING_Tracker.py'],
+            *[['pythonw.exe', 'ELDENRING_Tracker.py', helper]
+              for helper in ('--ocr-worker', '--wgc-worker', '--steam-wrapper')],
+        ]
+        result, _, _, _, tracker = self.run_launcher(commands=commands)
+        self.assertEqual(result, 0)
+        tracker.assert_called_once_with(offline=False)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows command line parsing')
+    def test_real_tracker_among_tests_is_detected_before_port_opens(self):
+        for args in (
+            [r'C:\Projet local\.venv\Scripts\pythonw.exe', r'C:\Projet local\ELDENRING_Tracker.py'],
+            ['python.exe', 'ELDENRING_Tracker.py'],
+            ['pythonw.exe', '-B', r'.\eldenring_tracker.PY', '--game-auto-launch'],
+            ['python.exe', '-X', 'utf8', '-Wignore', '--', 'D:/Copie isolée/ELDENRING_Tracker.py'],
+            ['python.exe', '-m', 'ELDENRING_Tracker'],
+        ):
+            with self.subTest(args=args):
+                result, _, _, _, tracker = self.run_launcher(
+                    commands=[['python.exe', '-m', 'unittest', 'ELDENRING_Tracker.py'], args])
+                self.assertEqual(result, 2)
+                tracker.assert_not_called()
+
+    def test_unexpected_process_output_fails_closed(self):
+        for reply in ('true', 'unreadable', '[null]'):
+            response = subprocess.CompletedProcess([], 0, stdout=reply)
+            with self.subTest(reply=reply), patch.object(launcher.subprocess, 'run', return_value=response):
+                with self.assertRaises(ValueError):
+                    launcher.tracker_process_running()
 
     def test_startup_wait_is_bounded(self):
         with patch.object(Path, 'is_file', return_value=True), \

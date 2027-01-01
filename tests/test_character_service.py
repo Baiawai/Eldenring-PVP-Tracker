@@ -106,6 +106,57 @@ class CharacterServiceTests(unittest.TestCase):
             self.assertEqual(self.service.diagnostic_status(), {
                 'state': 'error', 'stage': 'status', 'reason': 'unavailable'})
 
+    def test_participation_diagnostic_tracks_real_consent_requirements_without_work(self):
+        candidate = {'id': IDENT, 'match': 'consistent_unverified'}
+        status = {'state': 'ready', 'account_id': ACCOUNT, 'requires_selection': False,
+                  'selected': {'id': IDENT, 'name': 'Fictif', 'account_id': ACCOUNT, 'ranking_consent': True},
+                  'characters': [{'candidates': [candidate]}], 'snapshot_token': 'private-token',
+                  'tracking_active': True, 'active_combat': True, 'change_blocked': True}
+        self.service._state = 'ready'
+        with patch.object(self.service, '_status_locked', return_value=status), \
+             patch.object(self.service, '_schedule_bundle_reconcile') as reconcile:
+            result = self.service.diagnostic_status(participation=True)
+            for key in ('selected', 'snapshot_ready', 'tracking', 'combat', 'blocked', 'character_consent'):
+                self.assertIs(result[key], True)
+            for value in (IDENT, ACCOUNT, 'private-token', 'Fictif'):
+                self.assertNotIn(value, repr(result))
+            for changes, needs_selection in (
+                ({'snapshot_token': ''}, False), ({'requires_selection': True}, True),
+                ({'account_id': 'preview-account'}, True), ({'selected': None}, True),
+                ({'characters': [{'candidates': [candidate, candidate]}]}, True),
+                ({'characters': [{'candidates': [candidate]}] * 2}, True),
+            ):
+                with self.subTest(changes=changes), patch.dict(status, changes):
+                    result = self.service.diagnostic_status(participation=True)
+                    self.assertFalse(result['snapshot_ready'])
+                    self.assertIs(result['requires_selection'], needs_selection)
+            reconcile.assert_not_called()
+        self.assertEqual(self.fake.calls, 0)
+
+    def test_diagnostic_separates_saved_consent_from_current_save_without_previews(self):
+        from application import character_consent
+        with closing(sqlite3.connect(self.service.database_path)) as db, db:
+            db.execute('CREATE TABLE tracker_characters (id TEXT PRIMARY KEY)')
+            db.execute('INSERT INTO tracker_characters VALUES (?)', (IDENT,))
+            character_consent.set_decision(db, IDENT, True)
+        saved = {'id': IDENT, 'account_id': ACCOUNT, 'name': 'Fictif'}
+        observed = {'selected_id': IDENT, 'characters': [
+            {'candidates': [{'id': IDENT, 'match': 'consistent_unverified'}]}]}
+        with patch.object(self.service, '_selected', return_value=saved), \
+             patch('application.character_service.character_profiles.observe', return_value=observed), \
+             patch('application.character_service.character_profiles.avatar_previews') as avatars, \
+             patch('application.character_service.character_profiles.stats_previews') as stats:
+            self.service._state = 'copy_error'
+            failed = self.service.diagnostic_status(participation=True)
+            self.assertIs(failed['character_consent'], True)
+            self.assertIs(failed['snapshot_ready'], False)
+            self.service._state, self.service._summary, self.service._token = 'ready', self.summary, 'private'
+            ready = self.service.diagnostic_status(participation=True)
+            self.assertIs(ready['character_consent'], True)
+            self.assertIs(ready['snapshot_ready'], True)
+            avatars.assert_not_called()
+            stats.assert_not_called()
+
     def test_development_never_migrates_the_public_consent(self):
         self.service.namespace = LeaderboardNamespace.development('http://127.0.0.1:8000')
         self.service._scope = {'namespace': self.service.namespace}

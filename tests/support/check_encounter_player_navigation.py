@@ -43,6 +43,7 @@ with sync_playwright() as p:
  page.goto('http://tracker.test/')
  page.add_style_tag(path=str(ROOT/'static/players.css'))
  page.add_script_tag(path=str(ROOT/'static/jquery.js'))
+ page.add_script_tag(path=str(ROOT/'static/country.js'))
  page.evaluate("window.uiSetStatus = () => {}; window.appendIpCountry = () => {}")
  page.add_script_tag(path=str(ROOT/'static/players.js'))
  page.add_script_tag(path=str(ROOT/'static/history.js'))
@@ -55,7 +56,9 @@ with sync_playwright() as p:
  page.wait_for_function("document.querySelector('#players_list details[open] .player-emblem-steam img')?.naturalWidth > 0")
  assert steam_emblem.locator('img').get_attribute('alt') == ''
  assert steam_emblem.evaluate("e => getComputedStyle(e).borderRadius") == '0px'
+ page.locator('#players_panel .players-filter-toggle').click()
  page.locator('#players_search').fill('')
+ page.locator('#players_panel .players-filter-dialog-close').click()
  missing=page.locator('#players_list details').filter(has_text='Missing Avatar').locator('.player-emblem-steam')
  missing.scroll_into_view_if_needed()
  page.wait_for_function("Array.from(document.querySelectorAll('#players_list .player-card')).some(card => card.querySelector('.player-name')?.textContent === 'Missing Avatar' && !card.querySelector('.player-emblem-steam img'))")
@@ -87,10 +90,16 @@ with sync_playwright() as p:
  page.evaluate("renderSessionSummary({last:{result:'victory',mode:'Arena',opponent:'Other'}})")
  sidebar=page.locator('#sidebar_last_combat .encounter-player-link')
  assert sidebar.inner_text()=='Other'
+ assert page.locator('.sidebar-last-outcome').get_attribute('data-result')=='victory'
+ page.evaluate("window.lastLink=document.querySelector('#sidebar_last_combat button');renderSessionSummary({last:{result:'victory',mode:'Arena',opponent:'Other'}})")
+ assert sidebar.evaluate('el => el === window.lastLink')
  sidebar.evaluate('(el) => el.click()')
  page.wait_for_function("document.querySelector('#players_list details[open] .player-name')?.textContent === 'Other'")
  page.evaluate("renderSessionSummary({last:{result:'draw',mode:'Arena',opponent:''}})")
  assert page.locator('#sidebar_last_combat button').count()==0
+ assert page.locator('.sidebar-last-outcome').inner_text()=='Égalité'
+ page.evaluate("renderSessionSummary({last:null})")
+ assert page.locator('#sidebar_last_combat').inner_text()=='Aucun combat enregistré.'
  page.evaluate("renderSessionSummary({last:{result:'victory',mode:'Arena',opponent:'<img src=x onerror=alert(1)>'}})")
  assert page.locator('#sidebar_last_combat img').count()==0
  assert page.locator('#sidebar_last_combat button').inner_text()=='<img src=x onerror=alert(1)>'

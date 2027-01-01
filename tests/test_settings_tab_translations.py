@@ -15,7 +15,9 @@ class SettingsTabTranslationTests(unittest.TestCase):
         frontend = json.loads(script[len(prefix):-1])
         self.assertEqual(frontend, backend)
         keys = ('settings_tab_general', 'settings_tab_display', 'settings_tab_capture',
-                'settings_tab_profile', 'settings_tab_p2p', 'settings_tab_diagnostics', 'settings_tab_exit')
+                'settings_tab_profile', 'settings_tab_p2p', 'settings_tab_diagnostics', 'settings_tab_exit',
+                'settings_languages', 'settings_startup', 'settings_shortcuts', 'settings_screen',
+                'settings_tracking_alerts', 'settings_identity', 'settings_health', 'settings_retention')
         for language, pack in backend.items():
             for key in keys:
                 with self.subTest(language=language, key=key):

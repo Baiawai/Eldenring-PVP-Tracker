@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 html = re.sub(r'<script\b[^>]*>.*?</script>', '', (ROOT / 'templates/index.html').read_text(encoding='utf-8'), flags=re.S | re.I)
 source = (ROOT / 'static/app.js').read_text(encoding='utf-8')
 captions = source[source.index('function captureResultKey('):source.index('function getCapture(')]
-viewer = source[source.index('let captureViewerIndex = -1;'):source.index('var up_capture = false;')]
+viewer = source[source.index('let captureViewerIndex = -1;'):source.index('(function initGallery()')]
 image = (ROOT / 'static/icon-edit-profile-bronze.png').read_bytes()
 requests = []
 requested_urls = []

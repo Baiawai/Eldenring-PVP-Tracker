@@ -21,6 +21,10 @@ def page_for(browser, width=1280, height=800, rtl=False):
     page = browser.new_page(viewport={'width': width, 'height': height})
     page.route('http://tracker-ui.test/default-profile-silhouette.png', lambda route: route.fulfill(
         path=str(ROOT / 'static/default-profile-silhouette.png'), content_type='image/png'))
+    page.route('http://tracker-ui.test/Colesseum.jpg', lambda route: route.fulfill(
+        path=str(ROOT / 'static/Colesseum.jpg'), content_type='image/jpeg'))
+    page.route('http://tracker-ui.test/pvp-*.png', lambda route: route.fulfill(
+        path=ROOT / 'static' / Path(route.request.url).name, content_type='image/png'))
     page.set_content('<!doctype html><html lang="%s" dir="%s"><head><base href="http://tracker-ui.test/"></head><body><div class="app-header"></div></body></html>' %
                      ('ar' if rtl else 'fr', 'rtl' if rtl else 'ltr'))
     page.add_style_tag(content='h2 { padding-top: 30px; }')
@@ -61,10 +65,17 @@ def check_layout_and_preview(browser, width, height, rtl=False):
         assert page.locator('.character-card-active').count() == 1
         assert page.locator('.character-detail-active').count() == 1
         assert page.locator('.character-detail-name').inner_text() == 'Personnage 0'
+        header = page.locator('.character-detail-header')
+        background = 'node => getComputedStyle(node).backgroundImage'
+        assert 'pvp-phantoms.png' in header.evaluate(background)
         if not rtl:
             assert page.locator('.character-pvp-value').all_inner_texts() == ['9', '12', '1']
         assert page.locator('.character-dialog-status').inner_text() == ''
         assert page.locator('.character-dialog-submit').is_visible()
+        assert page.locator('.character-card-rate').count() == 10
+        assert page.locator('.character-pvp-mode').count() == 3
+        for selector in ('.character-dialog-content', '.character-list', '.character-detail', '.character-pvp-stats'):
+            assert page.locator(selector).evaluate('n => n.scrollWidth <= n.clientWidth + 1'), (width, rtl, selector)
         # The list has no visible heading but retains a localized accessible name.
         list_name = (page.evaluate("window.ELDEN_UI_PACKS.ara.modern.character_select_character")
                      if rtl else 'Personnage')
@@ -93,6 +104,7 @@ def check_layout_and_preview(browser, width, height, rtl=False):
                                  return window.picker.open();}''')
         page.locator('.character-card input').nth(1).check()
         assert page.locator('.character-detail-name').inner_text() == '<img src=x onerror=alert(1)>'
+        assert 'Colesseum.jpg' in header.evaluate(background)
         assert page.locator('.character-detail-name img').count() == 0
         if not rtl:
             assert page.locator('.character-pvp-value').all_inner_texts() == ['10', '12', '1']
@@ -103,6 +115,7 @@ def check_layout_and_preview(browser, width, height, rtl=False):
         page.evaluate('''() => {window.state.characters[2].stats = null; return window.picker.open();}''')
         page.wait_for_function("document.querySelectorAll('.character-card').length === 10")
         page.locator('.character-card input').nth(2).check()
+        assert 'pvp-ambush.png' in header.evaluate(background)
         assert page.locator('.character-pvp-value').all_inner_texts() == ['—', '—', '—']
         assert page.evaluate('window.selectCalls.length') == 0
         assert page.locator('.character-list').evaluate('n => n.scrollHeight > n.clientHeight')
@@ -258,6 +271,55 @@ def check_lock_and_explicit_association(browser):
         page.close()
 
 
+def check_pvp_results(browser):
+    page = page_for(browser)
+    try:
+        page.evaluate('''() => {
+            const stats = {Arena:{victory:8,defeat:1,egality:1},Invasion:{victory:1,defeat:3,egality:8},
+                           Defense:{victory:0,defeat:0,egality:0}};
+            const zero = {victory:0,defeat:0,egality:0};
+            const profile = (slot,results,match='consistent_unverified') => ({
+                slot_index:slot, name:'Profil '+slot, candidates:[{id:'p'+slot,match}], stats:results,
+                ranking_consent:true, tracker_summary:{combats:19, tracker_seconds:631}
+            });
+            window.state={state:'ready',selected:{id:'p0'},account_id:'76561198000000000',snapshot_token:'demo',
+                characters:[profile(0,stats),profile(1,stats,'ambiguous'),
+                    profile(2,{Arena:zero,Invasion:zero,Defense:zero}),
+                    profile(3,{...stats,Arena:{...stats.Arena,victory:-1}})]};
+            window.calls=[];
+            window.picker=TrackerCharacterSelection.mount({autoLoad:false,api:{
+                status:async()=>structuredClone(window.state),select:async data=>window.calls.push(data)
+            }});
+            return window.picker.open();
+        }''')
+        # Nine wins out of fourteen known results, despite nineteen tracked
+        # fights. Only arena draws count, including with older inconsistent data.
+        assert page.locator('.character-card-rate').all_inner_texts() == ['64,29 %']
+        assert page.locator('.character-pvp-dial strong').inner_text() == '64,29 %'
+        assert page.locator('.character-pvp-value').all_inner_texts() == ['9', '4', '1']
+        assert page.locator('.character-card-summary-row strong').last.inner_text() == '19'
+        assert page.locator('.character-mode-rate').all_inner_texts() == ['80 %', '25 %', '—']
+        assert page.locator('.character-mode-count').all_inner_texts() == ['8','1','1','1','3','—','0','0','—']
+        assert page.locator('.character-pvp-mode .character-result-bar').first.evaluate(
+            "el => el.style.getPropertyValue('--wins-end') === '80%' && el.style.getPropertyValue('--losses-end') === '90%'")
+        assert page.locator('.character-result-ring').evaluate("el => getComputedStyle(el).backgroundImage.includes('conic-gradient')")
+        assert page.locator('.character-pvp-mode .character-result-bar.is-empty').count() == 1
+        inputs = page.locator('.character-card input')
+        inputs.nth(1).check()
+        assert page.locator('.character-pvp-value').all_inner_texts() == ['—'] * 3
+        assert page.locator('.character-card-summary-row').count() == 0
+        assert page.locator('.character-dialog-submit').is_disabled()
+        inputs.nth(2).check()
+        assert page.locator('.character-pvp-value').all_inner_texts() == ['0'] * 3
+        assert page.locator('.character-pvp-dial strong').inner_text() == '—'
+        assert page.locator('.character-pvp-mode').count() == 0
+        inputs.nth(3).check()
+        assert page.locator('.character-pvp-value').all_inner_texts() == ['—'] * 3
+        assert page.evaluate('window.calls.length') == 0
+    finally:
+        page.close()
+
+
 def check_delayed_preview(browser):
     page = page_for(browser)
     try:
@@ -289,6 +351,8 @@ def check_delayed_preview(browser):
         page.wait_for_timeout(100)
         assert page.locator('.character-detail-name').inner_text() == 'Beta'
         assert page.locator('.character-pvp-value').first.inner_text() == '77'
+        assert page.locator('.character-mode-count').first.inner_text() == '77'
+        assert page.locator('.character-card-rate').count() == 2
         assert page.evaluate('window.calls.length') == 0
         # A newer save snapshot invalidates previews and prevents selection.
         page.locator('.character-card input').nth(0).check()
@@ -297,6 +361,8 @@ def check_delayed_preview(browser):
             result.snapshot_token='different'; window.pending[2](result);}''')
         page.wait_for_function("document.querySelector('.character-dialog-status').textContent.includes('sauvegarde')")
         assert page.locator('.character-pvp-value').all_inner_texts() == ['—', '—', '—']
+        assert page.locator('.character-card-rate, .character-pvp-mode, .character-result-bar').count() == 0
+        assert page.locator('.character-result-ring.is-empty').count() == 1
         assert page.locator('.character-dialog-submit').is_disabled()
         page.locator('.character-card input').nth(1).check()
         assert page.locator('.character-pvp-value').all_inner_texts() == ['—', '—', '—']
@@ -623,7 +689,7 @@ def main():
             'character_select_character', 'character_preview_selected', 'character_profile_active',
             'character_slot_empty', 'victories', 'defeats', 'draw', 'character_select_help_label',
             'character_select_help_title', 'character_select_help_rename', 'character_select_help_selection',
-            'character_select_help_association')), language
+            'character_select_help_association', 'stats_win_rate', 'all_modes', 'arena', 'invasion', 'defense')), language
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=str(CHROME), headless=True)
         try:
@@ -632,6 +698,7 @@ def main():
                 check_character_help(browser, width, height, rtl)
             check_character_help(browser, 390, 260)
             check_lock_and_explicit_association(browser)
+            check_pvp_results(browser)
             check_delayed_preview(browser)
             check_automatic_association_and_busy(browser)
             check_active_profile_changed_elsewhere(browser)

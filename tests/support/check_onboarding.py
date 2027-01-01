@@ -10,6 +10,7 @@ import urllib.request
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
+from selected_character_fixture import selected_character
 
 ROOT = Path(__file__).resolve().parents[2]
 CHROME = Path(os.environ.get('ProgramFiles', r'C:\Program Files')) / 'Google/Chrome/Application/chrome.exe'
@@ -39,6 +40,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-onboarding-browser-', ignore_cl
                      [(1440, 900)] if os.environ.get('TRACKER_GUIDE_QUICK') else [(1440, 900), (390, 844)])
             for width, height in sizes:
                 page = browser.new_page(viewport={'width':width, 'height':height})
+                selected_character(page)
                 state = {'first_capture':False, 'first_event':False}
                 page.route('**/onboarding-status', lambda route: route.fulfill(json=state))
                 page.route('**/online-leaderboard/settings', lambda route: route.fulfill(json={'enabled':False, 'configured':True, 'state':'idle'}))
@@ -46,7 +48,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-onboarding-browser-', ignore_cl
                 errors = []
                 page.on('pageerror', lambda error: errors.append(str(error)))
                 page.goto(url, wait_until='load')
-                page.wait_for_selector('.onboarding-card:not([hidden])', timeout=10000)
+                page.wait_for_selector('.onboarding-card:not([hidden])', state='attached', timeout=10000)
                 page.wait_for_selector('.sprit', state='detached', timeout=30000)
                 assert page.locator('.sidebar-scoreboard').is_hidden()
                 assert page.locator('.sidebar-last').is_hidden()
@@ -57,23 +59,28 @@ with tempfile.TemporaryDirectory(prefix='tracker-onboarding-browser-', ignore_cl
                 bounds = page.locator('.onboarding-card').bounding_box()
                 assert bounds and bounds['y'] >= 0 and bounds['y'] + bounds['height'] <= height + 1, (width, 'card outside viewport', bounds)
                 card = page.locator('.onboarding-card')
-                initial_opacity = float(card.evaluate('node => getComputedStyle(node).opacity'))
+                assert card.evaluate('node => getComputedStyle(node).opacity') == '1'
+                initial_border = card.evaluate('node => getComputedStyle(node).borderColor')
                 card.hover()
                 page.wait_for_timeout(250)
-                assert float(card.evaluate('node => getComputedStyle(node).opacity')) > initial_opacity
+                assert card.evaluate('node => getComputedStyle(node).borderColor') != initial_border
                 assert card.evaluate('node => getComputedStyle(node).outlineStyle') == 'none'
                 for selector in ('.onboarding-card', '.onboarding-card strong', '.onboarding-card span'):
                     assert page.locator(selector).evaluate('node => getComputedStyle(node).cursor') == 'pointer', (width, selector)
-                initial_angle = card.evaluate("node => getComputedStyle(node, '::before').getPropertyValue('--onboarding-glow-angle')")
-                page.wait_for_timeout(250)
-                next_angle = card.evaluate("node => getComputedStyle(node, '::before').getPropertyValue('--onboarding-glow-angle')")
-                assert initial_angle != next_angle, ('glow did not rotate', width, initial_angle, next_angle)
                 page.emulate_media(reduced_motion='reduce')
-                initial_angle = card.evaluate("node => getComputedStyle(node, '::before').getPropertyValue('--onboarding-glow-angle')")
-                page.wait_for_timeout(250)
-                next_angle = card.evaluate("node => getComputedStyle(node, '::before').getPropertyValue('--onboarding-glow-angle')")
-                assert initial_angle != next_angle, ('glow stopped with reduced motion', width)
+                assert card.evaluate("node => getComputedStyle(node, '::before').animationName") == 'none'
                 page.emulate_media(reduced_motion='no-preference')
+                for step, target in enumerate(('3', '7')):
+                    card.click()
+                    if step:
+                        page.locator('.onboarding-next').click()
+                    page.locator('.onboarding-shortcut').click()
+                    page.wait_for_selector(f'.contente_settings[setting="{target}"]', state='visible')
+                    assert not page.locator('dialog[open]').count()
+                    assert page.locator('#profile_capture_panel').is_hidden()
+                    page.locator('#menu_button_settings').click()
+                    if not page.locator('body').evaluate("element => element.classList.contains('profile-sidebar-open')"):
+                        page.locator('#sidebar_toggle').click()
                 profile_notice = page.locator('.carde_info[info="profile"]')
                 if profile_notice.count():
                     page.locator('.profile-card').hover()
@@ -104,7 +111,8 @@ with tempfile.TemporaryDirectory(prefix='tracker-onboarding-browser-', ignore_cl
                 assert page.locator('.sidebar-profile-level-label').is_hidden()
                 page.evaluate("window.updateSidebarProfile('', 170)")
                 assert page.locator('.sidebar-profile-level-value').inner_text() == '170'
-                assert not page.locator('.sidebar-profile-level-label').is_hidden()
+                assert page.locator('.sidebar-profile-level-label').evaluate('node => !node.hidden')
+                assert page.locator('.sidebar-profile-level').is_hidden()  # Compact drawer
                 page.evaluate("window.updateSidebarProfile('', 0)")
                 languages = (['fra'] if os.environ.get('TRACKER_GUIDE_QUICK') else
                              ['fra', *json.loads((ROOT / 'application/locales/ui_packs.json').read_text(encoding='utf-8'))])
@@ -122,6 +130,9 @@ with tempfile.TemporaryDirectory(prefix='tracker-onboarding-browser-', ignore_cl
                     for index, key in enumerate(['onboarding_profile','onboarding_steam','onboarding_duel']):
                         dialog = page.locator('.onboarding-dialog')
                         assert dialog.is_visible(), (width, code, index)
+                        assert dialog.locator('.onboarding-shortcut').is_visible() == (index < 2)
+                        scroll_top = dialog.locator('.onboarding-body').evaluate('node => node.scrollTop')
+                        assert scroll_top == 0, (width, code, index, 'scrolled past heading', scroll_top)
                         assert dialog.locator('h2').count() == 0
                         progress = dialog.locator('.onboarding-progress')
                         assert progress.text_content() == f'{index + 1} / 3', (width, code, index)
@@ -155,11 +166,11 @@ with tempfile.TemporaryDirectory(prefix='tracker-onboarding-browser-', ignore_cl
                             dialog.locator('.onboarding-next').click()
                     page.locator('.onboarding-close').click()
                 state['first_event'] = True
-                page.wait_for_selector('.sidebar-scoreboard:not([hidden])', timeout=10000)
+                page.wait_for_selector('.sidebar-scoreboard:not([hidden])', state='attached', timeout=10000)
                 assert page.locator('.profile-card').evaluate("node => parseFloat(getComputedStyle(node).paddingBottom)") > 0
                 assert not page.locator('.onboarding-card').is_hidden()
-                assert not page.locator('.sidebar-last').is_hidden()
-                assert not page.locator('.sidebar-summary').is_hidden()
+                for selector in ('.sidebar-last', '.sidebar-summary'):
+                    assert page.locator(selector).evaluate('node => !node.hidden')
                 state['first_capture'] = True
                 page.wait_for_selector('.onboarding-card[hidden]', state='attached', timeout=10000)
                 assert not page.locator('.onboarding-card').is_visible()
@@ -174,6 +185,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-onboarding-browser-', ignore_cl
             if not os.environ.get('TRACKER_GUIDE_QUICK'):
                 # A tracker already running before the update has no new endpoint.
                 page = browser.new_page(viewport={'width':1440, 'height':900})
+                selected_character(page)
                 old_state = {'won':False, 'event':False}
                 page.route('**/onboarding-status', lambda route: route.fulfill(status=404))
                 def old_captures(route):
@@ -184,7 +196,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-onboarding-browser-', ignore_cl
                 page.goto(url, wait_until='load')
                 page.wait_for_selector('.sprit', state='detached', timeout=30000)
                 page.wait_for_selector('.onboarding-card:not([hidden])', timeout=10000)
-                assert not page.locator('.sidebar-scoreboard').is_hidden()  # A draw is still a game event.
+                assert page.locator('.sidebar-scoreboard').evaluate('node => !node.hidden')  # A draw is still a game event.
                 old_state['won'] = True
                 page.wait_for_selector('.onboarding-card[hidden]', state='attached', timeout=22000)
                 page.close()

@@ -17,6 +17,9 @@ ROOT = Path(__file__).resolve().parents[2]
 def check(browser, url, viewport):
     context = browser.new_context(viewport=viewport)
     context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url + '/') else route.abort())
+    # These pre-character captures belong to the legacy local scope.
+    context.route('**/characters/status', lambda route: route.fulfill(json={
+        'state':'ready', 'selected':None, 'requires_selection':False, 'characters':[]}))
     page = context.new_page()
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
@@ -56,11 +59,13 @@ def check(browser, url, viewport):
         page.wait_for_function("() => document.querySelectorAll('.capture-scroll .para_capture').length === 5")
         assert page.locator('.capture-scroll .para_capture[data-capture-steam-name="Older Steam"]').count() == 1
         page.locator('#capture_mode').select_option('all')
+        page.wait_for_function("() => document.querySelectorAll('.capture-scroll .para_capture').length === 50")
+        page.locator('.capture-scroll').evaluate('(el) => { el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll")); }')
         page.wait_for_function("() => document.querySelectorAll('.capture-scroll .para_capture').length === 53")
 
         # Test the live route while keeping the original journal message intact.
         page.evaluate("launchLanguages('fra')")
-        page.route('**/capture', lambda route: route.fulfill(json={'request':'success', 'datas':'aW1hZ2U=', 'mode':'Defense', 'opponent':'', 'steam_name':'Live Steam', 'date':'01/01/2025'}))
+        page.route('**/capture', lambda route: route.fulfill(json={'request':'success', 'capture_id':54, 'datas':'aW1hZ2U=', 'mode':'Defense', 'opponent':'', 'steam_name':'Live Steam', 'date':'01/01/2025'}))
         page.evaluate('''() => {
             const journal = document.createElement('div'); journal.id = 'synthetic-journal';
             journal.innerHTML = '<br> Temps: 17 s<br><span class="victory-opponent-detail">Profil Steam : Live Steam</span>';
@@ -71,6 +76,18 @@ def check(browser, url, viewport):
         assert live.locator('b').inner_text() == 'Monde envahi · Victoire · Profil Steam : Live Steam'
         assert '17 s' in live.inner_text() and live.locator('.victory-opponent-detail').count() == 0
         assert page.locator('#synthetic-journal .victory-opponent-detail').count() == 1
+        page.route('**/capture', lambda route: route.fulfill(status=404, json={'request':'error', 'reason':'capture_unavailable'}))
+        page.evaluate("getCapture('Victory', '17 s')")
+        page.locator('.capture-load-error button').wait_for(state='visible')
+        assert not page.is_closed() and page.locator('.capture-scroll .para_capture').count() == 54
+        assert page.locator('#synthetic-journal .victory-opponent-detail').count() == 1
+        page.route('**/capture', lambda route: route.fulfill(json={'request':'success', 'capture_id':55}), times=1)
+        page.evaluate("""() => {
+            document.querySelector('.capture-load-error').remove();
+            getCapture('Victory', '18 s');
+        }""")
+        page.locator('.capture-load-error button').wait_for(state='visible')
+        assert page.locator('.capture-scroll .para_capture').count() == 54
         sanitized = page.evaluate('''() => captureTimeWithoutOpponentDetail(
             '<!----><span class="combat-result-text">Vous remportez la victoire contre Test !</span><br> Temps: 17 s')''')
         assert '17 s' in sanitized and 'contre Test' not in sanitized and '<!---->' not in sanitized

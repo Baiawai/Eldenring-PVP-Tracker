@@ -77,13 +77,13 @@
         ['show_player_favourite', 'overlay_show_player_favourite', 'Favoris des joueurs', 'checkbox', 'players'],
         ['show_steam_id', 'overlay_steam_id', 'SteamID', 'checkbox', 'players'],
         ['show_country', 'steam_show_country', 'Afficher le pays', 'checkbox', 'players'],
-        ['show_ping', 'steam_ping_label', 'Ping Steam', 'checkbox', 'players'],
-        ['show_ping_average', 'steam_peer_ping_average', 'Ping moyen', 'checkbox', 'players'],
-        ['show_jitter', 'steam_peer_jitter', 'Variation du ping', 'checkbox', 'players'],
-        ['show_latency_risk', 'network_risk', 'Risque de latence', 'checkbox', 'players'],
-        ['show_stability', 'network_stability', 'Stabilité', 'checkbox', 'players'],
-        ['show_ping_spikes', 'network_spikes', 'Pics de latence', 'checkbox', 'players'],
-        ['show_packet_delivery', 'network_delivery', 'Paquets reçus dans l’ordre', 'checkbox', 'players'],
+        ['show_ping', 'steam_ping_label', 'Ping Steam', 'checkbox', 'connection'],
+        ['show_ping_average', 'steam_peer_ping_average', 'Ping moyen', 'checkbox', 'connection'],
+        ['show_jitter', 'steam_peer_jitter', 'Variation du ping', 'checkbox', 'connection'],
+        ['show_latency_risk', 'network_risk', 'Risque de latence', 'checkbox', 'connection'],
+        ['show_stability', 'network_stability', 'Stabilité', 'checkbox', 'connection'],
+        ['show_ping_spikes', 'network_spikes', 'Pics de latence', 'checkbox', 'connection'],
+        ['show_packet_delivery', 'network_delivery', 'Paquets reçus dans l’ordre', 'checkbox', 'connection'],
         ['show_duration', 'steam_peer_duration', 'Durée de connexion', 'checkbox', 'players'],
         ['show_player_stats', 'overlay_encounter_count', 'Nombre de rencontres', 'checkbox', 'players'],
         ['show_recent_results', 'overlay_recent_results', 'Dix dernières rencontres', 'checkbox', 'players'],
@@ -100,17 +100,18 @@
         ['content', 'overlay_group_content', 'Informations générales'],
         ['players', 'overlay_group_players', 'Informations des joueurs'],
         ['cards', 'overlay_group_cards', 'Cartes des joueurs'],
+        ['connection', 'steam_peer_connection_quality', 'Qualité de la connexion'],
         ['colors', 'overlay_group_ping_colors', 'Couleurs du ping']
-    ].forEach(function ([id, key, fallback], index) {
+    ].forEach(function ([id, key, fallback]) {
         const group = document.createElement('details');
         group.className = 'overlay-custom-group';
-        group.open = index === 0;
+        group.dataset.group = id;
         const title = document.createElement('summary');
         title.dataset.i18n = key;
         title.dataset.i18nFr = fallback;
         title.textContent = window.uiT(key, fallback);
         group.appendChild(title);
-        if (id === 'players') {
+        if (id === 'players' || id === 'connection') {
             const note = document.createElement('p');
             note.className = 'overlay-custom-note';
             note.dataset.i18n = 'overlay_player_data_availability';
@@ -246,9 +247,65 @@
     let saveTimer = null;
     let saving = false;
 
+    // Sample content only. Changing a control previews the pending value locally.
+    const preview = document.createElement('div');
+    preview.className = 'overlay-sample';
+    preview.setAttribute('aria-hidden', 'true');
+    preview.innerHTML = `
+        <span class="overlay-sample-label"></span>
+        <div class="overlay-sample-panel">
+            <div class="overlay-sample-mode"></div>
+            <div class="overlay-sample-player">
+                <img src="/static/default-profile-silhouette.png" alt="">
+                <div><b>Althéa</b><div class="overlay-sample-info"><span></span><time>01:24</time></div></div>
+                <strong>42 ms</strong>
+            </div>
+            <div class="overlay-sample-event"></div>
+        </div>`;
+    section.prepend(preview);
+    const samplePanel = preview.querySelector('.overlay-sample-panel');
+    function renderPreview(values) {
+        const mode = preview.querySelector('.overlay-sample-mode');
+        const event = preview.querySelector('.overlay-sample-event');
+        const player = preview.querySelector('.overlay-sample-player');
+        const role = player.querySelector('.overlay-sample-info span');
+        preview.querySelector('.overlay-sample-label').textContent = window.uiT('overlay_preview', 'Aperçu');
+        const header = [];
+        if (values.show_mode !== false) header.push(window.uiT('invasion', 'Invasions'));
+        if (values.show_player_count) header.push(window.uiT('menu_players', 'Joueurs') + ' (1)');
+        mode.textContent = header.join(' · ');
+        role.textContent = window.uiT('ally', 'Allié');
+        event.textContent = window.uiT('victory', 'Victoire');
+        mode.hidden = !header.length;
+        event.hidden = values.show_event === false;
+        player.hidden = values.show_peers === false;
+        role.hidden = values.show_role === false;
+        player.querySelector('time').hidden = values.show_duration === false;
+        player.querySelector('img').hidden = values.show_avatars === false;
+        player.querySelector('b').hidden = values.show_player_name === false;
+        player.querySelector('strong').hidden = values.show_ping === false;
+        preview.dataset.position = values.position || 'top_right';
+        preview.dataset.eventStyle = values.event_style || 'styled';
+        const style = samplePanel.style;
+        style.setProperty('--sample-bg', values.background_color);
+        style.setProperty('--sample-alpha', (values.background_opacity ?? 50) + '%');
+        style.setProperty('--sample-text', values.text_color);
+        style.setProperty('--sample-text-alpha', (values.text_opacity ?? 50) + '%');
+        style.setProperty('--sample-avatar', (values.avatar_size ?? 48) + 'px');
+        style.setProperty('--sample-ping', values.ping_good_color);
+        style.setProperty('--sample-height', (values.card_size ?? 60) + 'px');
+        style.width = (values.width_percent || 80) * 3.6 + 'px';
+        style.fontSize = (values.font_size || 18) + 'px';
+        style.gap = (values.card_spacing || 0) + 'px';
+        style.borderColor = values.show_overlay_border ? values.border_color : 'transparent';
+        style.borderRadius = (values.border_radius || 0) + 'px';
+    }
+    document.addEventListener('ui-language-change', () => renderPreview(window.trackerOverlayOptions || {}));
+
     function publishOptions() {
         const values = Object.assign({}, savedOptions, inFlightOptions, pendingOptions);
         window.trackerOverlayOptions = values;
+        renderPreview(values);
         document.dispatchEvent(new CustomEvent('tracker-overlay-options-change', {detail:values}));
     }
 

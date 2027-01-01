@@ -51,7 +51,7 @@ def main():
                 const TRACKING_POLL_INTERVAL_MS=1000;
                 let detected_stats_mode=null, selected_stats_mode='Arena', stats_request_version=0;
                 let game_detection_state=false, steam_overlay_state=false;
-                let start_ready=true, runApp=null;
+                let start_ready=true, runApp=null, monitorStatusGeneration=0;
                 const trackingFavicon={setDetection(){}, setRunning(){}};
                 $.ajax = function(options) {
                     if (options.url !== '/interval') throw new Error('Unexpected request');

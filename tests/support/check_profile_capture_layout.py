@@ -145,7 +145,13 @@ with tempfile.TemporaryDirectory(prefix='tracker-profile-layout-', ignore_cleanu
                         cancel, save = page.locator('#profile_capture_cancel'), page.locator('#profile_capture_save')
                         assert save.is_visible() and cancel.is_visible()
                         c, s = cancel.bounding_box(), save.bounding_box()
-                        assert abs(c['y'] - s['y']) < 2, (width, 'actions not aligned', c, s)
+                        field = page.locator('#profile_legend').bounding_box()
+                        assert all(abs(b['width'] - field['width']) < 1 for b in (c, s)), (width, c, s, field)
+                        assert abs(s['x'] - field['x']) < 1, (width, s, field)
+                        if width == 1440:
+                            assert abs(c['y'] - s['y']) < 2, (width, 'actions not aligned', c, s)
+                        else:
+                            assert abs(c['x'] - s['x']) < 1 and c['y'] + c['height'] < s['y'], (width, c, s)
                         assert c['y'] > page.locator('.profile-capture-content').bounding_box()['y']
                         assert page.locator('#profile_capture_name').inner_text() == profile['name']
                         assert page.locator('#profile_capture_level').inner_text() == str(profile['level'])

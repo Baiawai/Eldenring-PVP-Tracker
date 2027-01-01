@@ -30,7 +30,7 @@ def check(browser, url, width, height):
     def peers(route):
         calls['peer'] += 1
         route.fulfill(json={'status':'active', 'enabled':True, 'ping_mode':'active', 'world_host':calls['world_host'], 'peers':[
-            {'id':peer_id, 'name':'Faux joueur', 'role':calls['first_role'], 'lobby_host':calls['first_lobby_host'], 'ping':calls['first_ping'], 'average_ping':47,
+            {'id':peer_id, 'name':calls.get('first_name', 'Faux joueur'), 'role':calls['first_role'], 'lobby_host':calls['first_lobby_host'], 'ping':calls['first_ping'], 'average_ping':47,
              'jitter':4, 'quality':.93, 'connected_seconds':123, 'avatar_available':True,
              'avatar_revision':calls['revision'], 'country_code':'FR', 'encounters':8},
             {'id':unknown_id, 'name':calls['unknown_name'], 'ping':None, 'average_ping':None,
@@ -66,9 +66,8 @@ def check(browser, url, width, height):
         preview_center = preview['x'] + preview['width'] / 2
         panel_center = peer_panel['x'] + peer_panel['width'] / 2
         assert abs(panel_center - preview_center) <= 1, (width, preview, peer_panel)
-        # The fixed sidebar control is intentionally positioned 50 px above
-        # the viewport edge; allow a pixel for browser geometry rounding.
-        assert abs(height - (toggle['y'] + toggle['height']) - 50) <= 1, (width, height, toggle)
+        # The panel button stays in the navigation area instead of the player list.
+        assert toggle['x'] + toggle['width'] <= preview['x'] or toggle['y'] + toggle['height'] <= preview['y'], toggle
     def check_name_ping_alignment(card):
         geometry = card.evaluate('''node => {
             const name = node.querySelector('.steam-peer-name');
@@ -111,10 +110,14 @@ def check(browser, url, width, height):
         }''')
         assert flag_text['labelLeft'] >= flag_text['imageRight'], (width, flag_text)
         assert abs(flag_text['imageCenter'] - flag_text['labelCenter']) <= 2, (width, flag_text)
-        assert details['x'] >= heading['x'] - 1, (width, details, heading)
-        assert details['y'] >= heading['y'] + heading['height'] - 1, (width, details, heading)
-        detail_lefts = card.evaluate("node => [...node.querySelectorAll('.steam-peer-details span')].filter(e => !e.hidden).map(e => e.getBoundingClientRect().left)")
-        assert detail_lefts and all(x >= heading['x'] - 1 for x in detail_lefts), (width, detail_lefts, heading)
+        # Latency and encounter details have their own full-width grid row.
+        assert abs(details['x'] - avatar['x']) <= 1, (width, details, avatar)
+        assert details['y'] >= max(avatar['y'] + avatar['height'], info['y'] + info['height']) - 1, (width, details, info)
+        assert abs(details['x'] + details['width'] - info['x'] - info['width']) <= 1, (width, details, info)
+        lines = card.evaluate("""node => [...node.querySelectorAll('.steam-peer-details span')]
+            .filter(e => e.getClientRects().length).map(e => e.getBoundingClientRect())""")
+        assert lines and all(line['left'] >= details['x'] - 1 and
+                             line['right'] <= details['x'] + details['width'] + 1 for line in lines), (width, lines, details)
         flag_image = card.locator('.steam-peer-country .ip-country img')
         assert flag_image.get_attribute('src').endswith('/static/flags/fr.svg')
         page.wait_for_function("node => node.complete && node.naturalWidth > 0", arg=flag_image.element_handle())
@@ -179,12 +182,15 @@ def check(browser, url, width, height):
         check_name_ping_alignment(card)
         long_name = 'Pseudo très long pour vérifier les lignes et le placement du ping'
         name = card.locator('.steam-peer-name')
-        name.evaluate('(node, text) => { node.textContent = text; }', long_name)
+        calls['first_name'] = long_name
+        page.evaluate('() => window.__testPeerRefresh()')
+        page.wait_for_function("s => document.querySelector('.steam-peer-name')?.textContent === s", arg=long_name)
         geometry = check_name_ping_alignment(card)
         assert name.inner_text() == long_name
         assert geometry['clientHeight'] > geometry['lineHeight'] * 1.5, (width, geometry)
         check_player_columns(card)
-        name.evaluate("node => { node.textContent = 'Faux joueur'; }")
+        calls['first_name'] = 'Faux joueur'
+        page.evaluate('() => window.__testPeerRefresh()')
         page.evaluate("document.body.classList.add('hide-steam-name')")
         assert name.is_visible() and card.locator('.steam-peer-ping').is_visible()
         page.evaluate("document.body.classList.remove('hide-steam-name'); document.body.classList.add('hide-steam-ping')")
@@ -220,7 +226,7 @@ def check(browser, url, width, height):
         assert card.locator('.steam-peer-host').is_hidden()
         calls['first_role'] = None
         if width > 760:
-            # The fixed profile-panel chevron must not cover the player's name.
+            # The profile-panel button must not cover the player's name.
             clear = card.locator('.steam-peer-name').evaluate('''node => {
                 const toggle = document.querySelector('.sidebar-toggle').getBoundingClientRect();
                 const range = document.createRange(); range.selectNodeContents(node);
@@ -228,7 +234,7 @@ def check(browser, url, width, height):
                     rect.right <= toggle.left || rect.left >= toggle.right ||
                     rect.bottom <= toggle.top || rect.top >= toggle.bottom);
             }''')
-            assert clear, 'Player name overlaps the profile-panel chevron'
+            assert clear, 'Player name overlaps the profile-panel button'
             page.locator('.sidebar-toggle').click()
             page.wait_for_timeout(900)
             check_live_layout()
@@ -239,7 +245,7 @@ def check(browser, url, width, height):
                     rect.right <= toggle.left || rect.left >= toggle.right ||
                     rect.bottom <= toggle.top || rect.top >= toggle.bottom);
             }''')
-            assert clear, 'Player name overlaps the closed profile-panel chevron'
+            assert clear, 'Player name overlaps the closed profile-panel button'
             page.locator('.sidebar-toggle').click()
             page.wait_for_timeout(900)
             check_live_layout()

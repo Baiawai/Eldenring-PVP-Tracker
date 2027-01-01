@@ -67,13 +67,14 @@ assert character_client.post('/characters/refresh', json={}, headers={'Origin':'
 # Support diagnostics use the same local-session and origin checks as the
 # rest of the app. A synthetic log keeps this integration check independent
 # from both the user's log and any Store fallback directory.
-diagnostic_paths = ('/diagnostics/characters', '/diagnostics/log', '/diagnostics/log/raw')
+diagnostic_paths = ('/diagnostics/characters', '/diagnostics/participation', '/diagnostics/log', '/diagnostics/log/raw')
 diagnostic_client = module.app.test_client()
 for path in diagnostic_paths:
     assert diagnostic_client.get(path).status_code == 403, path
 assert diagnostic_client.get('/').status_code == 200
 for path in diagnostic_paths:
     assert diagnostic_client.get(path, headers={'Origin': 'https://example.com'}).status_code == 403, path
+    assert diagnostic_client.get(path, headers={'Sec-Fetch-Site': 'cross-site'}).status_code == 403, path
 synthetic_log = Path(os.environ['APPDATA']) / 'synthetic-support.log'
 synthetic_log.write_text('fixture private log entry\n', encoding='utf-8')
 with patch('application.error_log.selected_log', return_value=(synthetic_log, True)), \
@@ -92,6 +93,10 @@ with patch('application.error_log.selected_log', return_value=(synthetic_log, Tr
     assert 'character_stage=snapshot' in character_report
     assert 'character_reason=source_changed' in character_report
     assert 'fixture player name' not in character_report
+    for site in ('none', 'same-origin'):
+        report = diagnostic_client.get('/diagnostics/participation', headers={'Sec-Fetch-Site': site})
+        assert report.status_code == 200 and 'character_state=copy_error' in report.get_data(as_text=True)
+        assert 'fixture player name' not in report.get_data(as_text=True)
 
 # A copy still loading, an unconfirmed character, or failed recovery must
 # never start the capture worker (including starts requested by the tray).
@@ -203,6 +208,50 @@ with patch.object(functions.store_update, 'is_pending', return_value=True), \
     functions.monitor(None)
     assert functions.run_monitor is False
     monitor_stop.assert_called_once_with()
+
+# Ranking settings only stop at an idle frame boundary. Simulate a fight
+# starting between the HTTP request and the monitor reading its next frame.
+def request_idle_stop():
+    with module.app.test_request_context('/stop-for-consent', method='POST'):
+        return functions.stop_for_consent()
+
+
+with patch.object(functions, 'run_monitor', True), patch.object(functions, 'fight', True), \
+     patch.object(functions, 'stop') as stop_monitor, \
+     patch.object(functions, '_consent_stop_request', None):
+    response, status = request_idle_stop()
+    assert status == 409 and response.get_json()['error'] == 'active_combat'
+    assert functions._consent_stop_request is None
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for starts_fight in (True, False):
+            functions.fight = False
+            ready = functions.threading.Event()
+            from concurrent.futures import Future
+            class RegisteredRequest(Future):
+                def result(self, *args, **kwargs):
+                    ready.set()
+                    return super().result(*args, **kwargs)
+            with patch('concurrent.futures.Future', RegisteredRequest):
+                result = pool.submit(request_idle_stop)
+                assert ready.wait(2)
+                response, status = request_idle_stop()
+                assert status == 409 and response.get_json()['error'] == 'busy'
+                functions.fight = starts_fight
+                assert functions._finish_consent_stop() is (not starts_fight)
+                if starts_fight:
+                    response, status = result.result(timeout=2)
+                    assert status == 409 and response.get_json()['error'] == 'active_combat'
+                    stop_monitor.assert_not_called()
+                else:
+                    assert result.result(timeout=2).get_json() == {'request':'success'}
+                    stop_monitor.assert_called_once_with()
+                assert functions._consent_stop_request is None
+    with patch('concurrent.futures.Future.result', side_effect=TimeoutError):
+        response, status = request_idle_stop()
+        assert status == 409 and response.get_json()['error'] == 'busy'
+        assert functions._consent_stop_request is None
+        assert functions._finish_consent_stop() is False
+        stop_monitor.assert_called_once_with()
 
 # Exercise the overlay coordinator without starting a real Windows window or
 # reading the user's tracker state. The queue used by /interval is untouched.
@@ -1600,11 +1649,24 @@ if module.first_run.read_status().get('state') == 'pending':
 assert anonymous.get('/monitor-status').status_code == 200
 cookie_response = anonymous.get('/')
 assert 'HttpOnly' in cookie_response.headers['Set-Cookie'] and 'SameSite=Strict' in cookie_response.headers['Set-Cookie']
-for path in ('/start', '/stop', '/exit', '/interval', '/capture', '/nextCaptures'):
+for path in ('/start', '/stop', '/stop-for-consent', '/exit', '/interval', '/capture', '/nextCaptures'):
     assert client.head(path).status_code == 405
-for path in ('/start', '/stop', '/exit'):
+for path in ('/start', '/stop', '/stop-for-consent', '/exit'):
     assert client.get(path).status_code == 405
 assert client.get('/monitor-status').get_json()['running'] is False
+with patch.object(functions, 'fight', True):
+    protected_stop = client.post('/stop-for-consent')
+    assert protected_stop.status_code == 409 and protected_stop.get_json()['error'] == 'active_combat'
+    assert functions.fight is True
+with tempfile.TemporaryDirectory() as tmp_preview, patch.object(functions, 'base_dir', tmp_preview):
+    preview = Path(tmp_preview) / 'template_notif.jpg'
+    preview.write_bytes(b'incomplete')
+    broken = client.get('/init').get_json()
+    assert broken['request'] == 'success' and broken['notif'] == '' and 'size_notification' not in broken
+    assert preview.read_bytes() == b'incomplete'
+    Image.new('RGB', (32, 16), 'white').save(preview)
+    healthy = client.get('/init').get_json()
+    assert healthy['notif'] and healthy['size_notification'] == [0, 0, 32, 16, 16, 32]
 assert client.get('/monitor-status').get_json()['instance'] == module.app.config['TRACKER_INSTANCE_ID']
 security_response = client.get('/monitor-status')
 assert security_response.headers['Cache-Control'] == 'no-store'

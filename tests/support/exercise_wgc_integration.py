@@ -71,6 +71,36 @@ def recognized(text, path, grey, *, role_confirmation=None, search_absence_relia
     observed.append((text, grey.shape))
     f.run_monitor = False
 
+def check_visibility_notifications():
+    # A black foreground fallback must skip OCR without triggering a
+    # hidden-game notification. A genuine loss of visibility still does.
+    for reasons in (['screen_blank'], ['window_unavailable'],
+                    ['screen_blank', 'window_unavailable', 'window_unavailable']):
+        tracking = Mock()
+        def capture_then_wait(*args):
+            if tracking.capture.call_count == 1:
+                tracking.status = {'backend': 'wgc', 'reason': ''}
+                return frame
+            index = tracking.capture.call_count - 2
+            tracking.status = {'backend': 'waiting', 'reason': reasons[index]}
+            if index == len(reasons) - 1:
+                f.run_monitor = False
+            return None
+        tracking.capture.side_effect = capture_then_wait
+        with patch.object(f.capture_backend, 'CaptureSession', return_value=tracking), \
+             patch.object(f, 'get_foreground_window', return_value=42), \
+             patch.object(f, 'get_window_text', return_value='ELDEN RING™'), \
+             patch.object(f, 'recognize_game_frame', return_value=('', {})) as ocr, \
+             patch.object(f, 'process_game_text'), \
+             patch.object(f.tracker_notifications, 'notify') as notify:
+            f.run_monitor = True
+            f.monitor(None)
+            ocr.assert_called_once()
+            if 'window_unavailable' not in reasons:
+                notify.assert_not_called()
+            else:
+                notify.assert_called_once_with('game_hidden')
+
 with patch.object(f.capture_backend, 'CaptureSession', return_value=session), \
      patch.object(f, 'run_monitor', True), patch.object(f, 'game_detected', False), \
      patch.object(f, 'fight', True), patch.object(f, 'count', 0), \
@@ -91,9 +121,11 @@ with patch.object(f.capture_backend, 'CaptureSession', return_value=session), \
     # Exercise the actual monitor loop and its image-to-OCR path.
     f.monitor(None, death_observer)
     primary_ocr.assert_called_once()
-assert observed == [('synthetic event', (540, 480))], observed
-assert f.capture_available is True
-session.capture.assert_called_once()
+    assert observed == [('synthetic event', (540, 480))], observed
+    assert f.capture_available is True
+    session.capture.assert_called_once()
+
+    check_visibility_notifications()
 
 # Confirm a named notification from the same frame during an invasion, while
 # preserving the distinct Defense and Arena capture paths. The actual monitor

@@ -27,19 +27,27 @@ def check(browser, url, website):
     catalog = json.loads((ROOT / 'application/locales/faq.json').read_text(encoding='utf-8'))
     packs = json.loads((ROOT / 'application/locales/ui_packs.json').read_text(encoding='utf-8'))
     context = browser.new_context(viewport={'width': 1440, 'height': 1000})
-    context.route('**/*', lambda route: route.continue_() if route.request.url.startswith((url + '/', website + '/')) else route.abort())
+    allowed = (url + '/', website + '/') if website else (url + '/',)
+    context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(allowed) else route.abort())
     selected_character(context)
 
     def cached_template(route):
         response = route.fetch()
         html = re.sub(r'<details class="faq-item"><summary data-i18n="faq_q_(?:2[4-9]|3[0-3])".*?</details>', '', response.text(), flags=re.S)
         html = re.sub(r'(data-i18n="faq_a_06">)[^<]*', r'\1Obsolete interval setting.', html)
+        html = re.sub(r'(data-i18n="faq_a_18">)[^<]*', r'\1Obsolete participation steps.', html)
         route.fulfill(response=response, body=html)
 
     context.route(url + '/', cached_template)
     app = context.new_page()
-    site = context.new_page()
+    site = context.new_page() if website else None
+    pages = [(app, '#information_panel .faq-list')]
+    if site:
+        pages.append((site, '#faq .faq-list'))
     app.goto(url + '/', wait_until='load')
+    # The first-run language is applied while the splash is still visible.
+    # Wait for the same point at which a player can choose a language.
+    app.wait_for_selector('.sprit', state='detached', timeout=30000)
     app.locator('#menu_button_information').evaluate('node => node.click()')
     app.wait_for_function("document.querySelectorAll('#information_panel .faq-item').length === 33")
     codes = {'fra': 'fr', 'chi': 'zh-cn', 'zht': 'zh-tw', 'spaar': 'es-mx'}
@@ -47,24 +55,31 @@ def check(browser, url, website):
         app.evaluate('(code) => launchLanguages(code)', language)
         actual = rendered(app, '#information_panel .faq-list')
         assert actual == expected, ('tracker', language, {key: (actual.get(key), value) for key, value in expected.items() if actual.get(key) != value})
-        code = codes.get(language, packs.get(language, {}).get('html_lang', '')).lower()
-        site.goto(website + '/?site_language=' + code + '#faq', wait_until='load')
-        site.wait_for_function('expected => window.siteI18n?.texts?.faq_q_24 === expected', arg=expected['faq_q_24'])
-        assert rendered(site, '#faq .faq-list') == expected, ('website', language)
-        for page, selector in ((app, '#information_panel .faq-list'), (site, '#faq .faq-list')):
+        if site:
+            code = codes.get(language, packs.get(language, {}).get('html_lang', '')).lower()
+            site.goto(website + '/?site_language=' + code + '#faq', wait_until='load')
+            site.wait_for_function('expected => window.siteI18n?.texts?.faq_q_24 === expected', arg=expected['faq_q_24'])
+            assert rendered(site, '#faq .faq-list') == expected, ('website', language)
+        for page, selector in pages:
             order = page.locator(selector + ' summary').evaluate_all("nodes => nodes.map(node => node.dataset.i18n.slice(-2))")
             assert order == catalog['order'], (language, order)
         print(language, 'matches', flush=True)
-    for page, selector in ((app, '#information_panel .faq-list'), (site, '#faq .faq-list')):
+    for page, selector in pages:
         page.set_viewport_size({'width': 390, 'height': 844})
         page.locator(selector + ' details').evaluate_all('items => items.forEach(item => item.open = true)')
         assert page.locator(selector + ' details').evaluate_all('items => items.every(item => item.scrollWidth <= item.clientWidth + 1)')
+    answer = app.locator('#information_panel [data-i18n="faq_a_18"]')
+    for language in catalog['languages']:
+        app.evaluate('(code) => launchLanguages(code)', language)
+        assert answer.evaluate('node => node.clientWidth > 0 && node.scrollWidth <= node.clientWidth + 1'), language
+    context.unroute_all(behavior='wait')
     context.close()
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--website', default='http://127.0.0.1:8000')
+    parser.add_argument('--tracker-only', action='store_true', help='Check the local app against the catalog without a website.')
     args = parser.parse_args()
     if not re.fullmatch(r'http://(?:127\.0\.0\.1|localhost):\d+', args.website):
         raise SystemExit('Use a local HTTP website')
@@ -91,7 +106,7 @@ def main():
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(executable_path=str(CHROME), headless=True)
                 try:
-                    check(browser, url, args.website)
+                    check(browser, url, None if args.tracker_only else args.website)
                 finally:
                     browser.close()
         finally:

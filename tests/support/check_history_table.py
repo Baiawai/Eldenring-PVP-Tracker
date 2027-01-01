@@ -3,11 +3,14 @@ import mimetypes
 import os
 from pathlib import Path
 import re
+import sys
 from urllib.parse import parse_qs, unquote, urlparse
 
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from application.history_summary import HistorySummary
 OUT = Path(os.environ['TEMP']) / 'tracker-history-redesign'
 OUT.mkdir(exist_ok=True)
 html = re.sub(r'<script\b[^>]*>.*?</script>', '', (ROOT / 'templates/index.html').read_text(encoding='utf-8'), flags=re.S | re.I)
@@ -70,13 +73,19 @@ with sync_playwright() as playwright:
             to_date = query.get('to_date', [''])[0]
             def matches(e):
                 kind = e['kind']
-                return ((not before or e['id'] < before) and (mode == 'all' or e['mode'] == mode)
+                return ((mode == 'all' or e['mode'] == mode)
                         and (event_type == 'all' or kind == event_type or kind.startswith(event_type + '_'))
                         and (not from_date or e['date'][:10] >= from_date)
                         and (not to_date or e['date'][:10] <= to_date)
                         and (not text or text in (e['message'] + ' ' + str(e['metadata'])).casefold()))
-            selected = [e for e in events if matches(e)]
+            filtered = [e for e in events if matches(e)]
+            selected = [e for e in filtered if not before or e['id'] < before]
             payload = {'events': selected[:30], 'has_more': len(selected) > 30}
+            if query.get('summary') == ['1']:
+                summary = HistorySummary()
+                for event in filtered:
+                    summary.add(event['id'], event['date'], event['mode'], event['kind'].split('_')[0])
+                payload['summary'] = summary.result()
             if state['hold']:
                 state['hold'] = False
                 held.append((route, payload))
@@ -107,8 +116,35 @@ with sync_playwright() as playwright:
     page.evaluate('document.fonts.ready')
     page.wait_for_timeout(750)
     page.screenshot(path=str(OUT / 'history-desktop.png'))
+    assert 'pvp-history.png' in page.locator('.history-header').evaluate('el => getComputedStyle(el).backgroundImage')
     assert page.locator('#history_list table thead th[scope=col]').all_text_contents() == ['Date', 'Événement', 'Catégorie', 'Type', 'Résultat', 'Joueur']
     assert page.locator('#history_list tbody tr.history-entry').count() == 30
+    assert calls == [{'mode':['all'], 'summary':['1']}]
+    assert page.locator('.history-ring').inner_text() == '90'
+    assert page.locator('#history_count').inner_text() == '90 événements'
+    assert page.locator('.history-metrics strong').all_text_contents() == ['69', '10', '11']
+    assert page.locator('.history-legend button:visible strong').all_text_contents() == ['64', '15', '11']
+    assert page.locator('.history-bar').count() == 9
+    assert page.locator('.history-axis span').all_text_contents() == ['20:15', '20:59']
+    # Reach an unloaded event with one cursor request, without fetching the middle pages.
+    page.locator('.history-bar').first.click()
+    page.wait_for_function("document.activeElement.dataset.historyId === '10'")
+    assert calls[-1]['before'] == ['11'] and 'summary' not in calls[-1]
+    assert page.locator('.history-ring').inner_text() == '90'
+    assert page.locator('#history_list .history-entry').count() == 10
+    page.locator('.history-jump button').click()
+    page.wait_for_function("document.querySelector('.history-entry')?.dataset.historyId === '90'")
+    assert page.locator('.history-jump').is_hidden()
+    # The legend changes the existing category filter. The quick reset clears it.
+    page.locator('.history-legend [data-mode="Invasion"]').click()
+    page.wait_for_function("document.querySelector('.history-ring').textContent === '15'")
+    assert calls[-1]['mode'] == ['Invasion']
+    assert page.locator('#history_mode').input_value() == 'Invasion'
+    assert page.locator('.history-legend [aria-pressed=true]').inner_text().startswith('Invasions')
+    assert page.locator('.history-applied').is_visible()
+    page.locator('.history-applied button').click()
+    page.wait_for_function("document.querySelector('.history-ring').textContent === '90'")
+    assert calls[-1]['mode'] == ['all'] and page.locator('.history-applied').is_hidden()
     assert page.locator('#history_list tr.history-entry').first.locator('td').count() == 6
     assert page.locator('#history_list [data-history-id="90"] .history-message').inner_text() == 'Vous remportez la victoire !\nDurée de votre duel : 01:42'
     assert page.locator('#history_list [data-history-id="90"] .history-result').inner_text() == 'Victoire'
@@ -140,7 +176,24 @@ with sync_playwright() as playwright:
     page.wait_for_function("document.querySelectorAll('#history_list .history-entry').length >= 60")
     assert page.evaluate("window.firstHistoryRow === document.querySelector('.history-entry')")
     assert page.evaluate("window.historyFocusedLink === document.activeElement")
+    assert page.locator('.history-ring').inner_text() == '90'
+    assert sum(map(int, page.locator('.history-legend button:visible strong').all_text_contents())) == 90
+    assert page.locator('.history-axis span').all_text_contents() == ['20:15', '20:59']
     assert page.locator('#history_list thead').evaluate('(node) => Math.abs(node.getBoundingClientRect().top - node.closest(".history-list").getBoundingClientRect().top) < 3')
+    # Select a five-minute interval with the keyboard. Its most recent entry
+    # should receive focus below the sticky table heading, without another fetch.
+    calls_before_jump = len(calls)
+    page.locator('.history-bar').last.focus()
+    page.keyboard.press('ArrowLeft')
+    assert '20:50' in page.locator('.history-readout').inner_text()
+    page.keyboard.press('Enter')
+    assert page.evaluate("document.activeElement.dataset.historyId === '80'")
+    assert page.locator('.history-entry:focus').evaluate("""row => {
+        const top = row.getBoundingClientRect().top;
+        const header = row.closest('table').tHead.getBoundingClientRect();
+        return top >= header.bottom - 1 && top < innerHeight;
+    }""")
+    assert not any('before' in query for query in calls[calls_before_jump:])
     # Drawer opens from the toolbar, traps focus as a modal and restores it on close.
     toggle = page.locator('.history-filter-toggle')
     dialog = page.locator('#history-filter-dialog')
@@ -181,6 +234,8 @@ with sync_playwright() as playwright:
     assert toggle.locator('.players-filter-count').is_hidden()
     page.locator('#history_mode').select_option('Unknown')
     page.wait_for_function("document.querySelector('#history_list .history-empty') !== null")
+    assert page.locator('.history-overview').is_hidden() and page.locator('.history-metrics').is_hidden()
+    assert not page.locator('.history-bar').count()
     assert page.locator('#history_list tbody td.history-empty').get_attribute('colspan') == '6'
     page.screenshot(path=str(OUT / 'history-empty.png'))
     state['fail'] = True
@@ -204,6 +259,8 @@ with sync_playwright() as playwright:
         assert page.locator(f'#history_list [data-history-id="{index}"] .history-message').inner_text() == page.evaluate('(key) => window.ELDEN_UI_PACKS.eng.modern[key]', key)
     assert page.locator('#history_list [data-history-id="79"] .history-message').inner_text() == 'Joueur arbitraire : texte conservé !'
     assert page.locator('#history_list thead th').all_text_contents() == ['Date', 'Event', 'Category', 'Type', 'Result', 'Player']
+    assert page.locator('.history-metrics span').first.inner_text() == 'Detections'
+    assert page.locator('.history-bar').first.get_attribute('aria-label').startswith('Show these events')
     assert page.locator('#history_list [data-history-id="90"] .history-message').inner_text().startswith(page.evaluate("window.ELDEN_UI_PACKS.eng.backend[10]"))
     assert 'Chevalier des cendres' not in page.locator('#history_list [data-history-id="90"] .history-message').inner_text()
     assert page.locator('#history_list [data-history-id="88"] .history-message').inner_text().startswith(page.evaluate("window.ELDEN_UI_PACKS.eng.modern.steam_history_encounter"))
@@ -223,8 +280,12 @@ with sync_playwright() as playwright:
     assert page.locator('#history_mode').evaluate('(node) => getComputedStyle(node).outlineStyle !== "none"')
     page.locator('.history-filter-dialog-close').click()
     assert not dialog.is_visible()
-    page.locator('#history_list').evaluate('(node) => node.scrollLeft = node.scrollWidth')
-    assert page.locator('#history_list').evaluate('(node) => node.scrollLeft > 0')
+    assert page.locator('#history_list').evaluate('(node) => node.scrollWidth <= node.clientWidth + 1')
+    assert page.locator('.history-entry').first.evaluate("""row => {
+        const [date, message, category, type, result, player] = [...row.cells].map(cell => cell.getBoundingClientRect());
+        return category.bottom <= type.top && date.bottom <= message.top &&
+            message.bottom <= player.top && result.right <= player.left;
+    }""")
     # Leaving the page also dismisses the modal drawer.
     toggle.click()
     assert dialog.is_visible()
@@ -252,8 +313,21 @@ with sync_playwright() as playwright:
     assert page.locator('.history-filter-dialog #history_mode').count() == 1
     assert page.locator('.history-filter-dialog #history_search').count() == 1
     assert page.locator('.history-journal .history-toolbar .history-filter-toggle').count() == 1
+    assert page.locator('.history-overview .history-ring').inner_text() == '90'
     assert page.locator('.history-journal .history-footer #history_more').count() == 1
     assert page.locator('#history_list thead th').all_text_contents() == ['Date', 'Événement', 'Catégorie', 'Type', 'Résultat', 'Joueur']
+    # Crossing midnight must preserve the dates and the quiet minutes.
+    events[:] = events[:3]
+    events[0]['date'] = events[1]['date'] = '2026-12-01 00:00:00'
+    events[2]['date'] = '2026-11-30 23:56:00'
+    page.locator('#history_mode').dispatch_event('change')
+    page.wait_for_function("document.querySelector('.history-ring').textContent === '3'")
+    assert page.locator('.history-scale span').all_text_contents() == ['2', '0']
+    assert page.locator('.history-axis span').all_text_contents() == ['30/11/2026 · 23:56', '01/12/2026 · 00:00']
+    assert page.locator('.history-gap').count() == 3
+    assert page.locator('.history-bar').count() == 2
+    page.locator('.history-bar').first.click()
+    assert page.evaluate("document.activeElement.dataset.historyId === '88'")
     assert not errors, errors
     browser.close()
 

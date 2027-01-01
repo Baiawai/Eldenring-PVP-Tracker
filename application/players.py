@@ -9,6 +9,7 @@ import time
 import threading
 from datetime import datetime, timedelta
 import unicodedata
+from collections import Counter
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -593,6 +594,36 @@ def _build_players(character_id=None):
     return result, unnamed
 
 
+def _summarize_players(players):
+    """Prepare charts before either the directory or a profile is paged."""
+    modes = Counter()
+    totals = dict(victories=0, defeats=0, draws=0)
+    for player in players:
+        for key in totals:
+            totals[key] += player.get(key, 0)
+        activity = Counter()
+        recent = []
+        # Histories are newest first. Sightings and other participants' results
+        # contribute to activity, but never displace a duel in the form chart.
+        for event in player.get('history', ()):
+            mode = event.get('mode')
+            if mode not in ('Arena', 'Invasion', 'Defense', 'Ally', 'Hunter'):
+                mode = 'Unknown'
+            activity[mode] += 1
+            if len(recent) >= 10:
+                continue
+            kind, outcome = event.get('kind'), event.get('outcome')
+            if kind != 'combat' and not (kind == 'steam' and mode == 'Arena'):
+                continue
+            if outcome in ('victory', 'defeat') or (mode == 'Arena' and outcome == 'draw'):
+                recent.append(dict(mode=mode, date=event['date'], outcome=outcome))
+        # These are the annotated copies owned by this snapshot.
+        player['activity_modes'] = dict(activity)
+        player['recent_results'] = recent
+        modes.update(activity)
+    return dict(count=len(players), **totals, activity_modes=dict(modes))
+
+
 def _with_avatars(players):
     steam_ids = [player['steam']['id'] for player in players if player.get('steam')]
     try:
@@ -679,7 +710,9 @@ def players():
     if request.args.get('limit') != '30':
         result, unnamed = _build_players(owner)
         result, pending, revision, complete, available = _with_tracker_members(result, schedule=True, scope=owner)
-        return jsonify({'request': 'success', 'players': _with_avatars(player_tags.annotate(result, owner)),
+        result = player_tags.annotate(result, owner)
+        summary = _summarize_players(result)
+        return jsonify({'request': 'success', 'players': _with_avatars(result), 'summary': summary,
                         'unnamed_captures': unnamed, 'tracker_user_pending': pending,
                         'tracker_user_revision': revision, 'tracker_user_complete': complete,
                         'tracker_user_available': available})
@@ -746,6 +779,7 @@ def players():
             filtered.remove(exact[0])
             filtered.insert(0, exact[0])
         snapshot = {'created': time.monotonic(), 'character_id': owner, 'players': filtered, 'unnamed': unnamed, 'filter':active_filter, 'category_filter':category,
+                    'summary': _summarize_players(filtered),
                     'countries': sorted({_player_country(p) for p in result} - {''}),
                     'tracker_user_pending':pending, 'tracker_user_revision':revision,
                     'tracker_user_complete':complete, 'tracker_user_available':available,
@@ -766,6 +800,7 @@ def players():
             _player_snapshots[token] = snapshot
     items = snapshot['players'][offset:offset + 30]
     return jsonify({'request': 'success', 'players': _with_avatars(items), 'unnamed_captures': snapshot['unnamed'],
+                    'summary': snapshot['summary'],
                     'snapshot': token, 'next_offset': offset + len(items), 'has_more': offset + len(items) < len(snapshot['players']),
                     'filtered_count': len(snapshot['players']), 'count': snapshot['count'], 'victories': snapshot['victories'],
                     'defeats': snapshot['defeats'], 'has_summoning': snapshot['has_summoning'],

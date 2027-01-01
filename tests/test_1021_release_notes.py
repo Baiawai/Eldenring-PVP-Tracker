@@ -48,6 +48,9 @@ class Release1021NotesTests(unittest.TestCase):
                 summary = notes[code_to_locale[code]].splitlines()
                 self.assertEqual(lines[:self.shared_prefix], summary[:self.shared_prefix])
                 self.assertEqual(lines[-1], summary[-1])
+                if self.version == '1.0.23.0':
+                    self.assertEqual(summary, [lines[i] for i in (0, 1, 2, 3, 4, 12, 24, 25, 28)])
+                    self.assertIn('Steam', lines[3])
                 if self.version == '1.0.22.0':
                     # The Store condenses the profile, leaderboard and interface details.
                     self.assertIn('5', lines[0])
@@ -61,6 +64,13 @@ class Release1022NotesTests(Release1021NotesTests):
     items = 11
     github_items = 15
     shared_prefix = 7
+
+
+class Release1023NotesTests(Release1021NotesTests):
+    version = '1.0.23.0'
+    items = 9
+    github_items = 29
+    shared_prefix = 5
 
 
 if __name__ == '__main__':

@@ -6,8 +6,9 @@
     document.head.appendChild(script);
 })();
 
-// Load the current notification styles even when the server cached an older template.
-['sidebar-notifications.css', 'event-banners.css', 'sidebar-minimal-grace.css', 'character-data-scope.css'].forEach(function (filename) {
+// Load current styles even when the server cached an older template.
+['sidebar-notifications.css', 'event-banners.css', 'sidebar-minimal-grace.css', 'character-data-scope.css',
+ 'online-leaderboard.css', 'tracker-pages.css'].forEach(function (filename) {
     const path = '/static/' + filename;
     const exists = Array.from(document.querySelectorAll('link[rel="stylesheet"]')).some(function (link) {
         return new URL(link.href, document.baseURI).pathname === path;
@@ -302,17 +303,36 @@
         nav.querySelectorAll('button.btn_menu_settings[menu]').forEach(function (tab) {
             tab.setAttribute('aria-pressed', String(tab.classList.contains('active_setting')));
         });
-        const active = nav.querySelector('.btn_menu_settings.active_setting');
-        if (active && nav.clientWidth) {
-            const navRect = nav.getBoundingClientRect();
-            const tabRect = active.getBoundingClientRect();
-            nav.style.setProperty('--settings-marker', ((tabRect.left - navRect.left + tabRect.width / 2 + nav.scrollLeft) / nav.clientWidth * 100) + '%');
-        }
     }
     new MutationObserver(syncSettingsButtons).observe(nav, {subtree:true, childList:true, attributes:true, attributeFilter:['class']});
-    if (window.ResizeObserver) new ResizeObserver(syncSettingsButtons).observe(nav);
-    window.addEventListener('resize', syncSettingsButtons);
     syncSettingsButtons();
+    // Later scripts insert the interface selector and migrate older settings rows.
+    // Group them once they are in place, without changing the tab order or breadcrumb.
+    document.addEventListener('DOMContentLoaded', function () {
+        function heading(section, key, french, before) {
+            const root = parent.querySelector('.contente_settings[setting="' + section + '"]');
+            if (!root || root.querySelector('[data-i18n="' + key + '"]')) return;
+            const target = before ? root.querySelector(before)?.closest('.form_single') : root.firstElementChild;
+            if (!target) return;
+            const title = document.createElement(before ? 'h3' : 'h2');
+            title.className = before ? 'settings-group-title' : 'settings-scene-title';
+            title.dataset.i18n = key;
+            title.dataset.i18nFr = french;
+            title.textContent = window.uiT ? window.uiT(key, french) : french;
+            target.before(title);
+        }
+        heading(0, 'settings_languages', 'Langues');
+        heading(0, 'settings_startup', 'Démarrage', '#auto_game_start');
+        heading(0, 'settings_shortcuts', 'Raccourcis', '#shortcut_desktop');
+        heading(10, 'settings_tracking_alerts', 'Alertes du suivi');
+        heading(1, 'settings_screen', 'Écran et interface');
+        heading(3, 'settings_identity', 'Avatar et légende');
+        heading(9, 'settings_retention', 'Conservation des données');
+        heading(6, 'settings_health', 'État du tracker');
+        dataSettings.querySelectorAll('.data-retention-row .form_single_right > p').forEach(function (note) {
+            note.closest('.form_single').appendChild(note);
+        });
+    }, {once:true});
     // A template cached before the overlay existed has no script tag for it.
     document.addEventListener('DOMContentLoaded', function () {
         if (document.querySelector('script[src*="/overlay-settings.js"]')) return;
@@ -322,6 +342,13 @@
 
 // Keep graph labels as readable as the rest of the interface.
 Chart.defaults.font.size = 18;
+Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+Chart.defaults.plugins.tooltip.backgroundColor = '#201d17';
+Chart.defaults.plugins.tooltip.borderColor = '#8b754e';
+Chart.defaults.plugins.tooltip.borderWidth = 1;
+Chart.defaults.plugins.tooltip.bodyColor = '#f3e5c7';
+Chart.defaults.plugins.tooltip.boxPadding = 5;
+Chart.defaults.plugins.tooltip.padding = 10;
 
 // TRACKER_ACTION_START
 // A server already running before this update still exposes these actions via GET.
@@ -339,6 +366,23 @@ function sendTrackerAction(jquery, options) {
 
 // Garde l’ordre du menu à jour même avec un modèle HTML déjà en cache.
 $('#menu_button_info').insertAfter('#menu_button_multi');
+
+// Keep the existing click paths and expose their state to keyboard users.
+// Information and Character already manage their own dialog/menu keys.
+document.querySelectorAll('.main-menu > li[id]:not(#menu_button_information)').forEach(function(item) {
+    item.tabIndex = 0;
+    item.setAttribute('role', 'button');
+    const state = item.id === 'start' ? 'aria-pressed' : 'aria-expanded';
+    const update = () => item.setAttribute(state, String(item.classList.contains('active')));
+    update();
+    new MutationObserver(update).observe(item, {attributes:true, attributeFilter:['class']});
+    item.addEventListener('keydown', function(event) {
+        if (event.target !== item || event.altKey || event.ctrlKey || event.metaKey ||
+            (event.key !== 'Enter' && event.key !== ' ')) return;
+        event.preventDefault();
+        if (!event.repeat) item.click();
+    });
+});
 
 // Older pages cached by the running server receive the same separate scroll area.
 const captureContainer = document.querySelector('.captures-panel');
@@ -414,13 +458,10 @@ $( document ).ready(function() {
       function loaderInit(){  
         // $(".sprit div").fadeOut();
         $(".sprit .main").fadeOut();
-        containeur_size = $(".sprit").parent().width();
-        val = 100;
-        max_val =16352; // LARGEUR DE L'IMAGE
-
-        diviseur = 23
-        one_frame = max_val / diviseur;
-        new_width = Math.ceil((containeur_size - one_frame) * diviseur) + max_val + (one_frame * 2);
+        const containerWidth = $(".sprit").parent().width();
+        let val = 100;
+        const imageWidth = 16352, frames = 23, frameWidth = imageWidth / frames;
+        const newWidth = Math.ceil((containerWidth - frameWidth) * frames) + imageWidth + (frameWidth * 2);
       
        
         let logoStarted = false;
@@ -438,7 +479,7 @@ $( document ).ready(function() {
             function loader() {
                 
                 if(val >= -1){
-                $(".sprit").css("background-position", val+"% 50%").css("background-size", new_width+"px 100% ");
+                $(".sprit").css("background-position", val+"% 50%").css("background-size", newWidth+"px 100% ");
                 val -= 4.54;
                     if (val <= 9) startLogoFade();
                     if(val > 50 && $(".app-header").css("opacity") != "1" && $(".app-header").css("opacity") != 1){
@@ -1087,6 +1128,7 @@ let trackerDisconnected = false;
 let trackerInstance = null;
 let trackerStatusObserved = false;
 let monitorStatusPending = false;
+let monitorStatusTimedOut = false;
 function showTrackerDisconnected() {
     if (!trackerDisconnected) {
         trackerDisconnected = true;
@@ -1141,6 +1183,7 @@ function refreshMonitorStatus() {
     const generation = monitorStatusGeneration;
     $.ajax({url:'/monitor-status', type:'GET', timeout:5000}).done(function (data) {
         if (!data || data.request !== 'success' || typeof data.running !== 'boolean') return;
+        monitorStatusTimedOut = false;
         const instance = data.instance || null;
         if (trackerDisconnected || (trackerStatusObserved && trackerInstance !== instance)) {
             window.location.reload();
@@ -1151,7 +1194,13 @@ function refreshMonitorStatus() {
         if (!start_ready || generation !== monitorStatusGeneration || !data || typeof data.running !== 'boolean') return;
         trackingFavicon.setRunning(data.running);
         if (data.running) attachRunningMonitor();
-    }).fail(function(xhr) {
+    }).fail(function(xhr, reason) {
+        // A busy local server or browser can miss one poll. Wait for the next
+        // scheduled check before tearing down the current page on a timeout.
+        if (xhr && xhr.status === 0 && reason === 'timeout' && !monitorStatusTimedOut) {
+            monitorStatusTimedOut = true;
+            return;
+        }
         if (xhr && xhr.status === 0) showTrackerDisconnected();
         else if (xhr && xhr.status === 423) window.location.reload();
     }).always(function() { monitorStatusPending = false; });
@@ -1166,8 +1215,10 @@ window.trackerStopForConsent = function () {
         if (trackerDisconnected || !start_ready) { reject(new Error('stop_unavailable')); return; }
         start_ready = false;
         monitorStatusGeneration++;
-        sendTrackerAction($, {
-            url: '/stop', type: 'POST', contentType: 'application/json',
+        // Never fall back to the unguarded manual stop, including on an
+        // older local server which does not implement this action yet.
+        $.ajax({
+            url: '/stop-for-consent', type: 'POST', contentType: 'application/json', timeout:12000,
             success: function (response) {
                 if (!response || response.request !== 'success') { start_ready = true; reject(new Error('stop_failed')); return; }
                 clearInterval(runApp);
@@ -1185,7 +1236,10 @@ window.trackerStopForConsent = function () {
                 start_ready = true;
                 resolve();
             },
-            error: function () { start_ready = true; reject(new Error('stop_failed')); }
+            error: function (xhr) {
+                start_ready = true;
+                reject(new Error(xhr.responseJSON?.error === 'active_combat' ? 'active_combat' : 'stop_failed'));
+            }
         });
     });
 };
@@ -1477,15 +1531,17 @@ $('#stats_mode_choice').on('change', function() {
 function intervall(){
     if (trackingPollInFlight) return;
     trackingPollInFlight = true;
+    const pollGeneration = monitorStatusGeneration;
     const requestedPreviewStatusVersion = previewStatusVersion;
     const requestedGameWindowStatusVersion = gameWindowStatusVersion;
     $.ajax({
         url: "/interval",
         type :"GET",
+        timeout:10000,
         headers: {'X-Tracker-Light': '1', 'X-Tracker-Events-After': String(trackingEventsCursor)},
         contentType: "application/json"
         , success: function(response){
-            if (!characterResponseMatches(response)) return;
+            if (pollGeneration !== monitorStatusGeneration || !characterResponseMatches(response)) return;
             if (requestedPreviewStatusVersion === previewStatusVersion && response.monitor_running === true && typeof response.gameDetected === 'boolean') {
                 trackingFavicon.setDetection(response.gameDetected, response.steamOverlay);
             }
@@ -1671,7 +1727,7 @@ function intervall(){
                     if(last_msg == text_active[7] && text_active[7].indexOf("-") == -1){
                         if($(".notif_notReady").length != 0){
                            
-                            notify_b64 = response["notif_base64"].toString();
+                            const notify_b64 = response["notif_base64"].toString();
                          
                             notif_global = notify_b64;
                             let size = response["size_notification"];
@@ -1752,10 +1808,12 @@ function intervall(){
             }
             trackingEventsReplaying = false;
             syncGameClosedNotice(true);
-        }, error:function(){
-            console.log("error");
-            clearInterval(runApp);
-            window.close();
+        }, error:function(xhr){
+            // A missed poll is recoverable. Keep the event cursor unchanged
+            // and let the independent status check handle disconnection.
+            if (pollGeneration !== monitorStatusGeneration) return;
+            if (xhr && (xhr.status === 403 || xhr.status === 423)) window.location.reload();
+            else refreshMonitorStatus();
         }, complete:function(){ trackingPollInFlight = false; }
     })
 
@@ -1808,7 +1866,13 @@ function renderCaptureCaption(card) {
     else if (card.dataset.captureSteamName) {
         parts.push(card.dataset.captureMode === 'Arena' ? card.dataset.captureSteamName : appT('steam_profile', 'Profil Steam') + ' : ' + card.dataset.captureSteamName);
     }
-    title.textContent = parts.join(' · ');
+    title.textContent = parts[0];
+    if (result) {
+        const outcome = document.createElement('i');
+        outcome.textContent = parts[1];
+        title.append(' · ', outcome);
+    }
+    if (parts.length > (result ? 2 : 1)) title.append(' · ', parts.at(-1));
     card.querySelectorAll('.capture-duration-label').forEach(function(label) {
         label.textContent = appT('time', 'Temps');
     });
@@ -1818,6 +1882,12 @@ function captureSteamName(names, id) {
     return typeof names[id] === 'string' ? names[id].trim() : '';
 }
 function rememberCaptureCaption(card, mode, resultClass, opponent, steamName) {
+    if (!card.classList.contains('capture-viewer-card')) {
+        card.tabIndex = 0;
+        card.setAttribute('role', 'button');
+    }
+    const image = card.querySelector('img');
+    if (image) { image.alt = ''; image.decoding = 'async'; }
     card.dataset.captureCaption = '1';
     card.dataset.captureMode = mode;
     card.dataset.captureResult = captureResultKey(resultClass);
@@ -1880,9 +1950,14 @@ function getCapture(result, Time){
     $.ajax({
         url: "/capture",
         type :"GET",
+        timeout:20000,
         contentType: "application/json"
         , success: function(response){
             if (generation !== captureFilterGeneration || !characterResponseMatches(response) || !captureOwnerMatches(response, 'current')) return;
+            if (response?.request !== 'success' || typeof response.datas !== 'string' || !response.datas) {
+                showCaptureRetry(reloadFilteredCaptures);
+                return;
+            }
           $(".chart-container").show();
           launchChart(mode_chart, 1);
           window.dispatchEvent(new CustomEvent('tracker-stats-updated'));
@@ -1908,9 +1983,7 @@ function getCapture(result, Time){
             if(window.trackerDataScope.get() === 'current' &&
                (status_capture == class_text || status_capture == null || status_capture == "") &&
                ($('#capture_mode').val() === 'all' || $('#capture_mode').val() === response.mode)){
-                if($(".para_capture").length == 1){
-                    $(".no_capture").remove();
-                }
+                $('.capture-scroll .no_capture').hide();
                 if (!Number.isSafeInteger(last_id_find) || last_id_find <= 0) {
                     reloadFilteredCaptures();
                     return;
@@ -1926,8 +1999,13 @@ function getCapture(result, Time){
                 
             }
            
-        }, error:function(){
-            window.close();
+        }, error:function(xhr){
+            if (generation !== captureFilterGeneration) return;
+            if (xhr && (xhr.status === 403 || xhr.status === 423)) { window.location.reload(); return; }
+            if (xhr && xhr.status === 0) refreshMonitorStatus();
+            // A live notification can outlast the in-memory image. Keep the
+            // journal and visible list available while offering a fresh read.
+            showCaptureRetry(reloadFilteredCaptures);
         }
     })
 
@@ -1958,21 +2036,40 @@ document.getElementById('sidebar_peers')?.closest('.sidebar-summary-row')?.remov
 // Profile legend and live summary are shared by all browser tabs.
 let sidebarSession = null;
 function renderSessionSummary(data) {
+    const previous = sidebarSession?.last;
     if (data) sidebarSession = data;
     const label = document.getElementById('sidebar_last_combat');
     if (!label) return;
     const last = sidebarSession && sidebarSession.last;
     if (!last) {
-        label.textContent = appT('last_combat_empty', 'Aucun combat enregistré.');
+        const empty = appT('last_combat_empty', 'Aucun combat enregistré.');
+        if (label.textContent !== empty) label.textContent = empty;
         return;
     }
+    // Keep keyboard focus on the opponent link between polls. A language
+    // change calls this function without data to refresh the labels.
+    if (data && previous && ['result', 'mode', 'opponent', 'opponent_source', 'opponent_id']
+        .every(key => previous[key] === last[key])) return;
     const outcomes = {
         victory: appT('victory', 'Victoire'), defeat: appT('defeat', 'Défaite'),
         draw: appT('draw', 'Égalité'), no_result: appT('no_result', 'Sans résultat'),
         connection_error: appT('session_connection_error', 'Erreur de connexion')
     };
-    label.textContent = [outcomes[last.result] || outcomes.no_result, statsModeLabel(last.mode)].filter(Boolean).join(' · ');
+    const outcome = document.createElement('span');
+    outcome.className = 'sidebar-last-outcome';
+    outcome.dataset.result = Object.hasOwn(outcomes, last.result) ? last.result : 'no_result';
+    outcome.textContent = outcomes[outcome.dataset.result];
+    label.replaceChildren(outcome);
+    const mode = statsModeLabel(last.mode);
+    if (mode) {
+        const modeLabel = document.createElement('span');
+        modeLabel.textContent = mode;
+        label.append(modeLabel);
+    }
     if (typeof last.opponent === 'string' && last.opponent.trim()) {
+        const player = document.createElement('span');
+        player.className = 'sidebar-last-player';
+        player.textContent = appT('opponent', 'Adversaire');
         const opponent = document.createElement('button');
         opponent.type = 'button';
         opponent.className = 'encounter-player-link';
@@ -1981,7 +2078,8 @@ function renderSessionSummary(data) {
             event.stopPropagation();
             if (window.openEncounteredPlayer) window.openEncounteredPlayer(last.opponent, last.opponent_source || '', last.opponent_id || '');
         });
-        label.append(document.createTextNode(' · '), opponent);
+        player.append(opponent);
+        label.append(player);
     }
 }
 function renderProfileLegend(value) {
@@ -2169,33 +2267,74 @@ function renderSidebar() {
     }
     mode.textContent = detected_stats_mode ? statsModeLabel(detected_stats_mode) : appT('unknown_mode', 'Mode non déterminé');
 }
+const sidebarToggle = document.getElementById('sidebar_toggle');
+sidebarToggle.replaceChildren(); // Remove the edge handle in cached templates.
+if (!sidebarToggle.closest('.app-header')) document.querySelector('.app-header .main-menu').after(sidebarToggle);
+function updateSidebarToggle() {
+    const label = appT(sidebarToggle.dataset.i18nAria, sidebarToggle.dataset.i18nAriaFr);
+    sidebarToggle.setAttribute('aria-label', label);
+    sidebarToggle.title = label;
+}
 function setSidebarOpen(open, persist = true) {
     document.body.classList.toggle('profile-sidebar-open', open);
-    const button = document.getElementById('sidebar_toggle');
-    button.setAttribute('aria-expanded', String(open));
-    button.dataset.i18nAria = open ? 'sidebar_close' : 'sidebar_open';
-    button.dataset.i18nAriaFr = open ? 'Fermer le panneau de profil' : 'Ouvrir le panneau de profil';
-    button.setAttribute('aria-label', appT(button.dataset.i18nAria, button.dataset.i18nAriaFr));
+    sidebarToggle.setAttribute('aria-expanded', String(open));
+    sidebarToggle.dataset.i18nAria = open ? 'sidebar_close' : 'sidebar_open';
+    sidebarToggle.dataset.i18nAriaFr = open ? 'Fermer le panneau de profil' : 'Ouvrir le panneau de profil';
+    updateSidebarToggle();
     if (persist) { try { localStorage.setItem('trackerProfileSidebarOpen', open ? '1' : '0'); } catch (_) {} }
-    if (myChart && typeof myChart.resize === 'function') setTimeout(() => myChart.resize(), 670);
+    if (myChart) setTimeout(() => myChart?.resize?.(), 670);
 }
-let initialSidebarOpen = !window.matchMedia('(max-width: 760px)').matches;
+// Body dimensions include the interface scale, unlike window.innerWidth.
+function needsProfileOverlay() {
+    return document.body.clientWidth < 920;
+}
+let initialSidebarOpen = !needsProfileOverlay();
 try {
     const preference = localStorage.getItem('trackerProfileSidebarOpen');
     if (preference !== null) initialSidebarOpen = preference !== '0';
 } catch (_) {}
-setSidebarOpen(initialSidebarOpen);
+document.body.classList.toggle('profile-overlay', needsProfileOverlay());
+setSidebarOpen(initialSidebarOpen, false);
 document.documentElement.classList.remove('sidebar-start-closed');
-document.getElementById('sidebar_toggle').addEventListener('click', function() {
+// Temporarily uncover the selected page without changing the saved preference.
+let restoreDockedProfile = false;
+function uncoverActivePage() {
+    if (needsProfileOverlay() && document.querySelector('.main-menu li.active:not(#start)') &&
+        document.body.classList.contains('profile-sidebar-open')) {
+        restoreDockedProfile = true;
+        setSidebarOpen(false, false);
+    }
+}
+document.querySelector('.main-menu').addEventListener('click', () => queueMicrotask(uncoverActivePage));
+function adaptProfileLayout() {
+    const overlay = needsProfileOverlay();
+    if (overlay === document.body.classList.contains('profile-overlay')) return;
+    document.body.classList.toggle('profile-overlay', overlay);
+    if (overlay) uncoverActivePage();
+    else if (restoreDockedProfile) {
+        restoreDockedProfile = false;
+        setSidebarOpen(true, false);
+    }
+}
+if (window.ResizeObserver) new ResizeObserver(adaptProfileLayout).observe(document.body);
+else window.addEventListener('resize', adaptProfileLayout);
+sidebarToggle.addEventListener('click', function() {
+    restoreDockedProfile = false;
     setSidebarOpen(!document.body.classList.contains('profile-sidebar-open'));
 });
+document.addEventListener('keydown', function(event) {
+    if (event.key !== 'Escape' || event.defaultPrevented || !document.body.matches('.profile-overlay.profile-sidebar-open')) return;
+    if (document.querySelector('dialog[open], .capture-viewer-overlay:not([hidden])') || event.target.closest?.('input,select,textarea')) return;
+    sidebarToggle.click();
+    sidebarToggle.focus();
+});
 document.addEventListener('ui-language-change', function() {
+    Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
     renderSidebar();
     renderMonitorStatus();
     translateGameStatusNotices();
     renderSessionSummary();
-    const button = document.getElementById('sidebar_toggle');
-    button.setAttribute('aria-label', appT(button.dataset.i18nAria, button.dataset.i18nAriaFr));
+    updateSidebarToggle();
     if (!document.getElementById('stats_panel').hidden && typeof mode_chart !== 'undefined') launchChart(mode_chart, mode_window);
 });
 function closeStatistics() {
@@ -2297,23 +2436,17 @@ $("#menu_button_captures").click(function(){
 
     if(menu_capture == true){
         $(this).removeClass("active");
-        $(".cadre").css("height","97.5%");
             $(".capture-toolbar").hide();
         if($(".profile-card").hasClass("hide")){
             $(".profile-card").removeClass("hide");
         }
-        $(".up_capture .min_up").text("/\\");
-        $(".up_capture .sub_up").attr("style","clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 70%, 0 100%);");
-        $(".up_capture .min_up").attr("style","clip-path: polygon(10% 5%, 90% 5%, 90% 90%, 50% 59%, 10% 90%);")
         if($(".para_capture").length == 0){
             $(".no_capture").hide();
         }
       
-        up_capture = false;
-        $('.up_capture').removeClass('capture-expanded');
         menu_capture = false;
     } else {
-        if($(".para_capture").length == 0){
+        if(!$(".capture-scroll .para_capture, .capture-load-error, .next_captures_loader").length){
             $(".no_capture").show();
         }
         if($("#menu_button_multi").hasClass("active")){
@@ -2324,8 +2457,6 @@ $("#menu_button_captures").click(function(){
         }
         $(".capture-toolbar").css('display', 'flex');
         $(this).addClass("active");
-        $(".cadre").css("height","60%");
-        $(".captures-panel").css("height","calc(40% - 20px)");
         menu_capture = true
        
     }
@@ -2467,7 +2598,7 @@ function showCaptureViewer(index) {
     $('.capture-viewer-card').remove();
     $('.capture_absolute_launch').removeClass('capture_absolute_launch');
     const card = $(cards[index]);
-    const copy = card.clone().addClass('capture-viewer-card').removeClass('add_para capture_absolute_launch');
+    const copy = card.clone().addClass('capture-viewer-card').removeClass('add_para capture_absolute_launch').removeAttr('role tabindex');
     $('#capture_viewer_overlay .capture-viewer-content').append(copy);
     card.addClass('capture_absolute_launch');
     $('.capture-viewer-prev').prop('disabled', index === 0);
@@ -2475,12 +2606,15 @@ function showCaptureViewer(index) {
 }
 
 function closeCaptureViewer() {
+    const source = document.querySelector('.capture-scroll .capture_absolute_launch');
+    const returnFocus = document.activeElement?.closest('.capture-viewer-content');
     $('#capture_viewer_overlay').prop('hidden', true);
     $('.capture-viewer-card').remove();
     $('.capture_absolute_launch').removeClass('capture_absolute_launch');
     captureViewerIndex = -1;
     captureViewerPlayer = null;
     captureViewerContext = null;
+    if (source && returnFocus) source.focus({preventScroll:true});
 }
 
 // Reuse the capture viewer with a player's complete, image-free reference
@@ -2513,6 +2647,11 @@ window.addEventListener('tracker-stats-identity-invalid', function () {
     if (captureViewerContext) closeCaptureViewer();
 });
 
+$(document).on('keydown', '.captures-panel .para_capture', function(event) {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    if (!event.repeat) this.click();
+});
 $(document).on('click', '.captures-panel .para_capture', function() {
     const index = visibleCaptureCards().indexOf(this);
     if (index < 0 || !ensureCaptureViewer()) return;
@@ -2543,45 +2682,99 @@ $(document).on('keydown', function(event) {
 
 
 
-var up_capture = false;
-$(".up_capture").click(function(){
-
-    if(up_capture == true){
-        $(".up_capture .min_up").text("/\\");
-        $(".up_capture .sub_up").attr("style","clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 70%, 0 100%);");
-        $(".up_capture .min_up").attr("style","clip-path: polygon(10% 5%, 90% 5%, 90% 90%, 50% 59%, 10% 90%);")
-        $(".cadre").css("height","60%");
-        $(".captures-panel").css("height","calc(40% - 20px)");
-        up_capture = false;
-    } else {
-        $(".up_capture .min_up").text("\\/");
-        $(".up_capture .sub_up").attr("style","clip-path: polygon(0 0, 100% 0, 100% 70%, 50% 100%, 0 70%);");
-        $(".up_capture .min_up").attr("style","clip-path: polygon(10% 5%, 90% 5%, 90% 70%, 50% 90%, 10% 70%);")
-        $(".cadre").css("height","10%");
-        $(".captures-panel").css("height","calc(90% - 20px)");
-        up_capture = true
+// Reuse the filters and scroll container, including those in cached pages.
+(function initGallery() {
+    const toolbar = captureContainer.querySelector('.capture-toolbar');
+    const list = captureContainer.querySelector('.capture-scroll');
+    const heading = document.createElement('div');
+    heading.className = 'gallery-heading';
+    heading.innerHTML = '<h2></h2><span></span>';
+    toolbar.prepend(heading);
+    const tools = document.createElement('div');
+    tools.className = 'gallery-tools';
+    tools.innerHTML = `
+        <button type="button" class="gallery-density" aria-pressed="false">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h4v4H3zm7 0h4v4h-4zm7 0h4v4h-4zM3 10h4v4H3zm7 0h4v4h-4zm7 0h4v4h-4zM3 17h4v4H3zm7 0h4v4h-4zm7 0h4v4h-4z"/></svg>
+        </button>
+        <button type="button" class="gallery-split" aria-pressed="false">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2.5" y="3.5" width="19" height="17" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3 13h18v2H3z"/></svg>
+        </button>`;
+    toolbar.querySelector('.up_capture')?.remove();
+    toolbar.append(tools);
+    const density = tools.querySelector('.gallery-density');
+    const split = tools.querySelector('.gallery-split');
+    function translateGallery() {
+        heading.querySelector('h2').textContent = document.getElementById('menu_button_captures').textContent.trim();
+        density.title = appT('gallery_compact', 'Grille compacte');
+        split.title = appT('gallery_split', 'Vue partagée avec le suivi');
+        for (const button of [density, split]) button.setAttribute('aria-label', button.title);
     }
-    $(this).toggleClass('capture-expanded', up_capture);
-
-});
+    function countCaptures() {
+        const count = list.querySelectorAll('.para_capture').length;
+        heading.querySelector('span').textContent = count + (count >= 50 && scroll_request === false ? '+' : '');
+    }
+    function changeLayout(button, className) {
+        const top = list.getBoundingClientRect().top;
+        const anchor = [...list.querySelectorAll('.para_capture')].find(card => card.getBoundingClientRect().bottom > top + 8);
+        button.setAttribute('aria-pressed', String(captureContainer.classList.toggle(className)));
+        if (anchor && list.scrollTop) list.scrollTop += anchor.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    }
+    density.onclick = () => changeLayout(density, 'gallery-compact');
+    split.onclick = () => changeLayout(split, 'gallery-shared');
+    document.addEventListener('ui-language-change', translateGallery);
+    translateGallery();
+    countCaptures();
+    new MutationObserver(countCaptures).observe(list, {childList:true});
+})();
 var firstInit = false;
 var size_notify = [];
 var notif_global = "";
 let initIdentityRetries = 0;
+function showInitializationRetry() {
+    const splash = document.querySelector('.sprit');
+    if (!splash || firstInit) return;
+    const panel = document.createElement('div');
+    panel.className = 'startup-retry';
+    const message = document.createElement('p');
+    message.setAttribute('role', 'alert');
+    message.textContent = appT('initialization_failed', 'L’initialisation des données a échoué. Consultez le journal des erreurs s’il est disponible.');
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.textContent = appT('online_steam_retry', 'Réessayer');
+    retry.addEventListener('click', () => {
+        retry.disabled = true;
+        initIdentityRetries = 0;
+        init();
+    });
+    panel.append(message, retry);
+    splash.querySelector('.startup-retry')?.remove();
+    splash.querySelector('.main')?.setAttribute('hidden', '');
+    splash.appendChild(panel);
+    if (!document.querySelector('dialog[open]')) retry.focus();
+}
 function init(){
     const captureGenerationAtInit = captureFilterGeneration;
+    const monitorAtInit = monitorStatusGeneration;
     const scopeAtInit = window.trackerDataScope.get();
     $.ajax({
         url: "/init",
         type :"GET",
+        timeout:20000,
         data: {scope: scopeAtInit},
         contentType: "application/json"
         , success: function(response){
+            if (!response || !Array.isArray(response.user) || !Array.isArray(response.settings) ||
+                !Array.isArray(response.captures?.[0])) {
+                showInitializationRetry();
+                return;
+            }
             if (!characterResponseMatches(response)) {
                 if (initIdentityRetries++ < 3) window.setTimeout(init, 250);
+                else showInitializationRetry();
                 return;
             }
             initIdentityRetries = 0;
+            document.querySelector('.startup-retry')?.remove();
             let size = response["size_notification"];
             size_notify = size;
             
@@ -2637,16 +2830,16 @@ function init(){
             $(".gameExit_count").not('#stats_panel .gameExit_count').text(gameExit);
             $(".userLvl_count").text(userLvl);
             if (window.updateSidebarProfile) window.updateSidebarProfile(user[1], userLvl, response.development_build);
-            if(autoStart == "true"){
-                $(".auto_start span").addClass("hide");
-                $(".auto_start span[auto_start=true]").removeClass("hide");
-                setTimeout(function() {
-                    $("#start").click();
+            renderAutoStart(autoStart === 'true');
+            if(autoStart === 'true'){
+                if (!firstInit) setTimeout(function() {
+                    // This is a toggle. A restored session or a manual action
+                    // in the meantime must never be turned into a stop.
+                    const start = document.getElementById('start');
+                    if (start_ready && !trackerDisconnected && monitorStatusGeneration === monitorAtInit &&
+                        start && !start.classList.contains('active')) start.click();
                 }, 500);
                
-            } else {
-                $(".auto_start span").addClass("hide");
-                $(".auto_start span[auto_start=false]").removeClass("hide");
             }
             
             if (user[1] != ''){
@@ -2678,49 +2871,10 @@ function init(){
         
                 launchLanguages(langue_select);
 
-                if($(".no_capture").length == 1 && response["captures"].length != 0){
-                    // $(".no_capture").remove();
-                } 
-                  
-             
-                if (captureGenerationAtInit === captureFilterGeneration && Object.prototype.hasOwnProperty.call(response, 'capture_owner')) {
-                    captureDisplayedOwner = response.capture_owner;
-                    if (!captureOwnerMatches(response, scopeAtInit)) window.setTimeout(reloadFilteredCaptures, 250);
-                }
-                for(let i = 0; captureGenerationAtInit === captureFilterGeneration && captureOwnerMatches(response, scopeAtInit) && i < response["captures"][0].length;i++){
-
-                    let victory_cp = response["captures"][0][i][2];
-                    let defeat_cp = response["captures"][0][i][3];
-                    let egality_cp = response["captures"][0][i][4];
-                    
-                    let result = "";
-                    let class_text = "";
-                
-                    
-                        if(victory_cp == 1){
-                            result = appT('victory', 'Victoire')
-                            class_text = "victory_text";
-                        }
-                        if(defeat_cp == 1){
-                            result = appT('defeat', 'Défaite')
-                            class_text = "defeat_text";
-                        }
-                        if(egality_cp == 1){
-                            result = appT('draw', 'Égalité')
-                            class_text = "egality_text";
-                        }
-                        if (response["captures"][0][i][7] !== "Arena") result = (response['captures'][0][i][7] === 'Defense' ? appT('defense', 'Monde envahi') : appT('invasion', 'Invasions')) + " · " + result;
-                        if (response["captures"][0][i][1]) result += " · " + $('<span>').text(response["captures"][0][i][1]).html();
-                        let date_select = response["captures"][0][i][6];
-
-                        let Time = response["captures"][0][i][5];
-                        let base64 = response["captures"][0][i][8];
-                        let capture_ID = response["captures"][0][i][0] ;
-                        if (captureCardExists(capture_ID)) continue;
-                        const card = $("<div class='para_capture "+class_text+"'><span><b>"+result+"</b><br> <em class='capture-duration-label' style='font-style:normal'></em>: "+captureDuration(Time)+"</span><div class='img'><img src='data:image/jpg;base64,"+base64+"'/> </div><div class='posted'>"+capture_ID+"</div><div class='datePosted'>"+date_select+"</div></div>");
-                        rememberCaptureCaption(card[0], response['captures'][0][i][7], class_text, response['captures'][0][i][1], captureSteamName(response.steam_names, capture_ID));
-                        $(".capture-scroll").prepend(card);
-                    
+                if (captureGenerationAtInit === captureFilterGeneration) {
+                    if (Object.prototype.hasOwnProperty.call(response, 'capture_owner')) captureDisplayedOwner = response.capture_owner;
+                    if (captureOwnerMatches(response, scopeAtInit)) appendSavedCaptures(response.captures[0], response.steam_names);
+                    else window.setTimeout(reloadFilteredCaptures, 250);
                 }
                 loaderInit();
                 
@@ -2737,96 +2891,80 @@ function init(){
                 return;
             }
             window.trackerSidebarStartup?.ready('profile');
-            console.log("error")
+            showInitializationRetry();
         }
     })
 
 }
 var scroll_request = false;
-$('.capture-scroll').on('scroll', function() {
+function appendSavedCaptures(rows, steamNames, filter) {
+    const list = document.querySelector('.capture-scroll');
+    const existing = new Set(Array.from(list.querySelectorAll('.para_capture .posted'), node => node.textContent.trim()));
+    const cards = document.createDocumentFragment();
+    for (let i = rows.length - 1; i >= 0; --i) {
+        const row = rows[i];
+        if (!Array.isArray(row) || row.length < 9 || existing.has(String(row[0]))) continue;
+        const result = row[4] == 1 ? 'egality_text' : row[3] == 1 ? 'defeat_text' : row[2] == 1 ? 'victory_text' : '';
+        if (filter && filter !== result) continue;
+        existing.add(String(row[0]));
+        const card = $('<div>').addClass('para_capture').addClass(result);
+        const caption = $('<span>').append($('<b>'), $('<br>'), document.createTextNode(' '),
+            $('<em>').addClass('capture-duration-label').css('font-style', 'normal'),
+            document.createTextNode(': ' + captureDuration(row[5])));
+        card.append(caption, $('<div>').addClass('img').append($('<img>').attr('src', 'data:image/jpg;base64,' + row[8])),
+            $('<div>').addClass('posted').text(row[0]), $('<div>').addClass('datePosted').text(row[6]));
+        rememberCaptureCaption(card[0], row[7], result, row[1], captureSteamName(steamNames, row[0]));
+        cards.appendChild(card[0]);
+    }
+    list.appendChild(cards);
+}
 
-    if($('#capture_mode').val() !== 'all') return;
-    if($(this).scrollTop() + $(this).innerHeight() + 100 >= $(this)[0].scrollHeight && scroll_request == false && $(".para_capture").length >= 50) {
-   
-        scroll_request = true;
-        const generation = captureFilterGeneration;
-        $(".capture-scroll").append("<div class='next_captures_loader'><span></span><span></span><span></span></div>");
-        const before = Number($('.capture-scroll .para_capture .posted').last().text());
-        const params = window.trackerDataScope.supported()
-            ? {scope:window.trackerDataScope.get(), before:before} : {};
-        if (window.trackerDataScope.supported() && (!Number.isSafeInteger(before) || before <= 0)) {
-            $(".captures-panel .next_captures_loader").remove();
-            scroll_request = null;
-            return;
-        }
-        const requestedScope = window.trackerDataScope.get();
-        $.get("/nextCaptures", params, function(response){
+function showCaptureRetry(retry) {
+    $('.capture-scroll .capture-load-error, .capture-scroll .next_captures_loader').remove();
+    const message = $('<div>').addClass('capture-load-error').attr('role', 'status');
+    const label = $('<span>').attr('data-i18n', 'history_action_error').text(appT('history_action_error', 'L’opération a échoué. Réessayez.'));
+    const button = $('<button type="button">').attr('data-i18n', 'online_steam_retry').text(appT('online_steam_retry', 'Réessayer'));
+    button.one('click', function() { message.remove(); retry(); });
+    $('.capture-scroll').append(message.append(label, button));
+}
+
+function loadNextCaptures() {
+    if (scroll_request !== false || $('#capture_mode').val() !== 'all' || status_capture) return;
+    const generation = captureFilterGeneration;
+    const requestedScope = window.trackerDataScope.get();
+    const before = Number($('.capture-scroll .para_capture .posted').last().text());
+    const scoped = window.trackerDataScope.supported();
+    if (scoped && (!Number.isSafeInteger(before) || before <= 0)) {
+        scroll_request = null;
+        return;
+    }
+    scroll_request = true;
+    $('.capture-scroll').append("<div class='next_captures_loader'><span></span><span></span><span></span></div>");
+    function failed() {
+        if (generation !== captureFilterGeneration) return;
+        // Don't retry on every scroll event while the local server is down.
+        scroll_request = null;
+        showCaptureRetry(function() {
             if (generation !== captureFilterGeneration) return;
-            if (!captureOwnerMatches(response, requestedScope)) {
-                reloadFilteredCaptures();
-                return;
-            }
-            if(response["request"] == "success"){
-                const rows = response["captures"][0];
-                if (!rows.length) {
-                    $(".captures-panel .next_captures_loader").remove();
-                    scroll_request = null;
-                    return;
-                }
-                array_capture = response["captures"][0].reverse();
-                for(let i = 0; i < response["captures"][0].length;i++){
-
-                    let victory_cp = array_capture[i][2];
-                    let defeat_cp = array_capture[i][3];
-                    let egality_cp = array_capture[i][4];
-                    
-                    let result = "";
-                    let class_text = "";
-                
-                    
-                        if(victory_cp == 1){
-                            result = appT('victory', 'Victoire')
-                            class_text = "victory_text";
-                        }
-                        if(defeat_cp == 1){
-                            result = appT('defeat', 'Défaite')
-                            class_text = "defeat_text";
-                        }
-                        if(egality_cp == 1){
-                            result = appT('draw', 'Égalité')
-                            class_text = "egality_text";
-                        }
-                        if (array_capture[i][7] !== "Arena") result = (array_capture[i][7] === 'Defense' ? appT('defense', 'Monde envahi') : appT('invasion', 'Invasions')) + " · " + result;
-                        if (array_capture[i][1]) result += " · " + $('<span>').text(array_capture[i][1]).html();
-                        let date_select = array_capture[i][6];
-
-                        let Time = array_capture[i][5];
-                        let base64 = array_capture[i][8];
-                        let capture_ID = array_capture[i][0] ;
-                        if (captureCardExists(capture_ID)) continue;
-                        const card = $("<div class='para_capture "+class_text+"'><span><b>"+result+"</b><br> <em class='capture-duration-label' style='font-style:normal'></em>: "+captureDuration(Time)+"</span><div class='img'><img src='data:image/jpg;base64,"+base64+"'/> </div><div class='posted'>"+capture_ID+"</div><div class='datePosted'>"+date_select+"</div></div>");
-                        rememberCaptureCaption(card[0], array_capture[i][7], class_text, array_capture[i][1], captureSteamName(response.steam_names, capture_ID));
-                        $(".capture-scroll").append(card);
-                       
-                        
-                }
-                $(".captures-panel .next_captures_loader").remove();
-                if(rows.length < 50){
-                    scroll_request = null;
-                } else {
-                    scroll_request = false;
-                }
-                
-            }
-         
-
-        }).fail(function() {
-            if (generation !== captureFilterGeneration) return;
-            $(".captures-panel .next_captures_loader").remove();
             scroll_request = false;
+            loadNextCaptures();
         });
     }
-})
+    $.ajax({url:'/nextCaptures', timeout:20000, data:scoped ? {scope:requestedScope, before:before} : {}}).done(function(response) {
+        if (generation !== captureFilterGeneration) return;
+        if (response?.request !== 'success' || !Array.isArray(response.captures?.[0])) return failed();
+        if (!captureOwnerMatches(response, requestedScope)) return reloadFilteredCaptures();
+        const rows = response.captures[0];
+        $('.capture-scroll .next_captures_loader').remove();
+        appendSavedCaptures(rows, response.steam_names);
+        scroll_request = rows.length < 50 ? null : false;
+    }).fail(failed);
+}
+
+$('.capture-scroll').on('scroll', function() {
+    if (this.scrollTop + this.clientHeight + 100 >= this.scrollHeight &&
+        this.querySelectorAll('.para_capture').length >= 50) loadNextCaptures();
+});
 
 $(".contente_header_settings .btn_menu_settings").click(function(e){
 
@@ -2911,7 +3049,7 @@ $("input[type=text]#pseudo").keyup(function () {
 var runUser = setInterval(intervall_user, 3000);
 clearInterval(runUser);
 var preview_img_profil = false;
-runUserFor = "";
+let runUserFor = "";
 function intervall_user(){
 
     $.ajax({
@@ -3026,31 +3164,42 @@ $("#changeLvl").click(function(){
    
 });
 
-counteur_loader = 22;
-$('.load_fire').css("background-image", "url('/static/split1.png')");
-centent_size = $('.load_fire').width();
-unite_size = centent_size / counteur_loader;
+$('.load_fire').css("background-image", "url('/static/split1.png')")
+    .css("left", function() { return $(this).width() * 21 / 22 + "px"; });
 
-for(let i=0; i< counteur_loader; i++){
-   
-        $('.load_fire').css("left", unite_size * i+"px");
-    setTimeout(() => {
-    }, 2000);
 
+
+// Keep the last confirmed value visible, including on cached templates.
+function renderAutoStart(value) {
+    const control = $('.auto_start');
+    control.find('span[auto_start]').addClass('hide').filter('[auto_start="' + value + '"]').removeClass('hide');
+    const next = control.find('span[auto_start].hide').text().trim();
+    control.find('button').attr('aria-label', appT('auto_tracker_start', 'Démarrer le suivi à l’ouverture du tracker') + ' · ' + next);
 }
-
-
-
-$(".auto_start button").click(function(){
-    
-    let div_hide = $(".auto_start span.hide");
-    $(".auto_start span:not(.hide)").addClass("hide");
-    div_hide.removeClass("hide");
-    let selected = $(".auto_start span:not(.hide)").attr("auto_start");
-    $.post("/autoStart", {"auto_start": selected},function(response){
-
-    }); 
-
+document.addEventListener('ui-language-change', function() {
+    renderAutoStart($('.auto_start span[auto_start]:not(.hide)').attr('auto_start') === 'true');
+});
+$('.auto_start button').on('click', function() {
+    const control = $(this).closest('.auto_start');
+    const buttons = control.find('button');
+    if (buttons.is(':disabled')) return;
+    const enabled = control.find('span[auto_start]:not(.hide)').attr('auto_start') !== 'true';
+    let status = control.find('.auto-start-status')[0];
+    if (!status) {
+        status = $('<p class="auto-start-status" role="status">').appendTo(control)[0];
+    }
+    window.uiSetStatus(status);
+    buttons.prop('disabled', true);
+    function failed() {
+        window.uiSetStatus(status, 'auto_game_start_error', 'Impossible d’enregistrer ce réglage.');
+    }
+    $.ajax({url:'/autoStart', type:'POST', data:{auto_start:String(enabled)}, timeout:10000})
+        .done(function(response) {
+            if (response?.request === 'success') renderAutoStart(enabled);
+            else failed();
+        })
+        .fail(failed)
+        .always(function() { buttons.prop('disabled', false); });
 });
 
 
@@ -3093,9 +3242,11 @@ function reloadFilteredCaptures() {
     $('.capture-scroll .no_capture').hide();
     $('.capture-scroll').scrollTop(0).append("<div class='next_captures_loader'><span></span><span></span><span></span></div>");
     scroll_request = true;
-    captureFilterRequest = paged
-        ? $.get('/nextCaptures', {page:1, scope:requestedScope})
-        : $.get('/allCaptures', {mode:$('#capture_mode').val(), scope:requestedScope});
+    captureFilterRequest = $.ajax({
+        url:paged ? '/nextCaptures' : '/allCaptures',
+        data:paged ? {page:1, scope:requestedScope} : {mode:$('#capture_mode').val(), scope:requestedScope},
+        timeout:20000
+    });
     captureFilterRequest
         .done(function(response) {
             if (generation !== captureFilterGeneration) return;
@@ -3103,37 +3254,22 @@ function reloadFilteredCaptures() {
                 if (captureMismatchRetries++ < 3) window.setTimeout(reloadFilteredCaptures, 250);
                 return;
             }
-            if (response.request !== 'success' || !Array.isArray(response.captures)) return;
+            if (response?.request !== 'success' || !Array.isArray(response.captures) ||
+                (paged && !Array.isArray(response.captures[0]))) return;
             captureMismatchRetries = 0;
             loaded = true;
             if (Object.prototype.hasOwnProperty.call(response, 'capture_owner')) captureDisplayedOwner = response.capture_owner;
             const result = response.captures;
-            const captures = paged ? (Array.isArray(result[0]) ? result[0] : []) : result;
+            const captures = paged ? result[0] : result;
             canLoadMore = paged && captures.length === 50;
-            captures.slice().reverse().forEach(function(capture) {
-                if (captureCardExists(capture[0])) return;
-                let result = '', resultClass = '';
-                if (capture[2] == 1) { result = appT('victory', 'Victoire'); resultClass = 'victory_text'; }
-                if (capture[3] == 1) { result = appT('defeat', 'Défaite'); resultClass = 'defeat_text'; }
-                if (capture[4] == 1) { result = appT('draw', 'Égalité'); resultClass = 'egality_text'; }
-                if (status_capture && status_capture !== resultClass) return;
-                if (capture[7] !== 'Arena') result = (capture[7] === 'Defense' ? appT('defense', 'Monde envahi') : appT('invasion', 'Invasions')) + ' · ' + result;
-                if (capture[1]) result += ' · ' + capture[1];
-                const card = $('<div>').addClass('para_capture').addClass(resultClass);
-                const caption = $('<span>').append($('<b>').text(result), $('<br>'), document.createTextNode(' '), $('<em>').addClass('capture-duration-label').css('font-style', 'normal'), document.createTextNode(': ' + captureDuration(capture[5])));
-                card.append(caption, $('<div>').addClass('img').append($('<img>').attr('src', 'data:image/jpg;base64,' + capture[8])),
-                    $('<div>').addClass('posted').text(capture[0]), $('<div>').addClass('datePosted').text(capture[6]));
-                rememberCaptureCaption(card[0], capture[7], resultClass, capture[1], captureSteamName(response.steam_names, capture[0]));
-                $('.capture-scroll').append(card);
-            });
+            appendSavedCaptures(captures, response.steam_names, status_capture);
         })
         .always(function() {
             if (generation !== captureFilterGeneration) return;
             $('.capture-scroll .next_captures_loader').remove();
             if (!$('.capture-scroll .no_capture').length) $('.capture-scroll').append($('<div>').addClass('no_capture').text(interface_active[63] || 'Aucune capture disponible'));
             $('.capture-scroll .no_capture').toggle(loaded && $('.capture-scroll .para_capture').length === 0);
-            if (!loaded) $('.capture-scroll').append($('<p>').addClass('capture-load-error').attr('role', 'status')
-                .text(appT('history_action_error', 'L’opération a échoué. Réessayez.')));
+            if (!loaded) showCaptureRetry(reloadFilteredCaptures);
             // Mode/result filters return their complete result; the all/all
             // view continues to use independent, explicit page numbers.
             scroll_request = canLoadMore ? false : null;
@@ -3185,9 +3321,7 @@ window.openProfileCapture = function () {
     $(".btn_menu_settings[menu=3]").click();
     const panel = document.getElementById('profile_capture_panel');
     if (!panel || panel.hidden) $("#profile_capture_start").trigger("click");
-    if (window.matchMedia('(max-width: 760px)').matches && document.body.classList.contains('profile-sidebar-open')) {
-        setSidebarOpen(false, false);
-    }
+    uncoverActivePage();
     const start = document.getElementById('profile_capture_start');
     if (start) start.focus({preventScroll:true});
 };
@@ -3230,11 +3364,11 @@ if($("#menu_button_settings").hasClass("active")){
 }
 
 
-mode_chart = "30j";
+var mode_chart = "30j";
 // Synchronize older cached templates with the default used by the chart.
 $(".btn-chart button[mode]").removeClass("active");
 $(".btn-chart button[mode='30j']").addClass("active");
-mode_window = 1
+var mode_window = 1;
 $(document).on("click",".btn-chart button[mode]",function() {
     $(".btn-chart button").removeClass("active");
     let mode = $(this).attr("mode");
@@ -3250,6 +3384,43 @@ $(document).on("click",".btn-chart button[mode]",function() {
 var chart_loaded = false;
 var myChart = 0;
 var chart_request_version = 0;
+var statsChartColors = Object.fromEntries(['victory', 'defeat', 'draw', 'unknown'].map(key =>
+    [key, getComputedStyle(document.getElementById('stats_panel')).getPropertyValue('--stats-' + key).trim()]
+));
+
+// The line and daily bar views share the same scale, legend and hover target.
+function statsChartOptions(stacked) {
+    return {
+        responsive:true, maintainAspectRatio:false, animation:false,
+        interaction:{mode:'index', intersect:false},
+        scales:{
+            x:{stacked, grid:{display:false, drawBorder:false},
+                ticks:{color:'#c7baa3', maxRotation:0, autoSkipPadding:20}},
+            y:{stacked, beginAtZero:true, grid:{color:'rgba(220,198,150,.13)', drawBorder:false},
+                ticks:{color:'#c7baa3', precision:0, maxTicksLimit:6, padding:8}}
+        },
+        plugins:{legend:{position:'bottom', labels:{
+            color:'#e8dfcd', usePointStyle:true, pointStyle:'rectRot', boxWidth:8, boxHeight:8, padding:16
+        }}}
+    };
+}
+
+function statsLine(label, values, color) {
+    return {
+        label, data:values, borderColor:color, borderWidth:2.5,
+        cubicInterpolationMode:'monotone', fill:true,
+        pointRadius:values.length > 12 ? 0 : 3, pointHoverRadius:5, pointBackgroundColor:color,
+        backgroundColor({chart}) {
+            const area = chart.chartArea;
+            if (!area) return color;
+            const wash = chart.ctx.createLinearGradient(0, area.top, 0, area.bottom);
+            wash.addColorStop(0, color + '42');
+            wash.addColorStop(1, color + '00');
+            return wash;
+        }
+    };
+}
+
 // The initial template contains placeholders, not verified character totals.
 invalidateDisplayedStats();
 function launchChart(period, windowSize) {
@@ -3302,25 +3473,14 @@ function launchChart(period, windowSize) {
         }
         const canvas = $('<canvas id="stats_user" role="img">').attr('aria-label', appT('stats_evolution', 'Évolution des résultats'));
         container.find('.chart-canvas-container').append(canvas);
+        const datasets = [
+            statsLine(appT('victories', 'Victoires'), data.victories, statsChartColors.victory),
+            statsLine(appT('defeats', 'Défaites'), data.defeats, statsChartColors.defeat)
+        ];
+        if (chartMode === 'Arena') datasets.push(statsLine(appT('draw', 'Égalité'), data.draws, statsChartColors.draw));
         myChart = new Chart(canvas[0].getContext('2d'), {
-            type: 'line',
-            data: {labels:data.labels, datasets:[
-                {label:appT('victories', 'Victoires'), data:data.victories, borderColor:'#b7c994', backgroundColor:'#b7c994'},
-                {label:appT('defeats', 'Défaites'), data:data.defeats, borderColor:'#c77b6d', backgroundColor:'#c77b6d'},
-                {label:appT('draw', 'Égalité'), data:data.draws, borderColor:'#d9cba9', backgroundColor:'#d9cba9'}
-            ]},
-            options: {
-                responsive:true, maintainAspectRatio:false,
-                elements:{line:{borderWidth:2, tension:0.15}, point:{radius:2, hoverRadius:5}},
-                scales:{x:{grid:{color:'rgba(212,189,143,.08)'}, ticks:{color:'#d6c6a7', maxTicksLimit:8}},
-                        y:{beginAtZero:true, grid:{color:'rgba(212,189,143,.12)'}, ticks:{color:'#d6c6a7', precision:0}}},
-                plugins:{legend:{labels:{color:'#e8dfcd', boxWidth:14, filter:function(item) {
-                    return item.datasetIndex !== 2 || chartMode === 'Arena';
-                }}}}
-            }
+            type:'line', data:{labels:data.labels, datasets}, options:statsChartOptions(false)
         });
-        myChart.setDatasetVisibility(2, chartMode === 'Arena');
-        myChart.update();
         chart_loaded = true;
     }).fail(function() {
         if (version !== chart_request_version) return;
@@ -3535,7 +3695,6 @@ $(window).on('load', function() {
 // Load the online section even when the running server has cached an older template.
 (function () {
     if (document.querySelector('script[data-online-leaderboard]')) return;
-    const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = '/static/online-leaderboard.css'; document.head.appendChild(css);
     const script = document.createElement('script'); script.src = '/static/online-leaderboard.js'; script.dataset.onlineLeaderboard = '1'; document.body.appendChild(script);
 })();
 
@@ -3550,7 +3709,7 @@ $(window).on('load', function() {
     const card = document.createElement('button');
     card.type = 'button'; card.className = 'onboarding-card'; card.hidden = true;
     card.innerHTML = '<strong></strong><span></span>';
-    container.appendChild(card);
+    container.insertBefore(card, container.querySelector('.sidebar-guidance'));
     const dialog = document.createElement('dialog');
     dialog.className = 'onboarding-dialog';
     dialog.setAttribute('aria-labelledby', 'onboarding-dialog-title');
@@ -3568,12 +3727,40 @@ $(window).on('load', function() {
     const next = dialog.querySelector('.onboarding-next');
     const close = dialog.querySelector('.onboarding-close');
     const visual = dialog.querySelector('.onboarding-visual');
+    const shortcut = document.createElement('button');
+    shortcut.type = 'button'; shortcut.className = 'onboarding-shortcut';
+    visual.before(shortcut);
+    function destination() {
+        if (step === 2) return null;
+        if (!window.trackerSelectedCharacter && window.trackerCharacterPicker) {
+            return {label:t('character_select_title', 'Choisir un personnage'), open:() => window.trackerCharacterPicker.open()};
+        }
+        const menu = document.getElementById('menu_button_settings');
+        const tab = document.querySelector('.btn_menu_settings[menu="' + (step === 0 ? 3 : 7) + '"]');
+        if (!menu || !tab) return null;
+        return {
+            label:menu.textContent.trim() + (dialog.dir === 'rtl' ? ' ← ' : ' → ') + t(...headings[step]),
+            open() {
+                if (!menu.classList.contains('active')) menu.click();
+                tab.click();
+                uncoverActivePage();
+                tab.focus({preventScroll:true});
+            }
+        };
+    }
+    shortcut.addEventListener('click', function() {
+        const target = destination();
+        if (!target) return;
+        dialog.close();
+        target.open();
+    });
     function crop(selector) {
         const source = document.querySelector(selector);
         if (!source) return;
         const clone = source.cloneNode(true);
         [clone, ...clone.querySelectorAll('*')].forEach(function(node) {
             node.removeAttribute('id'); node.removeAttribute('name'); node.removeAttribute('for');
+            node.removeAttribute('tabindex');
             node.removeAttribute('data-i18n'); node.removeAttribute('data-online');
             node.removeAttribute('data-i18n-aria'); node.removeAttribute('data-i18n-title');
             if (node.matches('input')) { node.checked = false; node.value = ''; node.disabled = true; }
@@ -3585,6 +3772,9 @@ $(window).on('load', function() {
     function render() {
         const language = window.uiCurrentLanguage ? window.uiCurrentLanguage() : 'fra';
         card.dir = dialog.dir = language === 'ara' ? 'rtl' : 'ltr';
+        const target = destination();
+        shortcut.hidden = !target;
+        shortcut.textContent = target ? target.label : '';
         card.querySelector('strong').textContent = t('onboarding_title', 'Bien démarrer');
         card.querySelector('span').textContent = t('onboarding_hint', 'Découvrez comment préparer votre première capture.');
         dialog.querySelector('h3').textContent = t(headings[step][0], headings[step][1]);
@@ -3605,8 +3795,15 @@ $(window).on('load', function() {
             const start = visual.querySelector('li');
             if (start) start.textContent = text_active[0] || 'Start';
         }
+        if (dialog.open) dialog.querySelector('.onboarding-body').scrollTop = 0;
     }
-    card.addEventListener('click', function() { step = 0; render(); dialog.showModal(); close.focus(); });
+    card.addEventListener('click', function() {
+        step = 0;
+        render();
+        dialog.showModal();
+        close.focus({preventScroll:true});
+        dialog.querySelector('.onboarding-body').scrollTop = 0;
+    });
     close.addEventListener('click', function() { dialog.close(); });
     previous.addEventListener('click', function() { if (step > 0) { step--; render(); } });
     next.addEventListener('click', function() { if (step < descriptions.length - 1) { step++; render(); } else dialog.close(); });

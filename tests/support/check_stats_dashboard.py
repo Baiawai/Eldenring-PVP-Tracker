@@ -97,6 +97,7 @@ def check(page):
     assert page.locator('#stats_dashboard_rivals_section').count() == 0
     assert page.locator('.stats-dominance-rivals').count() == 0
     assert 'Résultat indéterminé' in page.locator('#stats_dashboard_outcomes_text').text_content()
+    assert page.locator('.stats-overview .stat-card--unknown strong').inner_text() == '1'
     assert page.locator('#stats_dashboard_duration_mode').text_content() == 'Durée de votre duel'
     assert page.locator('#stats_dashboard_duration_min').text_content() == '34 s'
     assert page.locator('#stats_dashboard_duration_max').text_content() == '1 min 26 s'
@@ -118,6 +119,7 @@ def check(page):
     assert page.locator('.stats-overview .ratio_count').text_content() == '—'
     assert page.locator('#stats_dashboard_dominance').is_hidden()
     assert page.locator('.arena-draw-overview').is_hidden()
+    assert page.locator('.stat-card--unknown').is_hidden()
     assert page.locator('#stats_dashboard_rivals_section').count() == 0
     assert 'Aucune capture' in page.locator('#stats_dashboard_timeline_text').text_content()
     assert page.locator('#stats_dashboard_duration_mode').text_content() == 'Durée de présence de l’envahisseur'
@@ -261,6 +263,53 @@ def check_pending_mode_tabs(page):
     assert page.locator('[data-stats-mode][aria-pressed="true"]').count() == 0
 
 
+def check_layout(page):
+    """Exercise the shipped markup and both chart views without a running tracker."""
+    template = (ROOT / 'templates/index.html').read_text(encoding='utf-8')
+    panel = template[template.index('<section id="stats_panel"'):template.index('<section class="history-panel"')]
+    page.set_content(f'<!doctype html><html lang="fr"><body>{panel}</body></html>')
+    for name in ('style.css', 'statistique.css', 'players.css', 'stats-page.css', 'app-typography.css'):
+        page.add_style_tag(path=ROOT / 'static' / name)
+    page.add_script_tag(path=ROOT / 'static/chart.min.js')
+    page.evaluate('''() => {
+        window.trackerSelectedCharacter = {id:'first'};
+        window.selected_stats_mode = 'Arena';
+        window.fetch = async () => ({ok:true, json:async () => ({
+            mode:'Arena', period:'30d', character_id:'first', sample_count:4,
+            outcomes:{victory:2,defeat:1,draw:1,unknown:0}, duration:{count:0},
+            timeline:[{date:'2026-02-01',victory:2,defeat:1,draw:1,unknown:0}]
+        })});
+    }''')
+    page.add_script_tag(path=ROOT / 'static/stats-dashboard.js')
+    page.locator('#stats_panel').evaluate('el => el.hidden = false')
+    page.wait_for_function("document.querySelector('.ratio_count').textContent === '50'")
+    assert page.locator('.stats-overview #stats_dashboard_outcomes_chart').is_visible()
+    assert page.locator('.stats-overview .stat-card--total .combats_count').inner_text() == '4'
+    assert page.locator('.stats-overview .stat-card--unknown').is_hidden()
+    for width in (360, 470, 890, 1280):
+        page.set_viewport_size({'width':width, 'height':850})
+        for selector in ('#stats_panel', '.stats-overview', '.stats-period-buttons'):
+            assert page.locator(selector).evaluate('el => el.scrollWidth <= el.clientWidth + 1'), (width, selector)
+        assert page.locator('.stats-overview').evaluate('''el => {
+            const box = el.getBoundingClientRect();
+            return [...el.querySelectorAll('.stat-card:not([hidden]) strong')].every(value => {
+                const r = value.getBoundingClientRect();
+                return r.width && r.left >= box.left && r.right <= box.right;
+            });
+        }'''), width
+    daily = page.locator('button[aria-controls="stats_daily"]')
+    daily.focus()
+    page.keyboard.press('Enter')
+    assert daily.get_attribute('aria-pressed') == 'true'
+    assert page.locator('.stats-graph').is_hidden()
+    page.wait_for_function("document.getElementById('stats_dashboard_timeline_chart').clientWidth > 0")
+    page.locator('#stats_dashboard_timeline_text summary').click()
+    assert page.locator('#stats_dashboard_timeline_text tbody td').all_text_contents()[1:] == ['2', '1', '1']
+    page.locator('button[aria-controls="stats_trends"]').click()
+    assert page.locator('.stats-graph').is_visible() and page.locator('.stats-dashboard-timeline').is_hidden()
+    assert page.locator('.stats-detail-scope').is_visible()
+
+
 if __name__ == '__main__':
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True, executable_path=str(CHROME) if CHROME.exists() else None)
@@ -270,6 +319,7 @@ if __name__ == '__main__':
             check_period_filters(page)
             check_dominance_avatar_loading(page)
             check_pending_mode_tabs(page)
+            check_layout(browser.new_page())
         finally:
             browser.close()
     print('Dashboard statistiques : filtres, sélection, graphiques et états vérifiés avec des données fictives.')

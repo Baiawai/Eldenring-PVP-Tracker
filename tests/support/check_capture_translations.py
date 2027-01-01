@@ -86,11 +86,22 @@ def check(browser, url, viewport):
 
         # The viewer copy keeps the same metadata, including its translated
         # duration and accessible labels, even with an old cached template.
-        # The last card can scroll above the fixed sidebar button at any width.
+        # The profile switch never covers the gallery or its filters.
         page.locator('.capture-scroll').evaluate('(el) => { el.scrollTop = el.scrollHeight; }')
         assert page.locator('#sidebar_toggle').evaluate(
-            '(el) => { const style = getComputedStyle(el); return style.position === "fixed" && style.bottom === "50px"; }')
-        page.locator('.capture-scroll .para_capture').last.click()
+            '''el => {
+                const button = el.getBoundingClientRect();
+                const gallery = document.querySelector('.captures-panel').getBoundingClientRect();
+                return button.right <= gallery.left || button.bottom <= gallery.top;
+            }''')
+        card = page.locator('.capture-scroll .para_capture').last
+        assert card.evaluate("""card => {
+            const image = card.querySelector('.img').getBoundingClientRect();
+            const caption = card.querySelector('span').getBoundingClientRect();
+            return image.bottom <= caption.top + 1 && card.scrollHeight <= card.clientHeight + 1;
+        }""")
+        card.focus()
+        page.keyboard.press('Enter')
         assert page.locator('#capture_viewer_overlay').is_visible()
         page.evaluate("launchLanguages('eng')")
         check_captions(page, 'eng')
@@ -98,6 +109,7 @@ def check(browser, url, viewport):
             assert page.locator(selector).get_attribute('aria-label') == page.evaluate(
                 '(key) => ELDEN_UI_PACKS.eng.modern[key]', key)
         page.locator('.capture-viewer-close').click()
+        assert card.evaluate('card => card === document.activeElement')
 
         # Result/mode filtering remains intact and does not change selection
         # or request a reload when the language changes.

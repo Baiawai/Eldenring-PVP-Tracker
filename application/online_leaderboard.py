@@ -452,6 +452,36 @@ def settings_on_connection(db, *, namespace=None):
     return bool(enabled), ident, token, bool(pending), server
 
 
+def participation_diagnostic():
+    """Inspect this installation without opening a writable DB or contacting Steam."""
+    namespace = active_namespace()
+    root = _base_url() if namespace.network_allowed else None
+    result = {'configured': bool(root), 'sync': _STATUS['state']}
+    if not namespace.network_allowed:
+        return dict(result, sync='not_configured')
+    # The settings endpoint can enable events, migrate a schema and rotate
+    # credentials. A support request must do none of those things.
+    try:
+        uri = Path(_database(namespace=namespace)).resolve().as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
+            db.execute('BEGIN')
+            enabled, ident, token, pending, server = settings_on_connection(db, namespace=namespace)
+            events, consent_url = db.execute('SELECT event_permission,server_consent_url FROM ' +
+                                            namespace.quoted('online_leaderboard') + ' WHERE id=1').fetchone()
+    except (OSError, sqlite3.Error, ValueError):
+        return result
+    unbound = not any((ident, token, server))
+    identity = ('none' if unbound else 'partial' if not all((ident, token, server)) else
+                'bound' if server == root else 'server_changed')
+    needs_consent = bool(FROZEN and unbound and consent_url != _DEFAULT_BASE_URL)
+    result.update(enabled=enabled, identity=identity, event_consent_pending=enabled and not events,
+                  server_consent_required=enabled and needs_consent,
+                  transition_blocked=needs_consent and bool(_unbound_events_pending()))
+    if pending:
+        result['sync'] = 'delete_pending'
+    return result
+
+
 def _settings(*, namespace=None, connection=None):
     namespace = _scope(namespace)
     if connection is not None:

@@ -56,3 +56,28 @@ upgrade.request.finished();
 upgrade.context.refreshMonitorStatus();
 upgrade.request.ok({request:'success', running:false, instance:'new'});
 assert.strictEqual(upgrade.reloads, 1);
+
+// An isolated slow poll must not close an open settings or consent screen.
+const slow = simulate();
+function poll(result, reason) {
+    if (reason) slow.request.error(result, reason);
+    else slow.request.ok(result);
+    slow.request.finished();
+    slow.context.refreshMonitorStatus();
+}
+const ready = {request:'success', running:false, instance:'unchanged'};
+poll(ready);
+poll({status:0}, 'timeout');
+assert.strictEqual(slow.banner, null);
+poll(ready);
+assert.strictEqual(slow.reloads, 0);
+poll({status:0}, 'timeout');
+assert.strictEqual(slow.banner, null);
+poll({status:0}, 'timeout');
+assert(slow.banner.textContent.includes('fermé ou inaccessible'));
+poll(ready);
+assert.strictEqual(slow.reloads, 1);
+
+const locked = simulate();
+locked.request.error({status:423}, 'error');
+assert.strictEqual(locked.reloads, 1);

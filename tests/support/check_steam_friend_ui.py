@@ -12,8 +12,7 @@ player = {'name':'Synthetic', 'total':0, 'victories':0, 'defeats':0, 'draws':0, 
           'steam':{'id':sid, 'name':'Synthetic'}, 'steam_friend':True,
           'categories':['steam_friend'], 'favourite':False}
 categories = [{'id':'steam_friend','builtin':True,'automatic':True,'color':'#3b8db7'},
-              {'id':'friend','builtin':True,'automatic':False,'color':'#69c37b'},
-              {'id':'rival','builtin':True,'automatic':False,'color':'#dc6a6a'}]
+              {'id':'regular','name':'Habitué','builtin':False,'automatic':False,'color':'#69c37b'}]
 posts = []
 
 with sync_playwright() as playwright:
@@ -34,7 +33,7 @@ with sync_playwright() as playwright:
             player['favourite'] = payload['favourite']
             route.fulfill(json={'request':'success'})
         elif path == '/players':
-            route.fulfill(json={'players':[player],'snapshot':'synthetic','next_offset':1,'has_more':False,
+            route.fulfill(json={'players':[player],'snapshot':'synthetic','countries':[],'next_offset':1,'has_more':False,
                                 'filtered_count':1,'count':1,'victories':0,'defeats':0,'unnamed_captures':0,
                                 'exact_match':False,'has_summoning':False,'has_steam':True})
         else:
@@ -46,6 +45,7 @@ with sync_playwright() as playwright:
     for style in ('style.css','selects.css','players.css','app-typography.css'):
         page.add_style_tag(path=str(ROOT/'static'/style))
     page.add_script_tag(path=str(ROOT/'static/jquery.js'))
+    page.add_script_tag(path=str(ROOT/'static/country.js'))
     page.evaluate("document.documentElement.lang='fr'; window.uiSetStatus = () => {}; window.appendIpCountry = () => {}")
     page.add_script_tag(path=str(ROOT/'static/players.js'))
     page.locator('#menu_button_players').evaluate('(el) => el.click()')
@@ -54,7 +54,7 @@ with sync_playwright() as playwright:
         assert page.locator('.player-category-tools').evaluate('''element => {
             const filters = document.querySelector('.players-controls').getBoundingClientRect();
             const tools = element.getBoundingClientRect();
-            const heading = document.querySelector('#players_panel .players-list-heading').getBoundingClientRect();
+            const heading = document.querySelector('#players_panel .players-column-heading').getBoundingClientRect();
             return tools.top >= filters.bottom && heading.top >= tools.bottom;
         }''')
     check_category_position()
@@ -69,12 +69,12 @@ with sync_playwright() as playwright:
     card.locator('summary').first.click()
     card.locator('.player-category-trigger').click()
     assert card.locator('.player-category-option input[value=steam_friend]').count() == 0
-    card.locator('.player-category-option:has(input[value=friend])').click()
+    card.locator('.player-category-option:has(input[value=regular])').click()
     page.wait_for_function("document.querySelectorAll('#players_list .player-custom-category').length === 2")
-    assert posts[-1]['categories'] == ['friend']
+    assert posts[-1]['categories'] == ['regular']
     card.locator('.player-favourite').click()
     page.wait_for_function("document.querySelector('#players_list .player-favourite').getAttribute('aria-pressed') === 'true'")
-    assert posts[-1]['categories'] == ['friend'] and posts[-1]['favourite']
-    assert card.locator('.player-custom-category').all_text_contents() == ['Ami Steam','Ami']
+    assert posts[-1]['categories'] == ['regular'] and posts[-1]['favourite']
+    assert card.locator('.player-custom-category').all_text_contents() == ['Ami Steam','Habitué']
     browser.close()
 print('Steam friend automatic tag browser UI: OK')

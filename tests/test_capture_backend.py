@@ -22,7 +22,7 @@ class CaptureBackendTests(TestCase):
         self.state = patch.object(backend.capture_display, 'window_state', return_value=STATE).start()
         self.foreground = patch.object(backend.capture_display, 'foreground_game', return_value=False).start()
         self.overlay = patch.object(backend.capture_display, 'overlay_blocks', return_value=False).start()
-        self.screen = patch.object(backend.capture_display, 'capture', return_value=Image.new('RGB', (200, 160))).start()
+        self.screen = patch.object(backend.capture_display, 'capture', return_value=Image.new('RGB', (200, 160), 'blue')).start()
         patch.object(backend.capture_display, 'game_geometry', return_value=['screen']).start()
         self.addCleanup(patch.stopall)
         self.addCleanup(self.session.close)
@@ -123,7 +123,7 @@ class CaptureBackendTests(TestCase):
             self.assertIsNone(self.session._blank_since)
             record.assert_not_called()
 
-    def test_persistent_black_frames_report_once_and_retry_after_cooldown(self):
+    def test_black_wgc_frames_diverging_from_the_screen_report_on_first_failure(self):
         now = [10.0]
         self.session._clock = lambda: now[0]
         self.foreground.return_value = True
@@ -137,11 +137,140 @@ class CaptureBackendTests(TestCase):
             self.assertEqual(self.session.capture(42, DISPLAY).backend, 'screen')
             self.worker.close.assert_called_once()
             self.assertEqual(self.session.status, {'backend': 'screen', 'reason': 'wgc_unavailable'})
-            record.assert_called_once_with('capture_wgc', 'blank_frame', category='other', code=None, fallback='screen')
+            record.assert_called_once_with('capture_wgc', 'blank_frame', category='other', code=None,
+                                           fallback='screen')
             now[0] += .1
             self.assertEqual(self.session.capture(42, DISPLAY).backend, 'screen')
             self.assertEqual(self.worker.frame.call_count, 3)
             self.assertEqual(record.call_count, 1)
+
+    def test_static_game_then_loading_resumes_on_same_pending_request(self):
+        now = [0.]
+        self.session._clock = lambda: now[0]
+        self.foreground.return_value = True
+        good = self.worker.frame.return_value
+        self.worker.frame.side_effect = [good, None, OSError('capture_frame_timeout'),
+                                         OSError('capture_frame_timeout'), Image.new('RGB', good.size),
+                                         Image.new('RGB', good.size), good]
+        # The desktop around the game is still bright when its client goes black.
+        dark = self.screen.return_value.copy()
+        dark.paste('black', STATE['client'])
+        self.screen.side_effect = [self.screen.return_value] * 3 + [dark, dark]
+        with patch.object(backend.error_log, 'record_diagnostic') as record:
+            self.assertEqual(self.session.capture(42, DISPLAY).backend, 'wgc')
+            for now[0] in (.1, 1.7, 9.0):
+                self.assertEqual(self.session.capture(42, DISPLAY).backend, 'screen')
+            for now[0] in (12.7, 13.7):
+                self.assertIsNone(self.session.capture(42, DISPLAY))
+                self.assertEqual(self.session.status['reason'], 'screen_blank')
+            now[0] = 13.8
+            self.assertEqual(self.session.capture(42, DISPLAY).backend, 'wgc')
+            self.factory.assert_called_once()
+            self.worker.close.assert_not_called()
+            record.assert_not_called()
+
+    def test_stalled_worker_is_replaced_on_next_pass_if_game_is_moving(self):
+        now = [0.]
+        self.session._clock = lambda: now[0]
+        self.foreground.return_value = True
+        fresh = Mock()
+        fresh.frame.return_value = self.worker.frame.return_value
+        self.factory.side_effect = [self.worker, fresh]
+        self.worker.frame.side_effect = [self.worker.frame.return_value, None, OSError('capture_frame_timeout')]
+        self.screen.side_effect = [self.screen.return_value, Image.new('RGB', (200, 160), 'green')]
+        with patch.object(backend.error_log, 'record_diagnostic') as record:
+            self.assertEqual(self.session.capture(42, DISPLAY).backend, 'wgc')
+            now[0] = .1
+            self.assertEqual(self.session.capture(42, DISPLAY).backend, 'screen')
+            now[0] = 1.7
+            self.assertEqual(self.session.capture(42, DISPLAY).backend, 'screen')
+            self.worker.close.assert_called_once()
+            record.assert_called_once_with('capture_wgc', 'frame_timeout', category='timeout', code=None, fallback='screen')
+            now[0] += .01
+            self.assertEqual(self.session.capture(42, DISPLAY).backend, 'wgc')
+            fresh.frame.assert_called_once()
+            record.assert_called_with('capture_wgc', 'recovered', report=False)
+
+    def test_black_output_against_visible_game_restarts_immediately_then_backs_off(self):
+        now = [0.]
+        self.session._clock = lambda: now[0]
+        self.foreground.return_value = True
+        black = Image.new('RGB', (100, 80))
+        self.worker.frame.side_effect = [self.worker.frame.return_value, black, black,
+                                         OSError('capture_frame_timeout')]
+        with patch.object(backend.error_log, 'record_diagnostic') as record:
+            self.assertEqual(self.session.capture(42, DISPLAY).backend, 'wgc')
+            for now[0] in (.1, 1.2, 1.3, 1.9):
+                self.assertEqual(self.session.capture(42, DISPLAY).backend, 'screen')
+            self.assertEqual(self.factory.call_count, 2)
+            self.assertEqual(self.worker.close.call_count, 2)
+            self.assertEqual([c.args[1] for c in record.call_args_list], ['blank_frame', 'frame_timeout'])
+            self.assertTrue(all(c.kwargs.get('report', True) for c in record.call_args_list))
+            self.assertAlmostEqual(self.session._retry_at, 3.3)
+
+    def test_silence_on_static_content_has_a_hard_limit(self):
+        now = [0.]
+        self.session._clock = lambda: now[0]
+        self.foreground.return_value = True
+        self.worker.frame.side_effect = [self.worker.frame.return_value, None,
+                                         OSError('capture_frame_timeout'), OSError('capture_frame_timeout')]
+        with patch.object(backend.error_log, 'record_diagnostic') as record:
+            self.session.capture(42, DISPLAY)
+            for now[0] in (.1, 1.8):
+                self.session.capture(42, DISPLAY)
+            self.worker.close.assert_not_called()
+            now[0] += backend._MAX_QUIET_SECONDS
+            self.assertEqual(self.session.capture(42, DISPLAY).backend, 'screen')
+            self.worker.close.assert_called_once()
+            record.assert_called_once_with('capture_wgc', 'frame_timeout', category='timeout', code=None, fallback='screen')
+
+    def test_timeout_during_window_change_never_captures_desktop(self):
+        self.foreground.return_value = True
+        self.state.side_effect = [STATE, dict(STATE, pid=23)]
+        self.worker.frame.side_effect = OSError('capture_frame_timeout')
+        with patch.object(backend.error_log, 'record_diagnostic') as record:
+            self.assertIsNone(self.session.capture(42, DISPLAY))
+            self.assertEqual(self.session.status['reason'], 'window_changed')
+            self.worker.close.assert_called_once()
+            self.screen.assert_not_called()
+            record.assert_not_called()
+
+    def test_black_screen_while_waiting_for_wgc_is_skipped_without_restarting(self):
+        self.foreground.return_value = True
+        self.worker.frame.side_effect = [None, Image.new('RGB', (100, 80)), None, self.worker.frame.return_value]
+        black = Image.new('RGB', (200, 160))
+        self.screen.side_effect = [black, black, self.screen.return_value]
+        with patch.object(backend.error_log, 'record_diagnostic') as record:
+            for _ in range(2):
+                self.assertIsNone(self.session.capture(42, DISPLAY))
+                self.assertEqual(self.session.status['reason'], 'screen_blank')
+            self.assertEqual(self.session.capture(42, DISPLAY).backend, 'screen')
+            self.assertNotEqual(self.session.status['reason'], 'screen_blank')
+            self.assertEqual(self.session.capture(42, DISPLAY).backend, 'wgc')
+            self.worker.close.assert_not_called()
+            record.assert_not_called()
+
+    def test_black_screen_after_timeout_is_not_returned_as_an_ocr_frame(self):
+        self.foreground.return_value = True
+        self.worker.frame.side_effect = OSError('capture_frame_timeout')
+        self.screen.return_value = Image.new('RGB', (200, 160))
+        with patch.object(backend.error_log, 'record_diagnostic') as record:
+            self.assertIsNone(self.session.capture(42, DISPLAY))
+            self.assertEqual(self.session.status, {'backend': 'waiting', 'reason': 'screen_blank'})
+            record.assert_called_once_with('capture_wgc', 'frame_timeout', category='timeout', code=None,
+                                           fallback='failed')
+            self.foreground.return_value = False
+            self.assertIsNone(self.session.capture(42, DISPLAY))
+            self.assertEqual(self.session.status['reason'], 'wgc_unavailable')
+            self.screen.assert_called_once()
+
+    def test_unrelated_wgc_failure_is_still_reported_on_first_attempt(self):
+        self.foreground.return_value = True
+        self.worker.frame.side_effect = OSError('capture_worker_failed')
+        with patch.object(backend.error_log, 'record_diagnostic') as record:
+            self.assertEqual(self.session.capture(42, DISPLAY).backend, 'screen')
+            record.assert_called_once_with('capture_wgc', 'worker_failed', category='other', code=None,
+                                           fallback='screen')
 
     def test_black_frame_in_background_never_uses_screen_and_can_recover(self):
         self.worker.frame.side_effect = [Image.new('RGB', (100, 80)), Image.new('RGB', (100, 80), 'red')]

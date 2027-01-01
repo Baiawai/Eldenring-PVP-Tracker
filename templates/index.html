@@ -2,6 +2,7 @@
 <html lang="{{lang}}" translate="no">
   <head>
     <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title translate="no">Elden PVP Tracker</title>
     <script src="{{ url_for('static', filename='browser-diagnostics.js') }}"></script>
     <script src="{{ url_for('static', filename='preference-migration.js') }}"></script>
@@ -36,10 +37,9 @@
         .capture-toolbar { display:none; position:sticky; top:0; z-index:1020; align-items:center; gap:12px; flex-wrap:wrap; background:#111; padding:8px; border-bottom:1px solid #68583d; }
         .capture-mode-label { color:#dfc28a; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
         .capture-mode-label select { max-width:100%; }
-        .capture-toolbar .up_capture { position:static; display:block; flex:0 0 36px; width:36px; height:58px; margin:0; }
         .capture-toolbar .choice_capture { position:static; display:flex; gap:5px; height:58px; padding:0; margin:0 0 0 auto; }
         .capture-toolbar .sub_v, .capture-toolbar .sub_d, .capture-toolbar .sub_e { min-width:36px; }
-        .capture-toolbar .min_up, .capture-toolbar .min_v, .capture-toolbar .min_d, .capture-toolbar .min_e { line-height:42px; }
+        .capture-toolbar .min_v, .capture-toolbar .min_d, .capture-toolbar .min_e { line-height:42px; }
         #stats_mode_error { display:none; color:#e49d8c; font-size:0.9em; }
         .stats-mode-picker { display:block; width:90%; color:#dfc28a; font-size:0.9em; margin:7px 0 7px 5px; }
         .stats-mode-picker select { display:block; box-sizing:border-box; width:100%; max-width:100%; margin-top:4px; }
@@ -97,7 +97,7 @@
             </li>
             <li id="menu_button_information" role="button" tabindex="0" data-i18n="information_title">Informations</li>
         </ul>
-        
+        <button type="button" id="sidebar_toggle" class="sidebar-toggle" aria-controls="profile_sidebar" aria-expanded="true" aria-label="Fermer le panneau de profil" data-i18n-aria="sidebar_close"></button>
     </div>
     <div class="app-content">
 
@@ -137,7 +137,7 @@
                     <details class="faq-item"><summary data-i18n="faq_q_32">Puis-je activer des alertes sonores ?</summary><p data-i18n="faq_a_32">Oui, dans Configuration → Notifications. Vous pouvez choisir le son, écouter un aperçu et activer séparément les alertes proposées pour l’arène, l’invasion et la défense. Une alerte dépend de la reconnaissance de l’événement correspondant ; elle ne remplace pas les notifications du jeu.</p></details>
                     <details class="faq-item"><summary data-i18n="faq_q_27">Le tracker peut-il se lancer automatiquement avec le jeu ?</summary><p data-i18n="faq_a_27">Oui, avec l’option de Configuration → Général. Un petit programme compagnon démarre avec Windows et ouvre le tracker au lancement d’Elden Ring s’il n’est pas déjà actif. Windows doit autoriser ce démarrage ; la désactivation dans ses réglages est respectée. Après avoir quitté le tracker, le compagnon attend le prochain lancement du jeu. Le démarrage automatique du suivi est un réglage distinct.</p></details>
                     <details class="faq-item"><summary data-i18n="faq_q_11">Le classement est-il disponible ?</summary><p data-i18n="faq_a_11">La participation est facultative pour chaque personnage et nécessite l’accord général et une connexion Steam vérifiée. Accepter les conditions permet aussi d’afficher les profils dans l’application. La version Store utilise eldenringpvp.com ; la version de développement utilise son site local configuré. Le classement par personnage nécessite une API du site compatible.</p></details>
-                    <details class="faq-item"><summary data-i18n="faq_q_18">Comment connecter Steam et participer au classement ?</summary><p data-i18n="faq_a_18">Dans Configuration → Classement en ligne, acceptez les conditions et connectez-vous à Steam, puis autorisez les personnages que vous souhaitez publier. La confirmation peut être automatique ; si un code apparaît, saisissez-le dans le tracker sans le partager. Afficher le lien vers votre profil Steam est facultatif. Une synchronisation en attente n’est pas encore une publication confirmée.</p></details>
+                    <details class="faq-item"><summary data-i18n="faq_q_18">Comment connecter Steam et participer au classement ?</summary><p data-i18n="faq_a_18">Dans Configuration → Classement en ligne, choisissez votre personnage. Si le suivi est actif, attendez la fin du combat avant de l’arrêter. Autorisez ce personnage, acceptez les conditions, puis connectez Steam. La confirmation peut être automatique. Si un code apparaît, saisissez-le dans le tracker sans le partager. Le lien vers votre profil Steam reste facultatif. Une synchronisation en attente ne confirme pas la publication. En cas de blocage, cliquez sur « Copier le diagnostic ».</p></details>
                     <details class="faq-item"><summary data-i18n="faq_q_21">Mes anciens combats sont-ils importés dans le classement ?</summary><p data-i18n="faq_a_21">Après association de l’ancien profil au bon personnage et autorisation de sa participation, les statistiques locales existantes sont reprises par mode comme historique antérieur non vérifié. Elles ne sont pas copiées sur tous les personnages. Les nouveaux combats autorisés sont synchronisés ; les envois interrompus sont réessayés sans compter deux fois un événement déjà accepté.</p></details>
                     <details class="faq-item"><summary data-i18n="faq_q_22">Puis-je utiliser le tracker sans connexion ?</summary><p data-i18n="faq_a_22">Le suivi et les statistiques locales restent disponibles hors ligne. Le classement en ligne et la connexion Steam nécessitent Internet ; les événements de classement en attente sont réessayés au retour de la connexion.</p></details>
                     <details class="faq-item"><summary data-i18n="faq_q_23">Quelles informations d’activité le tracker transmet-il ?</summary><p data-i18n="faq_a_23">La version Store transmet au site un identifiant aléatoire au démarrage, puis un signal d’activité environ toutes les cinq minutes lorsque l’interface est utilisée ou que le suivi est actif, indépendamment du classement. Pour les participants, un signal distinct peut indiquer publiquement une activité récente. La version de développement ne transmet pas ce signal au service public. La copie complète de la sauvegarde du jeu n’est pas envoyée.</p></details>
@@ -404,11 +404,11 @@
             <header class="page-heading">
                 <span class="page-heading-icon"><img src="{{ url_for('static', filename='icon-settings-bronze.png') }}" alt=""></span>
                 <h1>Configuration</h1>
+                <div class="settings-section-title" aria-live="polite">Général</div>
             </header>
             <div class="cadre_settings_sub">
                 <div class="header_settings"></div>
                 <div class="contente_header_settings">
-                    <div class="settings-section-title" aria-live="polite">Général</div>
                     <button type="button" class="btn_menu_settings active_setting" menu="0" aria-label="Général" data-i18n-aria="settings_tab_general"><img src="{{ url_for('static', filename='icon-setting.png') }}" alt=""></button>
                     <button type="button" class="btn_menu_settings notifications-settings-tab" menu="10" aria-label="Notifications" data-i18n-aria="settings_tab_notifications"><img src="{{ url_for('static', filename='icon-notifications-bronze.svg') }}" alt=""></button>
                     <button type="button" class="btn_menu_settings" menu="1" aria-label="Graphismes" data-i18n-aria="settings_tab_display"><img src="{{ url_for('static', filename='icon-ecrant.png') }}" alt=""></button>
@@ -730,11 +730,6 @@
         </div>
         <div class="captures-panel">
             <div class="capture-toolbar">
-                <div class="up_capture">
-                    <div class="sub_up">
-                        <div class="min_up">/\</div>
-                    </div>
-                </div>
                 <label class="capture-mode-label">
                     <select id="capture_mode" aria-label="Mode des captures" data-i18n-aria="captures_mode_label">
                         <option value="all" data-i18n="all_modes">Tous les modes</option>
@@ -761,7 +756,6 @@
         </div>
        
     </div>  
-    <button type="button" id="sidebar_toggle" class="sidebar-toggle" aria-controls="profile_sidebar" aria-expanded="true" aria-label="Fermer le panneau de profil" data-i18n-aria="sidebar_close"><img src="{{ url_for('static', filename='sidebar-chevron-bronze.png') }}" alt="" aria-hidden="true"></button>
     <div class="profile-sidebar" id="profile_sidebar">
         <div class="cadreInfo">
 

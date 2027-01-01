@@ -20,6 +20,9 @@ LANGUAGES = list(json.loads((ROOT / 'application/locales/ui_packs.json').read_te
 def check(browser, url):
     context, page, _, errors = scenario(browser, url, state='offline')
     try:
+        # A late /init response removes the language card for a configured
+        # profile. Finish that step before inserting the cached markup.
+        page.wait_for_function('() => window.firstInit === true')
         # Simulate a cached template with legacy-only labels. The usual test
         # profile has already selected a language, so its card was removed.
         page.evaluate('''async () => {

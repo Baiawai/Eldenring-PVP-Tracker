@@ -134,6 +134,17 @@ with patch.object(functions, 'run_monitor', False), patch.object(functions, 'fig
     assert functions.session_summary.snapshot()['combats'] == 0
     assert functions.session_summary.snapshot()['last']['opponent'] == 'First'
     assert not functions.captures_stats and not functions.captures
+    missing = client.get('/capture')
+    assert missing.status_code == 404 and missing.get_json()['reason'] == 'capture_unavailable'
+    # This fixture uses opaque placeholder profile bytes. Supply a valid
+    # projected view for the successful live reads as in the owner test above.
+    with patch.object(functions.character_view, 'project_with_owner', side_effect=lambda profile, *_: (profile, first)):
+        for i in range(12):
+            functions.captures_stats.append([True, '1', now, 'Arena', 'Name', 'aW1hZ2U=', '', i + 1])
+            assert client.get('/capture').get_json()['capture_id'] == i + 1
+    assert len(functions.captures_stats) == len(functions.captures) == 1
+    functions.captures.clear()
+    functions.captures_stats.clear()
 
 # ID-based pagination is stable if another capture arrives between requests,
 # and a cursor borrowed from another owner never exposes that owner's rows.

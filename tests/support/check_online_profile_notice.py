@@ -76,6 +76,15 @@ def check(browser, url):
                 notice = page.locator('.online-settings .online-local-migration-notice')
                 notice.wait_for(state='visible')
                 assert page.locator('.online-settings .form_single').first.evaluate('el => el.inert')
+                link = page.locator('#participation_report_link')
+                assert link.is_visible() and link.evaluate("el => !el.closest('[inert]')")
+                with context.expect_page() as opened:
+                    link.click()
+                report = opened.value
+                report.wait_for_load_state('load')
+                assert report.url == url + '/diagnostics/participation'
+                assert 'character_state=' in report.locator('body').inner_text()
+                report.close()
                 for language in LANGUAGES:
                     page.evaluate('(code) => launchLanguages(code)', language)
                     if language != 'fra':
@@ -189,7 +198,7 @@ def main():
         port = sock.getsockname()[1]
     with tempfile.TemporaryDirectory(prefix='tracker-profile-notice-', ignore_cleanup_errors=True) as directory:
         env = os.environ.copy()
-        env.update(APPDATA=directory, TRACKER_TEST_PORT=str(port))
+        env.update(APPDATA=directory, LOCALAPPDATA=directory, TRACKER_TEST_PORT=str(port), TRACKER_TEST_NO_STEAM='1')
         server = subprocess.Popen([sys.executable, str(ROOT / 'tests/support/browser_server.py')],
                                   cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         url = 'http://127.0.0.1:' + str(port)

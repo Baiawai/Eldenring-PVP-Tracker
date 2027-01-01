@@ -23,15 +23,19 @@ with patch.object(players, '_build_players', return_value=(entries, 2)) as build
     assert len(first['players']) == 30 and first['has_more'] and first['count'] == 78
     assert first['filtered_count'] == 78 and first['victories'] == sum(p['victories'] for p in entries)
     assert first['defeats'] == sum(p['defeats'] for p in entries)
+    assert first['summary']['count'] == 78
+    assert first['summary']['victories'] == first['victories']
     assert first['has_steam'] and first['next_offset'] == 30
     # A stable snapshot does not re-run aggregation when another page is fetched.
     count = build.call_count
     second = client.get('/players', query_string={'limit':30, 'offset':30, 'snapshot':first['snapshot']}).get_json()
     third = client.get('/players', query_string={'limit':30, 'offset':60, 'snapshot':first['snapshot']}).get_json()
     assert build.call_count == count and len(second['players']) == 30 and len(third['players']) == 18 and not third['has_more']
+    assert first['summary'] == second['summary'] == third['summary']
     assert len({p['name'] for p in first['players'] + second['players'] + third['players']}) == 77
     hunter = client.get('/players?limit=30&filter=hunter&q=eclaireur').get_json()
     assert hunter['filtered_count'] == 1 and hunter['players'][0]['name'] == 'Éclaireur' and hunter['count'] == 78
+    assert hunter['summary'] == dict(count=1, victories=0, defeats=1, draws=0, activity_modes={})
     steam = client.get('/players', query_string={'limit':30, 'q':'éclaireur', 'target_id':'76561198000000011'}).get_json()
     assert steam['exact_match'] and steam['players'][0]['steam']['avatar_available']
     game = client.get('/players', query_string={'limit':30, 'q':'éclaireur', 'target_name':'Éclaireur', 'target_source':'game'}).get_json()
@@ -197,3 +201,28 @@ with patch.object(players, '_build_players', return_value=(country_entries, 0)),
     with patch.object(players, '_owner', return_value='another-character'):
         assert client.get('/players', query_string={'limit':30, 'snapshot':france['snapshot']}).status_code == 409
 print('Country filtering, complete facets, combined filters and scope isolation OK.')
+
+# Page two contains all of the duels, behind a page of unrelated events.
+profile = country_entries[31]
+profile.update(total=12, victories=10, draws=1, defeats=1, history=[
+    dict(mode='Defense', kind='participant_event', outcome='defeat', date='2026-02-02')
+    for _ in range(20)
+] + [dict(mode='Invasion', kind='steam', outcome='defeat', date='2026-02-01')] + [
+    dict(mode='Arena', kind='steam', outcome=outcome, date=f'2026-01-{25-index:02}', event='private')
+    for index, outcome in enumerate(['draw', 'defeat'] + ['victory'] * 10)
+])
+with patch.object(players, '_build_players', return_value=(country_entries, 0)), \
+     patch.object(players.steam_avatar_store, 'available', return_value=set()):
+    first = client.get('/players?limit=30&country=FR&sort=name').get_json()
+    assert len(first['players']) == 30 and first['filtered_count'] == 32
+    assert all(not p['history'] for p in first['players'])
+    assert first['summary'] == dict(count=32, victories=10, defeats=1, draws=1,
+                                    activity_modes=dict(Defense=20, Invasion=1, Arena=12))
+    rest = client.get('/players', query_string={'limit':30, 'snapshot':first['snapshot'], 'offset':30}).get_json()
+    assert rest['summary'] == first['summary']
+    sent = rest['players'][-1]
+    assert sent['history_total'] == 33 and len(sent['history']) == 20
+    assert sent['activity_modes'] == first['summary']['activity_modes']
+    assert [r['outcome'] for r in sent['recent_results']] == ['draw', 'defeat'] + ['victory'] * 8
+    assert all(set(r) == {'date', 'mode', 'outcome'} for r in sent['recent_results'])
+print('Full directory and individual charts across both pagination boundaries OK.')

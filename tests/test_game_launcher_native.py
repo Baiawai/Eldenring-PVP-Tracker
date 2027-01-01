@@ -1,7 +1,6 @@
 """Compile the same companion source with an isolated test entry point."""
 import os
 import hashlib
-import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -45,7 +44,7 @@ class NativeLauncherTests(unittest.TestCase):
                     self.assertIsNone(child.poll())
                     time.sleep(.1)
                 self.assertTrue(game_launcher._running(scope))
-                self.assertIn('updatedUtc', json.loads((state / 'status.json').read_text()))
+                self.assertIn('updatedUtc', game_launcher._read_health(state))
                 duplicate = subprocess.run([str(executable)], env=env, timeout=5)
                 self.assertEqual(duplicate.returncode, 0)
                 self.assertIsNone(child.poll())

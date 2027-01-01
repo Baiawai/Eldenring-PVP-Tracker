@@ -55,7 +55,6 @@ with sync_playwright() as playwright:
         page = browser.new_page(viewport={'width': 1400, 'height': 1000})
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
-        page.on('dialog', lambda dialog: dialog.accept())
         page.route('**/*', serve)
         page.goto('http://tracker.test/')
         page.evaluate("document.documentElement.lang = 'fr'")
@@ -118,6 +117,12 @@ with sync_playwright() as playwright:
         for name in ('Équipe', 'Rivalité'):
             pill = page.locator('.player-category-pill').filter(has_text=name)
             pill.locator('.player-category-remove').click()
+            dialog = page.locator('.tracker-dialog[open][data-section="players"]')
+            assert name in dialog.inner_text()
+            dialog.locator('.tracker-cancel').click()
+            assert pill.is_visible()
+            pill.locator('.player-category-remove').click()
+            dialog.locator('.tracker-accept').click()
             page.wait_for_function('(n) => ![...document.querySelectorAll(".player-category-tag")].some(x => x.textContent.includes(n))', arg=name)
             page.wait_for_timeout(250)
         card = page.locator('#players_list .player-card').first
